@@ -195,6 +195,7 @@ Unit "Every kernel has a route in docs/routes.md (the migration leaves none behi
 Unit "Every switch has a kind and a fate in scripts/switches.tsv (the registry's first step)" (Get-Command powershell).Source @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_switch_registry.ps1") "is current"
 Unit "HTTP parser (malformed requests)" .\bin\test_http.exe @() "test_http: all passed"
 Unit "API compatibility" .\bin\test_api_compat.exe @() "all passed"
+if (Have $Model4B) { Unit "Chat input tokens against reference prompts" .\bin\test_chat_input.exe @($Model4B) "all passed" }
 Unit "web tools (HTML to text, result parsing, address filter)" .\bin\test_web_tools.exe @() "test_web_tools: all passed"
 if (Test-Path .\bin\test_chat_store.exe) { Unit "chat folders and the terminal tool" .\bin\test_chat_store.exe @() "test_chat_store: all passed" }
 if (Test-Path .\bin\test_doc_read.exe) { Unit "reading DOCX / PDF, outline, search" .\bin\test_doc_read.exe @() "test_doc_read: all passed" }
@@ -437,7 +438,8 @@ foreach ($eng in $engines) {
   if (-not (Test-Path -LiteralPath $exe)) { Skip "$tag server smoke test" "$exe not built"; continue }
   if (-not $sm) { Skip "$tag server smoke test" "no 4B, 27B or 35B-A3B model"; continue }
   Write-Host "   model: $sm, port $Port"
-  $srv = Start-Process -FilePath $exe -ArgumentList @("-m", "`"$sm`"", "--port", $Port, "--ctx", "8192", "--alias", "test", "--no-prefix-cache") -PassThru -WindowStyle Hidden
+  $sessionDir = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString("N"))
+  $srv = Start-Process -FilePath $exe -ArgumentList @("-m", "`"$sm`"", "--port", $Port, "--ctx", "8192", "--alias", "test", "--no-prefix-cache", "--session-cache-gb", "1", "--session-dir", "`"$sessionDir`"") -PassThru -WindowStyle Hidden
   try {
     $up = $false
     for ($i = 0; $i -lt $ServerWait -and -not $srv.HasExited; $i++) {
@@ -449,6 +451,86 @@ foreach ($eng in $engines) {
     $o = Run-Exe powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tests\test_tools.ps1", "http://127.0.0.1:$Port")
     Check "$tag API tool call" ($o -match "turn 1: finish=tool_calls")
     Check "$tag API prefix reuse" ($o -match "cache_n=([1-9]\d*)")
+
+    # Compare with the next real Chat response on this isolated server. Sizing also runs with
+    # streaming and cache controls set, while the previously held generation remains observable.
+    $chatUrl = "http://127.0.0.1:$Port/v1/chat/completions"
+    $fixtures = @{}
+    foreach ($line in Get-Content -Encoding UTF8 tests\chat_golden\render.cases) {
+      $fields = $line -split "`t", 2
+      $fixtures[$fields[0]] = $fields[1] | ConvertFrom-Json
+    }
+    $cases = @("simple", "declared tools", "tools", "no_think")
+    if ((Invoke-RestMethod "http://127.0.0.1:$Port/props").vision) {
+      $png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+      $parts = @(@{type="image_url"; image_url=@{url=$png}}, @{type="text"; text="Which color?"})
+      $fixtures["image"] = @{messages=@(@{role="user"; content=$parts})}
+      $cases += "image"
+    }
+    foreach ($name in $cases) {
+      $fixture = if ($name -eq "declared tools") { $fixtures["simple"] } else { $fixtures[$name] }
+      $chat = @{model="test"; messages=$fixture.messages; max_tokens=1; temperature=0}
+      if ($name -eq "declared tools" -or $name -eq "tools") { $chat.tools = $fixtures["tools"].tools }
+      if ($name -eq "no_think") { $chat.chat_template_kwargs = @{enable_thinking=$false} }
+      $before = (Invoke-RestMethod "http://127.0.0.1:$Port/props").stats | ConvertTo-Json -Depth 16 -Compress
+      $chat.stream = $true
+      $chat.cache_prompt = $false
+      $count = Invoke-RestMethod "$chatUrl/input_tokens" -Method Post -ContentType "application/json" -Body ($chat | ConvertTo-Json -Depth 32)
+      $after = (Invoke-RestMethod "http://127.0.0.1:$Port/props").stats | ConvertTo-Json -Depth 16 -Compress
+      Check "$tag $name sizing preserves generation state" ($before -eq $after)
+      $chat.stream = $false
+      $reply = Invoke-RestMethod $chatUrl -Method Post -ContentType "application/json" -Body ($chat | ConvertTo-Json -Depth 32)
+      Check "$tag $name exact Chat input tokens" ((@($count.PSObject.Properties.Name) -join ",") -eq "input_tokens" -and
+          $count.input_tokens -gt 0 -and $count.input_tokens -eq $reply.usage.prompt_tokens)
+    }
+    # Save a real conversation, then count a different one with caching disabled.
+    $chat.messages = @(@{role="user"; content=(" x" * 1100)})
+    $chat.cache_prompt = $true
+    $held = $chat | ConvertTo-Json -Depth 32
+    $null = Invoke-RestMethod $chatUrl -Method Post -ContentType "application/json" -Body $held
+    $sessionsUrl = "http://127.0.0.1:$Port/sessions"
+    $saved = Invoke-RestMethod "$sessionsUrl/save" -Method Post
+    # Hold a different, unsaved prefix so restoring the file cannot mask a reset of the live KV.
+    $chat.messages = @(@{role="user"; content=(" sky" * 130)})
+    $held = $chat | ConvertTo-Json -Depth 32
+    $null = Invoke-RestMethod $chatUrl -Method Post -ContentType "application/json" -Body $held
+    $warm = Invoke-RestMethod $chatUrl -Method Post -ContentType "application/json" -Body $held
+    $state = Invoke-RestMethod $sessionsUrl
+    Check "$tag primed a saved session" ($saved.saved -and $state.conversations -gt 0 -and $state.bytes -gt 0)
+    $files = @(Get-ChildItem -LiteralPath $state.dir -Filter '*.arcs')
+    $hashes = @($files | Get-FileHash | ForEach-Object { $_.Hash })
+    $before = $state | ConvertTo-Json -Compress
+    $null = Invoke-RestMethod "$chatUrl/input_tokens" -Method Post -ContentType "application/json" -Body '{"cache_prompt":false,"messages":[{"role":"user","content":"Another chat"}]}'
+    $after = Invoke-RestMethod $sessionsUrl | ConvertTo-Json -Compress
+    $newHashes = @(Get-ChildItem -LiteralPath $state.dir -Filter '*.arcs' | Get-FileHash | ForEach-Object { $_.Hash })
+    $again = Invoke-RestMethod $chatUrl -Method Post -ContentType "application/json" -Body $held
+    Check "$tag sizing preserves the saved files and held prefix" ($before -eq $after -and $files.Count -gt 0 -and
+        ($hashes -join ',') -eq ($newHashes -join ',') -and $warm.timings.cache_n -ge 128 -and $again.timings.cache_n -eq $warm.timings.cache_n)
+
+    $other = (Invoke-RestMethod "http://127.0.0.1:$Port/v1/models").data | Where-Object { -not $_.loaded } | Select-Object -First 1
+    if ($other) {
+      $body = @{model=$other.id; messages=$fixtures["simple"].messages} | ConvertTo-Json -Depth 8 -Compress
+      foreach ($path in @("/v1/chat/completions/input_tokens", "/v1/messages/count_tokens")) {
+        $r = Raw-Http $Port ("POST $path HTTP/1.1`r`nHost: 127.0.0.1:$Port`r`nContent-Type: application/json`r`nContent-Length: {0}`r`n`r`n{1}" -f [Text.Encoding]::UTF8.GetByteCount($body), $body)
+        Check "$tag $path requires the requested model" ((Status-Line $r) -match "^HTTP/1\.[01] 409")
+      }
+      Check "$tag counting kept the loaded model" ((Invoke-RestMethod "http://127.0.0.1:$Port/health").model -eq "test")
+    } else { Skip "$tag count on another model" "no other model in the catalog" }
+
+    $body = '{"messages":[]}'
+    $r = Raw-Http $Port ("POST /v1/chat/completions/input_tokens HTTP/1.1`r`nHost: 127.0.0.1:$Port`r`nContent-Type: application/json`r`nContent-Length: {0}`r`n`r`n{1}" -f $body.Length, $body)
+    Check "$tag unrenderable Chat input -> 400" ((Status-Line $r) -match "^HTTP/1\.[01] 400" -and $r -match "messages required")
+
+    # The Qwen smoke models tokenize each repeated " x" as one token. Calibrate the template
+    # overhead on a short input, then count a prompt far beyond the server's 8192-token context.
+    $counts = foreach ($n in @(4, 500000)) {
+      $long = @{model="test"; messages=@(@{role="user"; content=(" x" * $n)})}
+      (Invoke-RestMethod "$chatUrl/input_tokens" -Method Post -ContentType "application/json" -Body ($long | ConvertTo-Json -Depth 8)).input_tokens
+    }
+    Check "$tag exact count beyond model context" (($counts[1] - $counts[0]) -eq (500000 - 4))
+    $body = '{"speech":"whisper","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}'
+    $r = Raw-Http $Port ("POST /v1/chat/completions/input_tokens HTTP/1.1`r`nHost: 127.0.0.1:$Port`r`nContent-Type: application/json`r`nContent-Length: {0}`r`n`r`n{1}" -f $body.Length, $body)
+    Check "$tag transcript-dependent prompt -> 400" ((Status-Line $r) -match "^HTTP/1\.[01] 400" -and $r -match "transcript")
 
     $body = '{"model":"test","prompt":"","max_tokens":4}'
     $r = Raw-Http $Port ("POST /v1/completions HTTP/1.1`r`nHost: 127.0.0.1`r`nContent-Type: application/json`r`nContent-Length: {0}`r`n`r`n{1}" -f [System.Text.Encoding]::UTF8.GetByteCount($body), $body)
@@ -465,7 +547,8 @@ foreach ($eng in $engines) {
     Check "$tag JSON nested 100,000 deep -> 400" ((Status-Line $r) -match "^HTTP/1\.[01] 400") (Status-Line $r)
     Check "$tag /health after the nested JSON" (Health $Port)
   } finally {
-    if (-not $srv.HasExited) { Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue }
+    if (-not $srv.HasExited) { Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue; $srv.WaitForExit() }
+    if (Test-Path -LiteralPath $sessionDir) { Remove-Item -LiteralPath $sessionDir -Recurse -Force }
   }
 }
 

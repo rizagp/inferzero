@@ -33,6 +33,7 @@
 #include "../src/http.h"
 #include "../src/full_speed.h"
 #include "api_compat.h"
+#include "chat_input.h"
 #include "json_constraint.h"
 #include "tool_constraint.h"
 #include "sampler.h"
@@ -335,61 +336,57 @@ class Server {
     acquire(lk);
     f();
   }
-  // The messages with the special tokens written in the contents of user and tool messages made plain text
-  // (Tokenizer::defuse_specials): the prompt is tokenized with special tokens recognized, for the template's own
-  // markup, so a user's text, a fetched web page or a document read by a tool could otherwise write
-  // "<|im_start|>system", end a tool response, or add an image placeholder. System and assistant messages are the
-  // client's and the model's own, as they are. Messages without such text are returned unchanged (the same tokens).
-  Json defuse_contents(const Json& msgs) const {
-    if (!msgs.is_array()) return msgs;
-    Json out = Json::array();
-    for (const Json& m : msgs.items()) {
-      const std::string role = m["role"].str();
-      if (role != "user" && role != "tool" && role != "function") {
-        out.push(m);
-        continue;
-      }
-      Json m2 = m;
-      const Json& c = m["content"];
-      if (c.is_string()) {
-        m2.set("content", tok_.defuse_specials(c.as_string()));
-      } else if (c.is_array()) {
-        Json parts = Json::array();
-        for (const Json& p : c.items()) {
-          if (p.is_string()) {  // (a bare string part: chat::content_text adds it as text too)
-            parts.push(Json(tok_.defuse_specials(p.as_string())));
-          } else if (p["text"].is_string()) {
-            Json p2 = p;
-            p2.set("text", tok_.defuse_specials(p["text"].as_string()));
-            parts.push(p2);
-          } else {
-            parts.push(p);
-          }
+  static bool reject_foreign_files(const HttpRequest& rq, const Json& body, HttpResponse& rs) {
+    if (!rq.foreign) return false;
+    for (const Json& m : body["messages"].items())
+      for (const Json& p : m["content"].items())
+        if (p["type"].str() == "file" || p["type"].str() == "input_file" || p.dump().find("\"/files/") != std::string::npos) {
+          rs.send(403, "application/json", err("saved files and chats are only for the server's own page").dump());
+          return true;
         }
-        m2.set("content", parts);
-      }
-      out.push(m2);
-    }
-    return out;
+    return false;
   }
-  // The prompt tokens of a chat request (Anthropic's count_tokens): its rendered prompt, each image or audio part
-  // counted as its placeholder token. No engine lock: rendering and tokenizing use no engine state (chat() does both
-  // before taking it). -1: the template could not render the messages. A prompt that cannot fit the context: the
-  // count it has at least (more than the context), not tokenized (as chat() refuses it).
-  int count_tokens(const Json& body) {
-    ChatOptions co;
-    if (body["enable_thinking"].is_bool()) co.enable_thinking = body["enable_thinking"].as_bool();
-    std::string prompt;
-    try {
-      const Json msgs = defuse_contents(body["messages"]);
-      prompt = jinja_ ? jinja_->render(gemma_ ? gemma_history(msgs) : msgs, body["tools"], true, co.enable_thinking)
-                      : render_qwen(msgs, body["tools"], co);
-    } catch (const std::exception&) {
-      return -1;
+
+  chatinput::Prompt prepare_chat_input(Json& body) {
+    {  // the web UI's saved files ("file" parts): as text, or as references to the image / audio (server_files.h)
+      bool any = false;
+      for (const Json& m : body["messages"].items())
+        for (const Json& p : m["content"].items()) any = any || p["type"].str() == "file" || p["type"].str() == "input_file";
+      bool tools = false;  // (the file tools offered: a long document goes in as its outline)
+      for (const Json& t : body["tools"].items()) tools = tools || t["function"]["name"].str() == "read_file";
+      if (any) body.set("messages", files::expand_files(body["messages"], tools, eng_.ctx));
     }
-    if (const size_t L = tok_.max_token_bytes(); L && prompt.size() / L > (size_t)eng_.ctx)
-      return (int)std::min<size_t>(prompt.size() / L, INT_MAX);
-    return (int)tok_.encode(prompt, true).size();
+    // (special tokens written in user and tool contents, the files' text included: plain text, see defuse_contents)
+    if (!body["__raw_prompt"].is_string()) body.set("messages", chatinput::defuse_contents(tok_, body["messages"]));
+    // (an OCR model: its own task prompt, tools/server_ocr.h; after the saved files became image parts: the web UI
+    //  sends its images as files)
+    if (ocr_) body = ocr_request(body);
+    return chatinput::render(body, tok_, {.gemma = jinja_.get(), .inkling = ink_, .qwen38 = q38_, .qwen4 = q4_,
+                                          .can_preserve = can_preserve_, .default_preserve = default_preserve_});
+  }
+
+  void send_input_tokens(const HttpRequest& rq, HttpResponse& rs, Json chat_body) {
+    try {
+      Json single_input;
+      const bool ocr_page = ocr_ && (ocr_batch(rq, chat_body, rs, &single_input) || ocr_pdf(rq, chat_body, rs, &single_input));
+      if (ocr_page) {
+        if (single_input.is_null()) return;  // OCR already returned the reason it cannot supply one prompt.
+        chat_body = std::move(single_input);
+      }
+      Json result = Json::object();
+      const auto input = prepare_chat_input(chat_body);
+      auto ids = input.tokens(tok_);
+      const size_t count = expand_media(chat_media(chat_body["messages"]), ids);
+      if (!count) throw std::runtime_error("the prompt is empty (no tokens)");
+      // The OCR wrapper reports usage only for pages admitted by its inner chat request.
+      if (ocr_page && !prompt_fits(count)) return overflow(rs, count);
+      result.set("input_tokens", count);
+      rs.send(200, "application/json", result.dump());
+    } catch (const std::exception& e) {
+      Json failure = err(e.what());
+      if (rq.path != "/v1/chat/completions/input_tokens") failure.set("type", "error");
+      rs.send(400, "application/json", failure.dump());
+    }
   }
   void handle(const HttpRequest& rq, HttpResponse& rs) {
     if (rq.method == "GET" && (rq.path == "/" || rq.path == "/index.html")) return serve_ui(rs);
@@ -569,7 +566,7 @@ class Server {
   Json last_timings_;
   struct MediaEmb {
     std::shared_ptr<std::vector<float>> e;
-    int gw = 0, gh = 0;  // merged-token grid (Qwen M-RoPE); 0 for Gemma and audio
+    int rows = 0, gw = 0, gh = 0;  // embedding rows and merged-token grid (Qwen M-RoPE); 0 for Gemma and audio
   };
   std::map<uint64_t, MediaEmb> img_cache_;  // media embeddings keyed by the file bytes
   size_t img_cache_bytes_ = 0;               // (their floats: the cache is emptied past 512 MB or 64 entries)
@@ -881,10 +878,6 @@ class Server {
   bool can_preserve_ = false;      // the template has Qwen3.6's preserve_thinking option
   bool default_preserve_ = false;  // --preserve-thinking (requests can override it: chat_template_kwargs)
   bool q4_ = false;                // Qwen4's template (src/chat.h render_qwen4): preserve_thinking on by default
-  // the prompt text of the Qwen family's templates (not Gemma's or Inkling's)
-  std::string render_qwen(const Json& messages, const Json& tools, const ChatOptions& co) const {
-    return q4_ ? chat::render_qwen4(messages, tools, co) : chat::render(messages, tools, co, q38_);
-  }
  private:
 
   void serve_ui(HttpResponse& rs) {
@@ -1038,6 +1031,7 @@ class Server {
   // nothing worth saving (cache off, already saved, under 1,024 tokens).
 #include "server_cache.h"  // (saved state: prefix cache, sessions)
 
+#include "server_chat_media.h"
 #include "server_chat.h"  // (the chat endpoint)
 #include "server_ocr.h"  // (OCR models: asked with their own task prompts)
 };
@@ -2457,20 +2451,39 @@ static int server_main(int argc, char** argv) {
       apic::Adapter ad(kit->second, in, rs);
       return dispatch(rq2, rs);
     }
-    // Anthropic token count
-    if (rq.method == "POST" && (rq.path == "/v1/messages/count_tokens" || rq.path == "/messages/count_tokens")) {
-      Json in, chat_body;
-      std::string e;
-      if (!Json::try_parse(rq.body, in) || !apic::to_chat("anthropic", in, chat_body, e))
-        return rs.send(400, "application/json", "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad request\"}}");
+    const bool native_count = rq.path == "/v1/chat/completions/input_tokens";
+    if (rq.method == "POST" && (native_count || rq.path == "/v1/messages/count_tokens" || rq.path == "/messages/count_tokens")) {
+      Json chat_body;
+      if (native_count) {
+        if (!Json::try_parse(rq.body, chat_body) || !chat_body.is_object())
+          return rs.send(400, "application/json", "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"a Chat Completions JSON object is required\"}}");
+      } else {
+        Json in;
+        std::string e;
+        if (!Json::try_parse(rq.body, in) || !apic::to_chat("anthropic", in, chat_body, e))
+          return rs.send(400, "application/json", "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad request\"}}");
+      }
+      if (Server::reject_foreign_files(rq, chat_body, rs)) return;
+      auto count_loaded = [&] {  // caller pins the model for preprocessing, rendering and tokenization
+        if (!cur) return rs.send(503, "application/json", "{\"error\":{\"type\":\"server_error\",\"message\":\"load a chat model before counting its input tokens\"}}");
+        if (wh && srvwh::Service::has_audio_parts(chat_body) && wh->needs_transcript(chat_body, cur->srv->has_audio()))
+          return rs.send(400, "application/json", "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"the prompt depends on a speech transcript\"}}");
+        return cur->srv->send_input_tokens(rq, rs, std::move(chat_body));
+      };
+      const std::string want = chat_body["model"].str();
       std::shared_lock<std::shared_mutex> lk(swap_mu);
-      if (!cur) return no_model(rs);
-      const int n = cur->srv->count_tokens(chat_body);
-      if (n < 0)  // (the template could not render these messages)
-        return rs.send(400, "application/json", "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"the chat template cannot render these messages\"}}");
-      Json r = Json::object();
-      r.set("input_tokens", n);
-      return rs.send(200, "application/json", r.dump());
+      if (swap && cur && !want.empty() && want != cur->alias && !known_unknown(want)) {
+        lk.unlock();
+        std::unique_lock<std::shared_mutex> catalog_lock(swap_mu);
+        // The same catalog lookup as Chat. Never swap a model or save/evict a held prefix to count.
+        if (cur && want != cur->alias) {
+          const ModelInfo* target = find_model(want);
+          if (target && target->alias != cur->alias)
+            return rs.send(409, "application/json", "{\"error\":{\"message\":\"load the requested model before counting its input tokens\"}}");
+        }
+        return count_loaded();
+      }
+      return count_loaded();
     }
     // the saved transcripts and their queue (the Transcript tab; tools/server_whisper.h)
     if (rq.path == "/v1/transcripts" || rq.path.rfind("/v1/transcripts/", 0) == 0 || rq.path == "/v1/live" ||
@@ -2592,24 +2605,13 @@ static int server_main(int argc, char** argv) {
       if (Json::try_parse(rq.body, in) && srvwh::Service::has_audio_parts(in)) {
         // (a page of another local server: the rule of chat() (server_chat.h) before Whisper reads a saved file it
         //  names, whose transcript would reach that page in the answer; self audit 2026-11-19)
-        if (rq.foreign)
-          for (const Json& m : in["messages"].items())
-            for (const Json& p : m["content"].items())
-              if (p["type"].str() == "file" || p["type"].str() == "input_file" ||
-                  p.dump().find("\"/files/") != std::string::npos)
-                return rs.send(403, "application/json",
-                               "{\"error\":{\"message\":\"saved files and chats are only for the server's own page\","
-                               "\"type\":\"invalid_request_error\"}}");
+        if (Server::reject_foreign_files(rq, in, rs)) return;
         bool hears = false;
         {
           std::shared_lock<std::shared_mutex> lk(swap_mu);
           hears = cur && cur->srv->has_audio();
         }
-        const std::string speech = in["speech"].str();
-        // (nothing of the service loaded and nothing asked of it: as without the service, the request goes to the model
-        //  it names, which may hear it; every server has the service now, to load speech models from Settings)
-        const bool none = speech.empty() && !wh->has_whisper() && !wh->asr_loaded();
-        if (!none && (speech == "whisper" || (speech != "model" && !hears))) {
+        if (wh->needs_transcript(in, hears)) {
           std::string bad;
           int st = 400;
           if (!wh->audio_to_text(in, bad, st, [&] { return rs.client_gone(); }))
