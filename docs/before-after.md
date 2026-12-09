@@ -80,6 +80,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-09, the Arc 140T's one-token GEMVs at 256 registers, bit for bit** (`zero/gemm/kind_defaults.h`
+  gemv1_grf256, `zero/gemm/strategies/gemv.h` gemv_grf_opt):
+  - Before: `gemv`, `gemv_v` and their gate + up form at 128 registers on every kind (but the fused two-pass forms).
+    After: at 256 on the 140T (Kind::XeLPGPlus). `ARC_GEMV_GRF=128` keeps 128.
+  - tof06's 140T (#127, driver 26.44, Qwen4 UD-IQ4_XS fast mode, tg64 --prof-gen, every kernel at 128 / 256 / 256 /
+    128): gemm_qkvz 686 / 464 / 444 / 685 ms, gemm_k 31.9 / 28.0 / 27.7 / 31.8, gemm_v 32.0 / 27.4 / 27.3 / 31.6,
+    gemm_ab 38.0 / 33.5 / 33.3 / 38.4; tg64 17.5 / 19.8 / 20.8 / 17.6 tok/s. Their per-kernel run with gemv_v (not
+    gemv) at 256 kept qkvz at 687-693 ms. ocloc 26.40 arl-h: no spill at 128 and the same instructions at 256 for gemv
+    and gemv_v (Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, 1 / 2 / 4 rows): the larger file's fewer threads, not a spill.
+  - Not on Xe-LPG: the laptop's 125H, the same model and mode, A B B A (`ARC_GEMV_GRF` unset / 256 / 256 / unset):
+    gemm_qkvz 473 / 506 / 508 / 478 ms, lm_head 369 / 399 / 401 / 374 ms. Logits the same both ways
+    (ca80df19627840f3).
+  - No extra memory.
 - **2026-12-09, `ARC_BATCH=64` by default on the Arc 140T / 130T, bit for bit** (`zero/clrt.h` batch_default_kind):
   - Before: kernels appended to the immediate list one by one on every iGPU (the default 64 only on Alchemist).
   - After: lists of up to 64 kernels on the 140T / 130T (Xe-LPG+ by device ID), Windows and Linux; `ARC_BATCH=0`

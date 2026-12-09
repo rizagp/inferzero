@@ -2,6 +2,9 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Arc 140T / 130T: faster generation.** The one-token matrix products use the larger register file there: on a
+  140T, Qwen4 35B-A3B's fast mode spends 34 % less time in its biggest product (about 7 % faster generation
+  expected; the 140T to measure it alone). The output is the same. `ARC_GEMV_GRF=128` turns it off.
 - **Arc 140T / 130T (Arrow Lake H): generation ~48 % faster.** The engine now hands the GPU its kernels in recorded
   lists of up to 64 by default (`ARC_BATCH=64`), as on Alchemist cards. Kernels sent one at a time left this iGPU
   idle 13-15 ms of each ~70 ms token. An owner's 140T on Linux with Qwen4 35B-A3B: generation 14.1 -> 21.2 tok/s, a

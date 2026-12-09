@@ -171,6 +171,7 @@ struct GpuDefaults {
   bool gemv_wave = false;   // the GEMVs' rows by the GPU's thread count (ARC_GEMV_WAVE): 2-8 rows, and ...
   int t1_by_type = 0;       // ... one token unless this says otherwise (KindEntry::t1_by_type, resolved: 0 / 1 / -1)
   bool grf128 = false;      // the GEMMs' and 2-8 rows' GEMVs' default register file (128) where the xe2_ switches are on
+  bool gemv1_grf256 = false;  // the one-token GEMV (gemv, gemv_v, their gate + up form) at 256 registers (ARC_GEMV_GRF)
   int tile_tm = 16, tile_cg = 1, tile_split_sb = 17, tile_rgroup = 4, tile_wgy_max = 8;
   int moe_gr_gu = 1, moe_gr_dn = 4, moe_cg = 1;  // the experts' (KindEntry's)
   int moe_rl_gu = 1, moe_rl_dn = 1;  // one token's row groups a sub-group (ARC_MOE_RL_GU / _DN; 1 on every kind until measured)
@@ -243,6 +244,13 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.t1_by_type = e.t1_by_type < 0 ? -1
                  : d.gemv_rules && e.t1_by_type > 0 && threads > 0 && threads <= e.t1_by_type ? 1 : 0;
   d.grf128 = e.lanes16;
+  // (the Arc 140T since 2026-12-09: tof06, #127, Qwen4 UD-IQ4_XS fast mode tg64 A B B A with every kernel at 128 / 256
+  //  / 256 / 128, driver 26.44: gemm_qkvz 686 / 464 / 444 / 685 ms, gemm_k 31.9 / 28.0 / 27.7 / 31.8, gemm_v 32.0 / 27.4
+  //  / 27.3 / 31.6, gemm_ab 38.0 / 33.5 / 33.3 / 38.4; the per-kernel list without gemv (gemv_v at 256) kept qkvz at
+  //  687-693. ocloc 26.40 arl-h: gemv and gemv_v (Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, 1 / 2 / 4 rows) spill nothing at 128 and
+  //  have the same instructions at 256, so the gain is the larger file's fewer threads, not a spill. A register file:
+  //  bit for bit. ARC_GEMV_GRF=128: back)
+  d.gemv1_grf256 = k == Kind::XeLPGPlus;
   d.tile_tm = e.tile_tm, d.tile_cg = e.tile_cg, d.tile_split_sb = e.tile_split_sb, d.tile_rgroup = e.tile_rgroup;
   d.tile_wgy_max = e.tile_wgy_max;
   d.moe_gr_gu = e.moe_gr_gu, d.moe_gr_dn = e.moe_gr_dn, d.moe_cg = e.moe_cg;

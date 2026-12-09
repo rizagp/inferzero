@@ -15,8 +15,11 @@
 // (2026-11-08: the GEMV switches act wherever they are set, not only with xe2_ on: the 140T keeps DP4a for prompts,
 //  so xe2_ is off there, and its owner's generation runs had them silently ignored. Unset, nothing changes)
 std::string gemv_grf_opt() const {
+  // (unset: the GPU kind's default, gemm::GpuDefaults::gemv1_grf256; per engine, a split over unlike cards has both)
+  static const char* e = getenv("ARC_GEMV_GRF");
   static const std::string g = grf_env("ARC_GEMV_GRF");
-  return g;
+  if (e && *e) return g;
+  return gemm_defaults().gemv1_grf256 ? std::string("-cl-intel-256-GRF-per-thread ") : std::string();
 }
 // ARC_GEMV_PF=1: the single-token GEMV (gemv, codebook / K types) issues every row's reads of a step before decoding
 // the first (GROWS x more loads in flight: a B60's GEMV reached ~55 % of its bandwidth; QUEUE F31.4). Bit-identical
@@ -408,7 +411,7 @@ void plan_gemv(const GpuWeight& w, gemm::GemvParams& g) const {
   //  the work-group's rows at the launch)
   g.gdn_conv = gdn_epi_.armed && !q2mm_ && !g.head && g.split == 1 && 128 % g.srows == 0 && !w.host;
   // (both read once: no string copied or switch read a call; before, they were read only when the kernel was built)
-  static const bool grf256 = !gemv_grf_opt().empty();
+  const bool grf256 = !gemv_grf_opt().empty();
   // (the fused two-pass GEMV (-DQ2F) at 4 or more rows a sub-group on 8-lane GPUs (Xe-HPG, Xe-LPG): 256 registers.
   //  With 128 its two sets of sums and activations spill there (ocloc 26.24, dg2-g10 and mtl alike, scratch messages
   //  a thread: gemv Q5_K 36, Q3_K 35, Q6_K 23, Q2_K 12, Q4_K / Q8_0 6; gemv_v Q5_K / Q6_K 28; Qwen4's precise qkvz
