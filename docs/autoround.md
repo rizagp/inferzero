@@ -1,4 +1,4 @@
-# Flash Next with Intel's AutoRound INT4 experts (AR4_128)
+# AutoRound INT4 experts: Flash Next (AR4_128) and Qwen4 35B-A3B (AR4_64)
 
 Intel's [Qwen3.8-Flash-Next-W4A16-AutoRound](https://huggingface.co/Intel/Qwen3.8-Flash-Next-W4A16-AutoRound) holds
 Flash Next's routed experts in INT4 calibrated by AutoRound: symmetric, one F16 scale per group of 128 weights.
@@ -108,6 +108,51 @@ size instead of loading the whole checkpoint.
 - **The package** (tools/import_autoround_pack.cpp): a GGUF of 31.960 GiB with all 1,080 non-expert tensors of the
   UD-Q4_K_XL byte for byte, its metadata and tokenizer, and the 144 expert tensors as virtual AR4_128 ones, whose
   data is in the expert file.
+
+## Qwen4 35B-A3B with AutoRound INT4 experts in groups of 64 (AR4_64)
+
+Since 2026-12-10, the same import for urakozz's
+[Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ](https://huggingface.co/urakozz/Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ):
+symmetric INT4, one F16 scale per group of 64 weights, GPTQ packing. The routed experts come from it, those of the
+40 layers and of the MTP block; everything else from Unsloth's Qwen4 35B-A3B UD-IQ4_XS (whose own experts are IQ4_XS
+gate / up and Q4_K down, the MTP block's Q5_K). Experimental, as Qwen4 itself.
+
+**Getting it:** `.\setup.cmd -Models qwen4-ar4`, or `powershell -File scripts\get-autoround.ps1 -Key qwen4-ar4`.
+
+- **Downloads:** the files that hold routed experts at revision `75250730d420e2bfe6abe0e311fd7f9ee3ec60ce` (the
+  shards and `model_extra_tensors.safetensors`, the MTP block's experts; ~20 GB, not `ple-int8`), then the
+  UD-IQ4_XS (~17 GB, 2 parts) and its image projector.
+- **Writes:** an expert file of 17.55 GB and the package, in
+  `%USERPROFILE%\.inferzero\zero\models\Qwen4-35B-A3B-AutoRound-INT4\`.
+- **The server lists it** as `qwen4-35b-a3b-autoround` (shortcut `qwen4-ar4`, in zero-pi too).
+
+**How it runs:**
+
+- **Either mode:** unlike Flash Next's AR4_128, nothing holds precise mode on: Qwen4's default (precise) and
+  `--fast` both run it.
+- **Experts streamed only** (Qwen4's own way). AR4_64 anywhere but Qwen4 35B-A3B is refused at load: `AR4_64 experts
+  run on Qwen4 35B-A3B with streamed experts only` (zero/engine_stream.h).
+- **The MTP block's experts** are layer 40 of the expert file, as in the engine's own Qwen4 expert file. With
+  `--mtp-model` (another file's MTP head) that layer is left out of the layout, so the package's expert file does not
+  match and is refused at load.
+
+**The format:** AR4_64 (`0x41523436`), private as AR4_128. The kernels and the CPU decoder are AR4_128's, with the
+group size a parameter (`AR4_HW` / `AR4_PER` in zero/kernels/decode.cl, `ar4_group` in src/gguf.h):
+
+| Form | Layout |
+|---|---|
+| CPU block, 64 values | one F16 scale, then the 64 codes in Q4_0 nibble order: 34 bytes |
+| GPU superblock, 256 values | the four 64-groups' F16 scales, then the 256 codes (8 x 16 nibble bytes in Q4_0 order): 136 bytes, as AR4_128's |
+
+- **The records:** gate and up 512 rows of K = 2,048, down 2,048 rows of K = 512 (no padding), 1,671,168 bytes an
+  expert; 41 layers x 256 experts.
+- **The importer** (tools/import_autoround_experts.cpp) tells the two checkpoints apart by `model-info.json`'s id and
+  checks each against its own profile: revision, group size, shapes, 256 experts of 8 per token, one MTP layer. The
+  checks are AR4_128's: SHA-256 of every source file, zero points constant at 8, F16 scales finite, every code and
+  scale bit read back.
+- **Checked so far:** the CPU layouts (`tests/test_autoround_blocks.cpp`, both types: 18,432 values); a one-layer
+  import of the real checkpoint (layer 0, 256 experts, 805,306,368 weights, every code and scale; the shard's SHA-256
+  as the API lists it). The GPU kernels on AR4_64 are in `gemm_check`'s type list.
 
 ## Measured by chumbleyjl on an Arc Pro B70 (pull request #22)
 

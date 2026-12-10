@@ -190,9 +190,12 @@ class TpEngine;
 // runs only in precise mode, so its engine turns the mode on for itself (an FnPreciseHold, an Engine member, read by
 // Engine::fn_precise) even with --fast / ARC_FN_PRECISE=0. Per engine since the audit of 2026-11-14: a process-wide
 // count made every other Flash Next engine precise while an AR4 model was loaded, the server's dry sizing runs too.
+// (Qwen4 35B-A3B's AR4_128 experts, Intel's, 2026-12-10: either mode, no hold; Qwen4 is qwen4exp at 2048 wide)
 struct FnPreciseHold {
   bool on = false;
   explicit FnPreciseHold(const GgufFile& f) {
+    const std::string a = f.get_str("general.architecture", "");
+    if (a == "qwen4exp" && f.get_int(a + ".embedding_length", 0) == 2048) return;
     for (const auto& t : f.tensors)
       if (t.type == GGML_AR4_128) { on = true; break; }
     if (on) zlog::eprintf("inferzero: AR4_128 (AutoRound INT4) experts: Flash Next's precise mode on for this model\n");

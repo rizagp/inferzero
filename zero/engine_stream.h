@@ -1087,8 +1087,14 @@
     if (hp.moe_std) {
       for (int i = 0; i < 3; ++i) {
         const GgufTensor& t = f_.get(p + "ffn_" + names[i] + "_exps.weight");
-        if (t.type == GGML_AR4_128 && (!hp.hc || !fn_precise()))  // (iGPUs too; a split: each shard streams its experts)
+        if (t.type == GGML_AR4_128 && !hp.qwen4 && (!hp.hc || !fn_precise()))  // (iGPUs too; a split: each shard streams its experts)
           throw std::runtime_error("AR4_128 requires precise Flash Next (--precise)");
+        // (2026-12-10: Qwen4 35B-A3B's AutoRound experts, AR4_64 or AR4_128, in either of its modes; streamed, as every
+        //  Qwen4's)
+        if (is_ar4(t.type) && hp.qwen4 && !stream_)
+          throw std::runtime_error("AR4 experts run on Qwen4 35B-A3B with streamed experts only");
+        if (t.type == GGML_AR4_64 && !hp.qwen4)
+          throw std::runtime_error("AR4_64 experts run on Qwen4 35B-A3B only");
         const uint64_t K = t.dims.empty() ? 0 : t.dims[0];  // (the shape tested below before anything else of it)
         if (t.dims.size() != 3 || t.dims[2] != (uint64_t)hp.n_expert || t.nelements() != per_expert * hp.n_expert ||
             K != (i == 2 ? (uint64_t)hp.n_ff_exp : (uint64_t)E) ||

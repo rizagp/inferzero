@@ -1,7 +1,7 @@
 # inferzero setup: everything needed on this laptop, in one command. Safe to run again: done steps are skipped.
 #
 #   setup                        check the requirements, build, choose models to download, connect Pi
-#   setup -Models 27b,4b         download these without asking (27b 35b 35b-gsq flash flash-ar4 9b 4b g12 g31 e4b whisper asr, all, none)
+#   setup -Models 27b,4b         download these without asking (27b 35b 35b-gsq flash flash-ar4 qwen4-ar4 qwen4-ar4-intel 9b 4b g12 g31 e4b whisper asr, all, none)
 #   setup -Tests                 also build the test tools and run the regression tests (needs the 4B model)
 #   setup -NoPi                  leave Pi alone
 #   setup -Yes                   do not ask (the downloads of the models given with -Models)
@@ -27,7 +27,7 @@ setup: everything inferzero needs on this laptop, in one command. Safe to run ag
 
 USAGE
   setup                          check, build, ask which models to download, connect Pi
-  setup -Models 27b,4b           download these without asking: 27b 35b 35b-gsq flash flash-ar4 9b 4b g12 g31 e4b, whisper asr
+  setup -Models 27b,4b           download these without asking: 27b 35b 35b-gsq flash flash-ar4 qwen4-ar4 qwen4-ar4-intel 9b 4b g12 g31 e4b, whisper asr
                                  (speech to text), or all / none
   setup -Tests                   also build the test tools and run the regression tests (needs the 4B model)
   setup -NoPi                    leave Pi alone
@@ -61,6 +61,12 @@ MODELS
   flash-ar4  Qwen3.8 Flash Next with Intel's AutoRound INT4 experts (safetensors imported here;
            precise mode by itself)  189 GB download, ~290 GB of disk at the most, ~207 GB kept (the
            UD-Q4_K_XL stays as a model of its own; the AutoRound shards are deleted when you agree)
+  qwen4-ar4  Qwen4 35B-A3B with AutoRound INT4 experts in groups of 64 (safetensors imported here;
+           experimental)  37 GB download, ~60 GB of disk at the most (the AutoRound shards are deleted
+           when you agree)
+  qwen4-ar4-intel  Qwen4 35B-A3B with Intel's AutoRound INT4 experts in groups of 128 (imported here;
+           experimental)  37 GB download, ~60 GB of disk at the most (the AutoRound shards are deleted
+           when you agree)
   9b   Qwen3.5 9B (Unsloth UD-Q4_K_XL, MTP)                6.1 GB
   4b   Qwen3.5 4B (Unsloth UD-Q4_K_XL, MTP)                3.0 GB
   g12  Gemma 4 12B (Google QAT Q4_0) + image projector + drafter  7.4 GB
@@ -203,7 +209,7 @@ $ErrorActionPreference = "Stop"
 function Present($m) {
   # (a file from before 2026-11-10, keyed arcinferzero.*, is listed as unsupported: converted again)
   if ($m.key -eq "35b-gsq") { return (Test-Path $gsq35) -and -not ($listed | Where-Object { $_.path -and $_.path -ieq $gsq35 -and -not $_.supported }) }
-  if ($m.key -eq "flash-ar4") { return Test-AutoRound }
+  if ($m.install -eq "autoround") { return Test-AutoRound $m.key }
   if (Test-ArcModel $m $hub) { return $true }
   $main = Split-Path $m.files[0] -Leaf
   $pkg = $main -replace "-00001-of-\d{5}\.gguf$", ".gguf"  # (a split model kept as a package: one GGUF, Flash Next)
@@ -216,15 +222,15 @@ foreach ($m in $catalog) {
 $want = @()
 if ($Models) {
   # (all: every model but Flash Next, 141 GB of disk: by name only)
-  if ($Models -contains "all") { $want = @($catalog | Where-Object { $_.key -notin "flash", "flash-ar4" } | ForEach-Object { $_.key }) }
+  if ($Models -contains "all") { $want = @($catalog | Where-Object { $_.key -notin "flash", "flash-ar4", "qwen4-ar4", "qwen4-ar4-intel" } | ForEach-Object { $_.key }) }
   elseif ($Models -notcontains "none") {
-    foreach ($k in $Models) { if (-not ($catalog | Where-Object { $_.key -eq $k })) { Bad "unknown model '$k'" "use 27b 35b 35b-gsq flash flash-ar4 9b 4b g12 g31 e4b whisper asr, all or none" } }
+    foreach ($k in $Models) { if (-not ($catalog | Where-Object { $_.key -eq $k })) { Bad "unknown model '$k'" "use 27b 35b 35b-gsq flash flash-ar4 qwen4-ar4 qwen4-ar4-intel 9b 4b g12 g31 e4b whisper asr, all or none" } }
     $want = $Models
   }
 } elseif (-not $Yes) {
   $a = Read-Host "  Models to download (e.g. '27b 4b whisper asr'; Enter = none)"
   $want = @(($a -split "[,;\s]+") | Where-Object { $_ } | ForEach-Object { $_.ToLower() })
-  foreach ($k in $want) { if (-not ($catalog | Where-Object { $_.key -eq $k })) { Bad "unknown model '$k'" "use 27b 35b 35b-gsq flash flash-ar4 9b 4b g12 g31 e4b whisper asr" } }
+  foreach ($k in $want) { if (-not ($catalog | Where-Object { $_.key -eq $k })) { Bad "unknown model '$k'" "use 27b 35b 35b-gsq flash flash-ar4 qwen4-ar4 qwen4-ar4-intel 9b 4b g12 g31 e4b whisper asr" } }
 }
 $todo = @($catalog | Where-Object { $want -contains $_.key -and -not $_.have })
 if ($todo | Where-Object { $_.key -eq "35b-gsq" }) {  # its tokenizer comes from the 4B GGUF
@@ -251,8 +257,8 @@ if ($todo) {
   if (-not $Yes -and -not $Models) { if (-not (Ask ("Download {0} ({1:N1} GB)?" -f (($todo | ForEach-Object { $_.key }) -join ", "), $gb))) { $todo = @() } }
   foreach ($m in $todo) {
     Write-Host "  downloading $($m.key): $($m.repo)"
-    if ($m.key -eq "flash-ar4") {
-      try { $null = Install-AutoRound -Yes:$Yes } catch { Bad "the AutoRound import failed" "$_" }
+    if ($m.install -eq "autoround") {
+      try { $null = Install-AutoRound $m.key -Yes:$Yes } catch { Bad "the AutoRound import failed" "$_" }
     } elseif ($m.key -eq "35b-gsq") {
       # (the whole checkpoint, every file of the repository, by scripts\hf-get.ps1: what huggingface_hub's
       #  snapshot_download took before 2026-11-15)

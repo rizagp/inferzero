@@ -771,8 +771,19 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 // whole superblock into registers first: that copy (36 / 68 words per lane) made moe_rg spill 2.6 KB per thread on
 // Gemma 4's Q4_0 experts. The same bytes and the same weights: bit-identical. -DRG_COPY: the copy, for A/B)
 // (IQ4_XS in the 32 / 64-slot tiles too: its superblock copy (34 words a lane) beside 32 / 64 slots' sums spilled)
-#if (QT == AR4_128 || QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)) && !defined(RG_COPY)
+#if (IS_AR4 || QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)) && !defined(RG_COPY)
 #define RG_VB 1
+#endif
+// (RG_JU: how far the 16-lane kernel unrolls a superblock's four 64-value chunks. AR4 in the DP4a form: 1, a chunk at
+//  a time: unrolled, the compiler hoisted all eight 32-blocks' global reads ahead of the sums and the whole tile spilled
+//  (the driver's compiler, mtl: AR4_64 4, AR4_128 31 scratch messages; 0 with RG_JU=1, the laptop's runz --spill-scan
+//  160 bytes -> 0). The same steps in the same order: bit for bit. -DRG_JU=0 / 2 for A/B)
+#ifndef RG_JU
+#if IS_AR4 && !defined(RG_XMX)
+#define RG_JU 1
+#else
+#define RG_JU 0
+#endif
 #endif
 #ifdef XCACHE
 #define XARGS_RG , __global const ulong* xaddr, int xoff
@@ -1088,7 +1099,13 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
 #pragma unroll
         for (int m = 0; m < RG_TH; ++m) tq[ps][m] = 0.0f;
       float d = 0.0f;
+#if RG_JU == 1
+#pragma unroll 1
+#elif RG_JU == 2
+#pragma unroll 2
+#else
 #pragma unroll
+#endif
       for (int j = 0; j < 4; ++j) {
         if (s * 256 + 64 * j >= kv) break;  // (columns past kv: padding, Flash Next's down projection; kv % 64 == 0)
         uint lo[8], hi[8];

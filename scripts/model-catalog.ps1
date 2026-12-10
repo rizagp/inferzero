@@ -30,6 +30,14 @@ $ArcModels = @(
   [pscustomobject]@{ key = "flash-ar4"; name = "Qwen3.8 Flash Next, Intel AutoRound INT4 experts (imported)"; repo = "Intel/Qwen3.8-Flash-Next-W4A16-AutoRound"; gb = 189; disk = 290; ram = 32
     plain = "Flash Next with Intel's calibrated 4-bit experts, in precise mode. Needs ~290 GB of free disk while it imports; from here the AutoRound shards (78 GB) are kept: setup -Models flash-ar4 asks to delete them."
     files = @(); install = "autoround"; more_repos = @("unsloth/Qwen3.8-Flash-Next-GGUF") },
+  # (Qwen4 35B-A3B with urakozz's AutoRound INT4 experts in groups of 64 (AR4_64), 2026-12-10: ~20 GB of expert
+  #  shards + Unsloth's ~17 GB UD-IQ4_XS, a ~18 GB expert file and a ~4 GB package; setup's "all" leaves it out)
+  [pscustomobject]@{ key = "qwen4-ar4"; name = "Qwen4 35B-A3B, AutoRound INT4 experts (imported; experimental)"; repo = "urakozz/Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ"; gb = 37; disk = 60; ram = 32
+    plain = "Qwen4 35B-A3B with calibrated 4-bit experts (groups of 64). Needs ~60 GB of free disk while it imports; the AutoRound shards (20 GB) are kept: setup -Models qwen4-ar4 asks to delete them."
+    files = @(); install = "autoround"; more_repos = @("unsloth/Qwen4-35B-A3B-GGUF") },
+  [pscustomobject]@{ key = "qwen4-ar4-intel"; name = "Qwen4 35B-A3B, Intel AutoRound INT4 experts (imported; experimental)"; repo = "intel-ai/Qwen4-35B-A3B-W4A16-AutoRound"; gb = 37; disk = 60; ram = 32
+    plain = "Qwen4 35B-A3B with Intel's 4-bit experts (groups of 128, rounded without calibration). Needs ~60 GB of free disk while it imports; the AutoRound shards (20 GB) are kept: setup -Models qwen4-ar4-intel asks to delete them."
+    files = @(); install = "autoround"; more_repos = @("unsloth/Qwen4-35B-A3B-GGUF") },
   # Google's QAT Q4_0 release has no drafter: Unsloth's copy of the assistant drafter is put next to the model
   [pscustomobject]@{ key = "g12"; name = "Gemma 4 12B (reads images; drafter)"; repo = "google/gemma-4-12B-it-qat-q4_0-gguf"; gb = 7.4; ram = 32
     plain = "Google's Gemma: good with pictures and documents, many languages."
@@ -55,7 +63,7 @@ $ArcModels = @(
 )
 # whether a model's files are all in the cache already
 function Test-ArcModel($m, [string]$Hub = (Get-HfHub)) {
-  if ($m.install -eq "autoround") { return Test-AutoRound }  # (a package of its own, not files of the repository)
+  if ($m.install -eq "autoround") { return Test-AutoRound $m.key }  # (a package of its own, not files of the repository)
   $snaps = Join-Path $Hub ("models--" + ($m.repo -replace "/", "--") + "\snapshots")
   if (-not (Test-Path $snaps)) { return $false }
   foreach ($f in $m.files) { if (-not (Get-ChildItem $snaps -Recurse -Filter (Split-Path $f -Leaf) -ErrorAction SilentlyContinue)) { return $false } }
@@ -64,7 +72,7 @@ function Test-ArcModel($m, [string]$Hub = (Get-HfHub)) {
 # downloads a model's files (and a Gemma drafter into the model's folder, where the engine looks for it); returns
 # its snapshot folder
 function Install-ArcModel($m) {
-  if ($m.install -eq "autoround") { return Install-AutoRound -Yes }  # (-Yes: no question; the shards are kept)
+  if ($m.install -eq "autoround") { return Install-AutoRound $m.key -Yes }  # (-Yes: no question; the shards are kept)
   [string[]]$own = $m.files
   if ($m.drafter) { $own = @($own | Where-Object { $_ -ne $m.drafter.file }) }
   if ($m.extra) { $own = @($own | Where-Object { $_ -ne $m.extra.file }) }

@@ -1,7 +1,7 @@
-// AR4_128 (AutoRound INT4 experts, pull request #22): imports the pinned Flash Next AutoRound checkpoint's routed
-// experts into an inferzero expert file, which tools/import_autoround_pack.cpp's hybrid GGUF names. The C++ form of
-// the importer tools/import_autoround_experts.py was (no Python needed): the same file byte for byte, the same checks,
-// the same progress lines on stdout.
+// AR4_128 / AR4_64 (AutoRound INT4 experts, pull request #22; AR4_64 2026-12-10): imports a pinned AutoRound
+// checkpoint's routed experts into an inferzero expert file, which tools/import_autoround_pack.cpp's hybrid GGUF
+// names. The C++ form of the importer tools/import_autoround_experts.py was (no Python needed): the same file byte for
+// byte, the same checks, the same progress lines on stdout.
 // usage: import_autoround_experts SOURCE_DIRECTORY OUTPUT.experts --experimental-format [--wait-for-downloads]
 //   SOURCE_DIRECTORY: the checkpoint's snapshot (config.json, model.safetensors.index.json, the expert shards) with
 //   model-info.json, the Hugging Face API's file list (each file's size and SHA-256), scripts/autoround.ps1 writes it
@@ -13,11 +13,19 @@
 // Speed: the shards are hashed by two threads ahead of their use (Windows: CNG's SHA-256, which uses the CPU's SHA
 // instructions; elsewhere the plain one of src/pbkdf2.h), the experts converted on every core, 32 at a time, while
 // the 32 before them are hashed and written.
+// Three pinned checkpoints, told apart by model-info.json's id (2026-12-10: the second and third):
+//   Intel/Qwen3.8-Flash-Next-W4A16-AutoRound: AR4_128 (groups of 128), 48 layers of 512 experts;
+//   urakozz/Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ: AR4_64 (groups of 64), 40 layers of 256 experts and the MTP
+//   block's (mtp.layers.0, model_extra_tensors.safetensors) as layer 40, the GGUF's blk.40;
+//   intel-ai/Qwen4-35B-A3B-W4A16-AutoRound: AR4_128, 40 layers of 256 experts; its MTP block is BF16, so layer 40's
+//   records are the Unsloth GGUF's own blk.40 experts (--mtp-gguf), copied in the engine's GPU raw form.
 // (IMPORT_AR_LAYERS / IMPORT_AR_EXPERTS at compile time: fewer layers / experts per layer, for the dev test's tiny
-//  checkpoint only; the release build is 48 x 512)
+//  checkpoint only; the release build takes the profile's)
 #include "../src/log.h"
 #include "../src/json.h"
 #include "../src/platform.h"
+#include "../src/gguf.h"
+#include "../src/quants.h"
 #ifdef _WIN32
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")  // (MinGW g++: -lbcrypt)
@@ -42,19 +50,47 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr uint32_t kAr4 = 0x41523447;
-const char* const kRevision = "4c67bf686b7f7fd386bae6b07ab59e8ff1d5b897";
-const char* const kModel = "Intel/Qwen3.8-Flash-Next-W4A16-AutoRound";
-#ifndef IMPORT_AR_LAYERS
-#define IMPORT_AR_LAYERS 48
+// a pinned checkpoint: its identity, shape, group size and the expert file's layout
+struct Profile {
+  const char *model, *revision, *format;
+  uint32_t type;            // (the records' type: AR4_128 / AR4_64, src/gguf.h)
+  int group;                // (values per scale)
+  int layers, table;        // (layers written; the expert file's layer table, as the engine lays it out: n_layer + 1)
+  int experts, hidden, inter, top_k, main_layers;  // (main_layers: text_config's num_hidden_layers)
+  double max_pos;
+  bool mtp;                 // (the last layer is the MTP block's experts, mtp.layers.0)
+  bool gguf_tail;           // (the checkpoint has no MTP experts: layer main_layers comes from the GGUF, --mtp-gguf)
+};
+const Profile kProfiles[3] = {
+    {"Intel/Qwen3.8-Flash-Next-W4A16-AutoRound", "4c67bf686b7f7fd386bae6b07ab59e8ff1d5b897", "AR4_128", 0x41523447,
+     128, 48, 49, 512, 2560, 640, 10, 48, 262144, false, false},
+    {"urakozz/Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ", "75250730d420e2bfe6abe0e311fd7f9ee3ec60ce", "AR4_64", 0x41523436,
+     64, 41, 41, 256, 2048, 512, 8, 40, 1048576, true, false},
+    // (Intel's Qwen4 35B-A3B, 2026-12-10: RTN (iters 0), groups of 128; its MTP block is BF16, so layer 40 keeps the
+    //  Unsloth GGUF's own experts)
+    {"intel-ai/Qwen4-35B-A3B-W4A16-AutoRound", "4cfff8f7c9e6208f679c7a5b2edffae74fe53a35", "AR4_128", 0x41523447,
+     128, 40, 41, 256, 2048, 512, 8, 40, 1048576, false, true},
+};
+const Profile* P = &kProfiles[0];  // (set by run from model-info.json)
+int kLayers = 0, kExperts = 0;
+uint64_t kPart[3], kRecord = 0;  // (gate, up, down records; one expert's)
+void set_profile(const Profile& p) {
+  P = &p;
+#ifdef IMPORT_AR_LAYERS
+  kLayers = IMPORT_AR_LAYERS;
+#else
+  kLayers = p.layers;
 #endif
-#ifndef IMPORT_AR_EXPERTS
-#define IMPORT_AR_EXPERTS 512
+#ifdef IMPORT_AR_EXPERTS
+  kExperts = IMPORT_AR_EXPERTS;
+#else
+  kExperts = p.experts;
 #endif
-constexpr int kLayers = IMPORT_AR_LAYERS, kExperts = IMPORT_AR_EXPERTS;
-constexpr uint64_t kPart[3] = {640 * 10 * 136, 640 * 10 * 136, 2560 * 3 * 136};  // (gate, up, down records)
-constexpr uint64_t kRecord = kPart[0] + kPart[1] + kPart[2];
-static_assert(kRecord % 4096 == 0);
+  const uint64_t gu = (uint64_t)p.inter * ((p.hidden + 255) / 256) * 136, dn = (uint64_t)p.hidden * ((p.inter + 255) / 256) * 136;
+  kPart[0] = kPart[1] = gu, kPart[2] = dn;
+  kRecord = gu + gu + dn;
+  if (kRecord % 4096) throw std::runtime_error("internal: an expert record is not a multiple of 4096 bytes");
+}
 const char* const kProj[3] = {"gate_proj", "up_proj", "down_proj"};
 
 std::mutex g_out;  // (stdout: the hashers' waiting lines and the main thread's)
@@ -297,7 +333,7 @@ uint16_t load16(const uint8_t* p) {
   return v;
 }
 
-// one expert matrix: its source tensors (qweight (k/8, n) u32, qzeros (k/128, n/8) u32, scales (k/128, n) f16)
+// one expert matrix: its source tensors (qweight (k/8, n) u32, qzeros (k/G, n/8) u32, scales (k/G, n) f16; G the group)
 struct Mat {
   const uint8_t *q = nullptr, *z = nullptr, *s = nullptr;
   int k = 0, n = 0;
@@ -305,11 +341,13 @@ struct Mat {
   uint8_t* out = nullptr;  // (n rows of kp / 256 superblocks of 136 bytes)
 };
 
-// The AR4_128 rows: per 256 codes a superblock of 136 bytes, its two f16 scales (groups of 128; past k: 0), 8 blocks
-// of 16 bytes (each the low nibbles codes 0-15 of a 32, the high ones 16-31; past k: code 8), 4 zero bytes. Then
-// every code and scale bit read back from those bytes and compared with the source. "" or the error.
+// The AR4 rows: per 256 codes a superblock of 136 bytes: its S = 256 / G f16 scales (AR4_128: 2, AR4_64: 4; past k:
+// 0), 8 blocks of 16 bytes (each the low nibbles codes 0-15 of a 32, the high ones 16-31; past k: code 8), then zero
+// bytes to 136 (AR4_128: 4, AR4_64: none). Then every code and scale bit read back from those bytes and compared with
+// the source. "" or the error.
 std::string convert(const Mat& m) {
-  const int k = m.k, n = m.n, kp = (k + 255) / 256 * 256, nsb = kp / 256, ng = k / 128;
+  const int G = P->group, S = 256 / G, HB = 2 * S;  // (scales per superblock, their bytes)
+  const int k = m.k, n = m.n, kp = (k + 255) / 256 * 256, nsb = kp / 256, ng = k / G;
   for (int i = 0; i < ng * (n / 8); ++i)
     if (load32(m.z + 4 * (size_t)i) != 0x77777777u) return "nonconstant symmetric zero point: " + m.prefix;
   for (int i = 0; i < ng * n; ++i)
@@ -319,15 +357,15 @@ std::string convert(const Mat& m) {
     uint8_t* row = m.out + (size_t)c * nsb * 136;
     for (int sb = 0; sb < nsb; ++sb) {
       uint8_t* b = row + (size_t)sb * 136;
-      for (int t = 0; t < 2; ++t) {
-        const int g = 2 * sb + t;
+      for (int t = 0; t < S; ++t) {
+        const int g = S * sb + t;
         const uint16_t v = g < ng ? load16(m.s + 2 * ((size_t)g * n + c)) : 0;
         memcpy(b + 2 * t, &v, 2);
       }
       for (int blk = 0; blk < 8; ++blk) {
         const int kk = sb * 256 + blk * 32;
-        uint8_t* d = b + 4 + blk * 16;
-        if (kk >= k) {  // (k is a multiple of 128: a block is all source codes or all padding)
+        uint8_t* d = b + HB + blk * 16;
+        if (kk >= k) {  // (k is a multiple of the group: a block is all source codes or all padding)
           memset(d, 0x88, 16);
           continue;
         }
@@ -335,27 +373,28 @@ std::string convert(const Mat& m) {
         for (int i = 0; i < 16; ++i)
           d[i] = (uint8_t)(((lo[i >> 3] >> (4 * (i & 7))) & 15) | (((hi[i >> 3] >> (4 * (i & 7))) & 15) << 4));
       }
-      memset(b + 132, 0, 4);
+      if (HB + 128 < 136) memset(b + HB + 128, 0, 136 - HB - 128);
     }
   }
-  // (the check, decoded independently: code kk of row c is nibble (kk % 32 >= 16) of byte 4 + (kk % 256) / 32 * 16
-  //  + kk % 16 of superblock kk / 256; it implies equal decoded F32 weights)
+  // (the check, decoded independently: code kk of row c is nibble (kk % 32 >= 16) of byte HB + (kk % 256) / 32 * 16
+  //  + kk % 16 of superblock kk / 256, scale g at bytes 2 (g % S) of superblock g / S; it implies equal decoded F32
+  //  weights)
   for (int c = 0; c < n; ++c) {
     const uint8_t* row = m.out + (size_t)c * nsb * 136;
     for (int kk = 0; kk < k; ++kk) {
-      const uint8_t byte = row[(size_t)(kk / 256) * 136 + 4 + (kk % 256) / 32 * 16 + kk % 16];
+      const uint8_t byte = row[(size_t)(kk / 256) * 136 + HB + (kk % 256) / 32 * 16 + kk % 16];
       const uint32_t stored = (kk % 32) < 16 ? byte & 15u : byte >> 4;
       if (stored != ((word(kk / 8, c) >> (4 * (kk % 8))) & 15u)) return "imported codes differ: " + m.prefix;
     }
     for (int g = 0; g < ng; ++g)
-      if (load16(row + (size_t)(g / 2) * 136 + 2 * (g % 2)) != load16(m.s + 2 * ((size_t)g * n + c)))
+      if (load16(row + (size_t)(g / S) * 136 + 2 * (g % S)) != load16(m.s + 2 * ((size_t)g * n + c)))
         return "imported scale bits differ: " + m.prefix;
   }
   return "";
 }
 
 struct Args {
-  fs::path source, output;
+  fs::path source, output, tail_gguf;
   std::string output_arg;
   bool wait = false, experimental = false;
 };
@@ -371,22 +410,30 @@ int run(const Args& args, fs::path& created) {
   std::unordered_map<std::string, const Json*> files;
   for (const auto& item : info["siblings"].items()) files[item["rfilename"].as_string()] = &item;
   const Json& quant = config["quantization_config"];
-  if (info["id"].as_string() != kModel || info["sha"].as_string() != kRevision)
+  const Profile* profile = nullptr;
+  for (const Profile& p : kProfiles)
+    if (info["id"].is_string() && info["id"].as_string() == p.model) profile = &p;
+  if (!profile || !info["sha"].is_string() || info["sha"].as_string() != profile->revision)
     throw std::runtime_error("unexpected checkpoint identity/revision");
-  if (!is_num(quant["bits"], 4) || !is_num(quant["group_size"], 128) || !quant["sym"].is_bool() || !quant["sym"].as_bool())
-    throw std::runtime_error("expected symmetric INT4/group-128");
+  set_profile(*profile);
+  const std::string gname = std::to_string(P->group);
+  if (!is_num(quant["bits"], 4) || !is_num(quant["group_size"], P->group) || !quant["sym"].is_bool() || !quant["sym"].as_bool())
+    throw std::runtime_error("expected symmetric INT4/group-" + gname);
   if (quant["packing_format"].as_string() != "auto_round:auto_gptq" || !quant["packing_format"].is_string())
     throw std::runtime_error("unsupported source packing convention");
   const Json& text = config["text_config"];
-  if (!is_num(text["hidden_size"], 2560) || !is_num(text["moe_intermediate_size"], 640) ||
-      !is_num(text["num_hidden_layers"], 48) || !is_num(text["num_experts"], 512) ||
-      !is_num(text["num_experts_per_tok"], 10) || !is_num(text["max_position_embeddings"], 262144))
+  if (!is_num(text["hidden_size"], P->hidden) || !is_num(text["moe_intermediate_size"], P->inter) ||
+      !is_num(text["num_hidden_layers"], P->main_layers) || !is_num(text["num_experts"], P->experts) ||
+      !is_num(text["num_experts_per_tok"], P->top_k) || !is_num(text["max_position_embeddings"], P->max_pos) ||
+      (P->mtp && !is_num(text["mtp_num_hidden_layers"], 1)))
     throw std::runtime_error("unexpected source architecture or context capacity");
 
   // the shards in the order the import first reads them (the checks run ahead in that order)
+  // (Qwen4: the layer past the main ones is the MTP block's, mtp.layers.0)
   auto name_of = [](int layer, int expert, int p, const char* what) {
-    return "model.language_model.layers." + std::to_string(layer) + ".mlp.experts." + std::to_string(expert) + "." +
-           kProj[p] + "." + what;
+    const std::string base = P->mtp && layer == P->main_layers ? std::string("mtp.layers.0")
+                                                               : "model.language_model.layers." + std::to_string(layer);
+    return base + ".mlp.experts." + std::to_string(expert) + "." + kProj[p] + "." + what;
   };
   std::vector<ShardCheck> order;
   std::unordered_map<std::string, size_t> order_at;
@@ -450,23 +497,62 @@ int run(const Args& args, fs::path& created) {
     return sh.map.data() + sh.base + (uint64_t)start;
   };
 
+  // a checkpoint without the MTP block's experts (Intel's Qwen4): that layer's records from the Unsloth GGUF's own
+  // blk.N tensors, each superblock in its GPU raw form as the engine writes a GGUF's expert file (expert_store.h build)
+  std::unique_ptr<GgufFile> tg;
+  const GgufTensor* tt[3] = {nullptr, nullptr, nullptr};
+  uint64_t tpart[3] = {0, 0, 0}, trec = 0;
+  if (P->gguf_tail != !args.tail_gguf.empty())
+    throw std::runtime_error(P->gguf_tail ? "this checkpoint has no MTP experts: pass --mtp-gguf with the Unsloth GGUF the package is made from"
+                                          : "--mtp-gguf: this checkpoint has its own MTP experts");
+  if (P->gguf_tail) {
+    tg = std::make_unique<GgufFile>(args.tail_gguf.string());
+    const std::string a = tg->get_str("general.architecture", "");
+    if (a != "qwen4exp" || tg->get_int(a + ".block_count", 0) != P->table || tg->get_int(a + ".expert_count", 0) != P->experts ||
+        tg->get_int(a + ".embedding_length", 0) != P->hidden)
+      throw std::runtime_error("--mtp-gguf: expected Qwen4 35B-A3B's GGUF (qwen4exp, 41 blocks, 256 experts)");
+    static const char* nm[3] = {"gate", "up", "down"};
+    uint64_t sum = 0;
+    for (int i = 0; i < 3; ++i) {
+      const std::string n = "blk." + std::to_string(P->main_layers) + ".ffn_" + nm[i] + "_exps.weight";
+      tt[i] = &tg->get(n);
+      const uint64_t K = i == 2 ? P->inter : P->hidden, N = i == 2 ? P->hidden : P->inter;
+      int blk = 0, bytes = 0;
+      ggml_block_info(tt[i]->type, blk, bytes);
+      if (tt[i]->dims.size() != 3 || tt[i]->dims[0] != K || tt[i]->dims[1] != N || tt[i]->dims[2] != (uint64_t)P->experts ||
+          !tt[i]->data || blk != 256 || K % 256)
+        throw std::runtime_error("--mtp-gguf: unexpected tensor " + n);
+      tpart[i] = N * (K / 256) * (uint64_t)raw_padded_sb_bytes(tt[i]->type);
+      sum += tpart[i];
+    }
+    trec = (sum + 4095) / 4096 * 4096;
+  }
+
   // the header: magic, version 1, the revision's first 16 hex digits, 49, 512, the length; a row per layer
-  const uint64_t file_bytes = 4096 + (uint64_t)kLayers * kExperts * kRecord;
+  const uint64_t main_bytes = (uint64_t)kLayers * kExperts * kRecord;
+  const uint64_t file_bytes = 4096 + main_bytes + (uint64_t)kExperts * trec;
   std::vector<uint8_t> header(4096, 0);
   auto put32 = [&](size_t at, uint32_t v) { memcpy(&header[at], &v, 4); };
   auto put64 = [&](size_t at, uint64_t v) { memcpy(&header[at], &v, 8); };
   put32(0, 0x58435241);
   put32(4, 1);
-  put64(8, std::stoull(std::string(kRevision, 16), nullptr, 16));
-  put64(16, 49);
-  put64(24, 512);
+  put64(8, std::stoull(std::string(P->revision, 16), nullptr, 16));
+  put64(16, (uint64_t)P->table);  // (the engine's table: n_layer + 1 rows, Flash Next's last one empty)
+  put64(24, (uint64_t)P->experts);
   put64(32, file_bytes);
   for (int layer = 0; layer < kLayers; ++layer) {
     const size_t at = 40 + (size_t)layer * 56;
-    for (int i = 0; i < 3; ++i) put32(at + 4 * i, kAr4);
+    for (int i = 0; i < 3; ++i) put32(at + 4 * i, P->type);
     for (int i = 0; i < 3; ++i) put64(at + 16 + 8 * i, kPart[i]);
     put64(at + 40, kRecord);
     put64(at + 48, 4096 + (uint64_t)layer * kExperts * kRecord);
+  }
+  if (tg) {  // (the GGUF's layer, after the imported ones)
+    const size_t at = 40 + (size_t)kLayers * 56;
+    for (int i = 0; i < 3; ++i) put32(at + 4 * i, tt[i]->type);
+    for (int i = 0; i < 3; ++i) put64(at + 16 + 8 * i, tpart[i]);
+    put64(at + 40, trec);
+    put64(at + 48, 4096 + main_bytes);
   }
   if (args.output.has_parent_path()) fs::create_directories(args.output.parent_path());
   fs::path temporary = args.output;
@@ -486,8 +572,8 @@ int run(const Args& args, fs::path& created) {
 
   // the experts, kChunk at a time: converted on every core into one buffer while the chunk before is hashed and
   // written from the other
-  constexpr int kChunk = std::min(32, kExperts);
-  static_assert(kExperts % kChunk == 0);
+  const int kChunk = std::min(32, kExperts);
+  if (kExperts % kChunk) throw std::runtime_error("internal: experts not a multiple of the chunk");
   std::vector<uint8_t> buf[2] = {std::vector<uint8_t>(kChunk * kRecord), std::vector<uint8_t>(kChunk * kRecord)};
   const int workers = std::max(1, (int)std::thread::hardware_concurrency() - 1);
   std::vector<std::string> layer_hashes;
@@ -528,14 +614,14 @@ int run(const Args& args, fs::path& created) {
       for (int e = e0; e < e0 + kChunk; ++e)
         for (int p = 0; p < 3; ++p) {
           Mat m;
-          m.k = p == 2 ? 640 : 2560;
-          m.n = p == 2 ? 2560 : 640;
+          m.k = p == 2 ? P->inter : P->hidden;
+          m.n = p == 2 ? P->hidden : P->inter;
           m.prefix = name_of(layer, e, p, "");
           m.out = b.data() + (size_t)(e - e0) * kRecord + (p > 0 ? kPart[0] : 0) + (p > 1 ? kPart[1] : 0);
           if (weight_map.count(m.prefix + "g_idx")) throw std::runtime_error("activation-order indices need a separate importer");
           m.q = tensor(m.prefix + "qweight", m.k / 8, m.n, false, lines);
-          m.z = tensor(m.prefix + "qzeros", m.k / 128, m.n / 8, false, lines);
-          m.s = tensor(m.prefix + "scales", m.k / 128, m.n, true, lines);
+          m.z = tensor(m.prefix + "qzeros", m.k / P->group, m.n / 8, false, lines);
+          m.s = tensor(m.prefix + "scales", m.k / P->group, m.n, true, lines);
           mats.push_back(std::move(m));
         }
     } catch (const std::exception& e) {
@@ -563,6 +649,29 @@ int run(const Args& args, fs::path& created) {
     prev_layer = layer, prev_e0 = e0;
   }
   flush_chunk(prev_layer, prev_e0, buf[(kLayers * kExperts / kChunk - 1) % 2]);
+  if (tg) {  // the GGUF's layer, kChunk experts at a time (its bytes as the GGUF holds them: copied, not converted)
+    std::vector<uint8_t> tb((size_t)kChunk * trec);
+    for (int e0 = 0; e0 < kExperts; e0 += kChunk) {
+      std::fill(tb.begin(), tb.end(), (uint8_t)0);
+      std::atomic<int> next{e0};
+      std::vector<std::thread> pool;
+      for (int t = 0; t < workers; ++t)
+        pool.emplace_back([&] {
+          for (int e; (e = next++) < e0 + kChunk;) {
+            uint8_t* dst = tb.data() + (size_t)(e - e0) * trec;
+            for (int i = 0; i < 3; ++i) {
+              const uint32_t ty = tt[i]->type;
+              const size_t sbb = gguf_sb_bytes(ty), bp = raw_padded_sb_bytes(ty), nsb = tpart[i] / bp;
+              const uint8_t* src = tt[i]->data + (size_t)e * nsb * sbb;
+              for (size_t s = 0; s < nsb; ++s) gpu_raw_sb(ty, src + s * sbb, dst + s * bp);
+              dst += tpart[i];
+            }
+          }
+        });
+      for (auto& t : pool) t.join();
+      flush_chunk(kLayers, e0, tb);
+    }
+  }
   if (fflush(out) != 0) throw std::runtime_error("write failed");
 #ifdef _WIN32
   if (!FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(out)))) throw std::runtime_error("write failed (flushing to disk)");
@@ -574,13 +683,14 @@ int run(const Args& args, fs::path& created) {
 
   // the summary: OUTPUT.import.json (json.dumps indent=2) and the last line
   std::vector<std::pair<std::string, std::string>> fields = {
-      {"source_model", py_str(kModel)},
-      {"revision", py_str(kRevision)},
-      {"format", "\"AR4_128\""},
+      {"source_model", py_str(P->model)},
+      {"revision", py_str(P->revision)},
+      {"format", "\"" + std::string(P->format) + "\""},
       {"gpu_superblock_bytes", "136"},
       {"record_bytes", std::to_string(kRecord)},
       {"file_bytes", std::to_string(file_bytes)},
-      {"validated_weight_count", std::to_string((uint64_t)kLayers * kExperts * 3 * 2560 * 640)}};
+      {"validated_weight_count", std::to_string((uint64_t)kLayers * kExperts * 3 * P->hidden * P->inter)}};
+  if (tg) fields.push_back({"mtp_layer_from", py_str(py_path(args.tail_gguf.filename().string()))});
   auto dict = [&](bool pretty) {
     std::string s;
     const char* nl = pretty ? "\n  " : "";
@@ -614,17 +724,20 @@ int run(const Args& args, fs::path& created) {
 
 int main(int argc, char** argv) {
   const char* usage =
-      "usage: import_autoround_experts SOURCE_DIRECTORY OUTPUT.experts --experimental-format [--wait-for-downloads]\n";
+      "usage: import_autoround_experts SOURCE_DIRECTORY OUTPUT.experts --experimental-format [--wait-for-downloads]\n"
+      "                                [--mtp-gguf UNSLOTH.gguf]\n";
   Args args;
   std::vector<std::string> pos;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--experimental-format") args.experimental = true;
+    else if (a == "--mtp-gguf" && i + 1 < argc) args.tail_gguf = u8p(argv[++i]);
     else if (a == "--wait-for-downloads") args.wait = true;
     else if (a == "-h" || a == "--help") {
-      printf("%sImports the pinned Flash Next AutoRound INT4 experts into an inferzero expert file (AR4_128, a private\n"
-             "experimental format: --experimental-format acknowledges it). --wait-for-downloads: wait for shards still\n"
-             "downloading.\n", usage);
+      printf("%sImports a pinned AutoRound INT4 checkpoint's experts into an inferzero expert file: Flash Next's\n"
+             "(AR4_128) or Qwen4 35B-A3B's (urakozz's AR4_64, Intel's AR4_128), told apart by model-info.json. Private\n"
+             "experimental formats: --experimental-format acknowledges it. --wait-for-downloads: wait for shards still\n"
+             "downloading. --mtp-gguf: Intel's Qwen4 has no MTP experts; its layer 40 comes from this Unsloth GGUF.\n", usage);
       return 0;
     } else if (a.size() > 1 && a[0] == '-') {
       LOG_ERR("%simport_autoround_experts: error: unrecognized arguments: %s\n", usage, a.c_str());
@@ -636,7 +749,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (!args.experimental) {
-    LOG_ERR("%simport_autoround_experts: error: private experimental AR4_128 format: explicitly pass --experimental-format\n", usage);
+    LOG_ERR("%simport_autoround_experts: error: private experimental AR4 format: explicitly pass --experimental-format\n", usage);
     return 2;
   }
   args.source = u8p(pos[0]);

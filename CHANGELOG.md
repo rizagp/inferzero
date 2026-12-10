@@ -2,6 +2,17 @@
 
 ## 2026-12-07 (unreleased)
 
+- **Qwen4 35B-A3B with AutoRound INT4 experts (`qwen4-ar4`, experimental).** `setup -Models qwen4-ar4` (or
+  `scripts\get-autoround.ps1 -Key qwen4-ar4`) downloads the expert shards of urakozz's
+  Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ at a pinned revision (~20 GB, the MTP block's experts included), imports
+  them into an expert file (17.55 GB) and takes the rest of the model from Unsloth's UD-IQ4_XS. The server lists it as
+  `qwen4-35b-a3b-autoround`. It runs in both of Qwen4's modes, precise and `--fast`.
+  - **A new weight type, AR4_64:** Flash Next's AR4_128 with groups of 64. Same kernels and CPU decoder, with the
+    group size a parameter; AR4_128 builds and decodes as before.
+  - **The importer and the packer** take both checkpoints, told apart by the checkpoint's id, each with its own
+    checks (revision, group size, shapes, zero points of 8, every code and scale read back). A one-layer import of the
+    real checkpoint: 805 M weights, all as the source.
+  - Details: [docs/autoround.md](docs/autoround.md#qwen4-35b-a3b-with-autoround-int4-experts-in-groups-of-64-ar4_64).
 - **MoE models: `ARC_MOE_DN_QIN=1` drops one launch per MoE layer when generating (opt-in, same results).** The
   experts' down kernel quantizes its own input, so the separate `moe_quant` launch goes (Qwen3.6 35B: 632 -> 592
   launches a token). On the laptop the kernels end up slightly slower (+2 %) for 40 fewer launches, so it stays off

@@ -102,14 +102,14 @@ From the sources: once the graphics driver, Visual Studio Build Tools (C++) and 
 
 ```powershell
 .\setup.cmd                    # checks, builds, asks which models to download, connects Pi
-.\setup.cmd -Models 27b,4b     # download these without asking (27b 35b 35b-gsq flash flash-ar4 9b 4b g12 g31 e4b, whisper asr: speech to text; all, none)
+.\setup.cmd -Models 27b,4b     # download these without asking (27b 35b 35b-gsq flash flash-ar4 qwen4-ar4 9b 4b g12 g31 e4b, whisper asr: speech to text; all, none)
 .\setup.cmd -Tests             # also build the test tools and run the regression tests (needs the 4B)
 ```
 
 It checks the requirements (and says where to get what is missing), builds `bin\serverz.exe`, `runz.exe`,
 `clinfo.exe`, `transcribez.exe` and `zero_recorder.exe` when they are missing or older than the sources, checks the GPU (OpenCL 3.0, DP4a, sub-groups, GPU
 memory), downloads the chosen models into the Hugging Face cache without Python (Gemma with its drafter and image
-projector; `35b-gsq` is converted by `bin\convert_gsq.exe`, `flash-ar4` imported by `bin\import_autoround_experts.exe`),
+projector; `35b-gsq` is converted by `bin\convert_gsq.exe`, `flash-ar4` / `qwen4-ar4` imported by `bin\import_autoround_experts.exe`),
 and
 connects Pi (`zero-pi`, `zero-server`, Pi's model list with each model's context). Running it again only does what
 is missing: a model the server already finds (in the Hugging Face cache, as a package in
@@ -137,6 +137,16 @@ Then it asks whether to delete the AutoRound shards, which inferzero no longer r
 asking). Disk: ~290 GB at the most, ~207 GB kept with the shards deleted (the UD-Q4_K_XL stays: it is listed as a
 model of its own). The model runs in Flash Next's precise mode by itself, without `--precise`; other models are not
 affected. A run stopped halfway goes on where it stopped (the downloads resume; a finished expert file is kept).
+
+### Qwen4 35B-A3B with AutoRound INT4 experts (`qwen4-ar4`, experimental)
+
+The same four steps for urakozz's
+[Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ](https://huggingface.co/urakozz/Qwen4-35B-A3B-W4A16-g64-AutoRound-GPTQ)
+(groups of 64): `setup -Models qwen4-ar4`, or `powershell -File scripts\get-autoround.ps1 -Key qwen4-ar4`. It
+downloads ~20 GB of expert shards (the MTP block's experts included), writes a 17.55 GB expert file, takes the rest
+from Unsloth's Qwen4 35B-A3B UD-IQ4_XS (~17 GB) and lists the package as `qwen4-35b-a3b-autoround` (shortcut
+`qwen4-ar4`). Disk: ~60 GB at the most. It runs in either mode, precise (the default) or `--fast`;
+[autoround.md](autoround.md#qwen4-35b-a3b-with-autoround-int4-experts-in-groups-of-64-ar4_64) has the details.
 
 ## 1. Requirements
 

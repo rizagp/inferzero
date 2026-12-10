@@ -96,8 +96,8 @@ static void gguf_sb(uint32_t type, const uint8_t* src, uint8_t* dst) {
     return;
   }
 
-  if (type == GGML_Q4_0 || type == GGML_Q8_0 || type == GGML_IQ4_NL || type == GGML_Q2_0) {
-    const int qb = type == GGML_Q8_0 ? 32 : 16, nb = type == GGML_Q2_0 ? 4 : 8;
+  if (type == GGML_Q4_0 || type == GGML_Q8_0 || type == GGML_IQ4_NL || type == GGML_Q2_0 || type == GGML_AR4_64) {
+    const int qb = type == GGML_Q8_0 || type == GGML_AR4_64 ? 32 : 16, nb = type == GGML_Q2_0 || type == GGML_AR4_64 ? 4 : 8;
     for (int b = 0; b < nb; ++b) {
       memcpy(dst + (2 + qb) * b, src + 2 * b, 2);
       memcpy(dst + (2 + qb) * b + 2, src + 2 * nb + qb * b, qb);

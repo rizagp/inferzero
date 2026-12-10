@@ -381,6 +381,10 @@ static std::vector<ModelInfo> scan_models() {
       {"Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S.gguf", {"qwen3.8-flash-next-gsq-rco", "flash"}},
       // (Intel's AutoRound INT4 experts in a package, setup -Models flash-ar4: precise mode on by itself)
       {"Qwen3.8-Flash-Next-AutoRound-INT4.gguf", {"qwen3.8-flash-next-autoround", "flash-ar4"}},
+      // (Qwen4 35B-A3B with AutoRound INT4 experts in groups of 64 (AR4_64), setup -Models qwen4-ar4; 2026-12-10)
+      {"Qwen4-35B-A3B-AutoRound-INT4.gguf", {"qwen4-35b-a3b-autoround", "qwen4-ar4"}},
+      // (Intel's RTN INT4 experts in groups of 128 (AR4_128), setup -Models qwen4-ar4-intel; 2026-12-10)
+      {"Qwen4-35B-A3B-AutoRound-Intel-INT4.gguf", {"qwen4-35b-a3b-autoround-intel", "qwen4-ar4-intel"}},
       {"Qwen3.5-9B-UD-Q4_K_XL.gguf", {"qwen3.5-9b", "9b"}},
       {"Qwen3.5-4B-UD-Q4_K_XL.gguf", {"qwen3.5-4b", "4b"}},
       {"gemma-4-12b-it-qat-q4_0.gguf", {"gemma4-12b", "g12"}},
@@ -412,7 +416,8 @@ static std::vector<ModelInfo> scan_models() {
       qwen4 = m.arch == "qwen4exp" && g.get_int(m.arch + ".block_count", 0) - nextn == 40 &&
               g.get_int(m.arch + ".embedding_length", 0) == 2048;
       m.moe = g.get_int(m.arch + ".expert_count", 0) > 0;
-      m.precise_only = !g.get_str("inferzero.autoround.model", "").empty();
+      // (Flash Next's AutoRound package runs in precise mode only; Qwen4's (AR4_64, AR4_128) in either mode)
+      m.precise_only = !g.get_str("inferzero.autoround.model", "").empty() && !qwen4;
       m.flashnext = m.arch == "qwen4exp";
       m.qsa = g.get_int(m.arch + ".attention.indexer.head_count", 0) > 0;  // (a trained attention indexer: the QSA 27B, Flash Next)
     } catch (const std::exception& e) {

@@ -40,19 +40,30 @@
 // (a private inferzero type, not a GGML one: AutoRound INT4, 128 values to one f16 scale, zero point 8, pull request
 //  #22; tools/import_autoround_experts.py)
 #define AR4_128 0x41523447
+// (the same with groups of 64, Qwen4 35B-A3B's AutoRound experts, 2026-12-10: four f16 scales, then the same 8 x 16 code
+//  bytes; one code for both, the group a parameter: AR4_HW header words, AR4_PER 32-blocks per scale)
+#define AR4_64 0x41523436
+#define IS_AR4 (QT == AR4_128 || QT == AR4_64)
+#if QT == AR4_64
+#define AR4_HW 2
+#define AR4_PER 2
+#else
+#define AR4_HW 1
+#define AR4_PER 4
+#endif
 // The per-type lists, in one place (a new type goes here, and in src/quants.h is_per32_type / is_small_block_type):
 // per-32 float scales (decoded into the W8 GEMM's VARIANT 4 layout: one f32 per 32-block in the header; C++
 // is_per32_type)
-#define PER32 (QT == Q8_0 || QT == Q4_0 || QT == IQ4_NL || QT == Q2_0 || QT == MXFP4 || QT == AR4_128 || QT == Q5_1 || QT == Q4_1 || QT == Q5_0 || QT == Q8_1 || \
+#define PER32 (QT == Q8_0 || QT == Q4_0 || QT == IQ4_NL || QT == Q2_0 || QT == MXFP4 || IS_AR4 || QT == Q5_1 || QT == Q4_1 || QT == Q5_0 || QT == Q8_1 || \
                QT == NVFP4)
 // a vector decoder, vblock (gemv_v, and the experts' MOE_VB / moe_rg): each 32-block read straight into registers
 // (NVFP4 only in its exact per-16 form, NV16: the expert kernels of -DMOE_Q; its folded form stays on decode32, so
 //  gemv_v and the dense paths are as before. 2026-11-24, after skipzx-lab's B60: the per-tile experts still 1.50x /
 //  1.64x IQ4_NL's time through the staged window, #45)
-#define VB_TYPE (QT == AR4_128 || QT == IQ4_XS || QT == Q6_K || QT == Q4_0 || QT == Q8_0 || QT == IQ4_NL || QT == Q2_0 || \
+#define VB_TYPE (IS_AR4 || QT == IQ4_XS || QT == Q6_K || QT == Q4_0 || QT == Q8_0 || QT == IQ4_NL || QT == Q2_0 || \
                  QT == MXFP4 || (QT == NVFP4 && NV16_ON))
 
-#if QT == AR4_128
+#if IS_AR4
 // AR4_128's GPU superblock: the two 128-groups' f16 scales, then 8 x 16 nibble bytes in Q4_0 order, 4 pad bytes. A
 // 32-block's 16 bytes -> 8 words of four int8 values (low nibbles 0..15, high nibbles 16..31), each nibble - 8.
 inline void ar4_unpack(uint4 q, uint* w) {
@@ -89,8 +100,8 @@ inline void ar4_unpack(uint4 q, uint* w) {
 #define IQ1_M 29
 #define IQ1_S 19
 
-#if QT == AR4_128
-#define BB 132
+#if IS_AR4
+#define BB (128 + 4 * AR4_HW)  // (AR4_128: 132, padded to 136; AR4_64: 136)
 #elif QT == Q2_K
 #define BB 84
 #elif QT == Q3_K
@@ -278,10 +289,10 @@ inline void decode32(const uchar* p, int ib, const uint* grid, const uint* aux, 
                      int* pmn0, int* pmn1, float* pd, float* pdmin) {
   int sc0, sc1, mn0 = 0, mn1 = 0;
   float d, dmin = 0.0f;
-#if QT == AR4_128
-  d = f16(rd16(p + 2 * (ib / 4)));
+#if IS_AR4
+  d = f16(rd16(p + 2 * (ib / AR4_PER)));
   sc0 = sc1 = 1;
-  const uchar* q = p + 4 + ib * 16;
+  const uchar* q = p + 4 * AR4_HW + ib * 16;
   ar4_unpack((uint4)(rd32(q), rd32(q + 4), rd32(q + 8), rd32(q + 12)), w);
 #elif QT == Q2_K
   d = f16(rd16(p + 80));
@@ -1797,10 +1808,10 @@ inline void vb_tables(__local uint* kt, __global const uint* tabs) {}
 inline void vblock(__global const uchar* p, int ib, __local const uint* kt, uint* w, float* d, float* dmin, int* sc0,
                    int* sc1, int* mn0, int* mn1) {
   __global const uint* pu = (__global const uint*)p;
-#if QT == AR4_128
-  *d = f16(((__global const ushort*)p)[ib / 4]);
+#if IS_AR4
+  *d = f16(((__global const ushort*)p)[ib / AR4_PER]);
   *dmin = 0.0f; *sc0 = *sc1 = 1; *mn0 = *mn1 = 0;
-  ar4_unpack(vload4(0, pu + 1 + 4 * ib), w);
+  ar4_unpack(vload4(0, pu + AR4_HW + 4 * ib), w);
 #elif QT == IQ4_XS
   const uint2 h = vload2(0, pu);
   const uint4 q = vload4(0, (__global const uint*)(p + 8 + 16 * ib));
