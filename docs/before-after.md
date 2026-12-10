@@ -80,6 +80,17 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-10, Qwen4 35B-A3B UD-IQ4_XS: unsloth's 2026-12-07 MTP head (a file update, no code change)**:
+  - MTP tokens per main-model pass, the golden prompt `--n 128 --mtp` (`ARC_XCPU=0 ARC_XSPLIT=0`, the laptop's 125H):
+    fast 1.86 -> 2.00, precise 2.00 -> 2.06; main passes 69 -> 64 and 64 -> 62. Acceptance 50.0 -> 48.5 % and
+    56.2 -> 46.8 %: the new head drafts more a pass (fast 1.71 -> 2.06 drafts a pass), so its share accepted falls while
+    the tokens a pass rise.
+  - The generated tokens equal the old head's in both modes (the main weights unchanged); fast mode's logit dump bit
+    for bit too. Precise mode's dump differs: it holds the verification rows the drafts chose, and that mode's rows
+    depend on a pass's row count.
+  - Speed: the laptop's tg inside its drift (two runs of the new head 16.15 / 12.94 tok/s fast; the old head's single
+    runs earlier 17.75 fast, 15.34 precise). Owners' cards to tell.
+
 - **2026-12-10, the B-series' verification GEMV `gemv_mt_v` at 256 registers from rows x tokens 20 on, bit for bit**
   (`zero/gemm/kind_defaults.h` gemv_mt_v_grf256_from, `strategies/gemv.h` plan_gemv_mt; #121):
   - manoreken2's Pro B60 (Windows, .10.01, the 27B GSQ IQ3_S `--mtp --spill-scan`) printed 22 `gemv_mt_v` forms
