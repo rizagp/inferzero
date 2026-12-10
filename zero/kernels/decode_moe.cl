@@ -774,6 +774,14 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #if (QT == AR4_128 || QT == Q4_0 || QT == Q8_0 || RG_MIN || (RG_TK > 1 && QT == IQ4_XS)) && !defined(RG_COPY)
 #define RG_VB 1
 #endif
+// -DRG_JU=1 (2026-12-10; zero/gemm/strategies/expert.h moe_rg_ju): the 16-lane kernel takes a superblock's four 64-value
+// chunks one at a time instead of unrolled. Unrolled, the compiler hoists all eight 32-blocks' global reads (the RG_VB
+// types) ahead of the sums and the tile's sums spill: ocloc 26.24, 256 registers, Q4_0 with XCACHE 8 scratch messages
+// on mtl / arl-h, 6 on dg2-g10 (the laptop driver's compiler, mtl: 6); 0 with RG_JU=1, 0 either way resident or on
+// lnl-m / bmg-g21 / ptl-h. The same steps in the same order: bit for bit
+#ifndef RG_JU
+#define RG_JU 0
+#endif
 #ifdef XCACHE
 #define XARGS_RG , __global const ulong* xaddr, int xoff
 #else
@@ -1088,7 +1096,11 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
 #pragma unroll
         for (int m = 0; m < RG_TH; ++m) tq[ps][m] = 0.0f;
       float d = 0.0f;
+#if RG_JU == 1
+#pragma unroll 1
+#else
 #pragma unroll
+#endif
       for (int j = 0; j < 4; ++j) {
         if (s * 256 + 64 * j >= kv) break;  // (columns past kv: padding, Flash Next's down projection; kv % 64 == 0)
         uint lo[8], hi[8];

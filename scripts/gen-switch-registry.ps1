@@ -184,6 +184,7 @@ $overrides["MOE_RG_KQ"] = "the default on Xe-LPG, Alchemist, the B-series and Xe
 # (feat/rgx-kq: a two-pass model's moe_rg passes in one launch; bit for bit, opt-in: slower on Xe-LPG's DP4a)
 $overrides["MOE_RG_FOLD"] = "the default on the B-series since 2026-12-08 (bit for bit; a B60 +8 % precise pp4096 on top of XMX), =0 off; opt-in elsewhere (the laptop's DP4a 2x slower in gate / up)"
 $overrides["MOE_RG_TH"] = "opt-in (=8; bit for bit; removes the 32-byte-register kinds' spills with ocloc 26.40, but the laptop 18 % slower): the 140T / A770 owners to measure, then the default where it wins"
+$overrides["MOE_RG_JU"] = "the default on Xe-LPG, the 140T and Alchemist since 2026-12-10 for Q4_0 experts from the expert cache (bit for bit; removes their unrolled form's spill: ocloc 26.24 6-8 scratch messages), =0 off; =1 elsewhere to try (0 either way on lnl-m / bmg-g21 / ptl-h)"
 # (fix/rgx-tiles, item 7 step 1: moe_rg's XMX form in tiles of 32 / 64 slots; bit for bit, opt-in until measured)
 $overrides["MOE_RG_TM"] = "opt-in (=32 / =64; 16-lane XMX, bit for bit, 0 scratch messages with ocloc 26.40): the B60 / B70 / B580 / B390 to measure, then the default where it wins"
 $overrides["W8SB_UNROLL"] = "the default on the 16-lane kinds since 2026-12-08 (bit for bit; removes decode_w8_sb's private-memory spill there), =0 off; =1 elsewhere to try (the 32-byte-register kinds spill with it in requantized Q4_K)"

@@ -620,6 +620,14 @@ int moe_rg_th() const {
   if (env == 8 || env == 16) return env;
   return gemm_defaults().moe_rg_th;
 }
+// moe_rg's 64-value chunks one at a time (decode_moe.cl -DRG_JU=1) for Q4_0 experts read from the expert cache
+// (XCACHE), whose unrolled form spilled, in the 16-lane DP4a form: ARC_MOE_RG_JU=0 / 1, else the kind's
+// (gemm::GpuDefaults::moe_rg_ju: the kinds whose compilers spilled the unrolled form). Resident experts: 0 either way
+bool moe_rg_ju(uint32_t t) const {
+  static const int env = getenv("ARC_MOE_RG_JU") ? (atoi(getenv("ARC_MOE_RG_JU")) != 0 ? 1 : 0) : -1;
+  if (t != GGML_Q4_0 || !xc_) return false;
+  return env >= 0 ? env == 1 : gemm_defaults().moe_rg_ju;
+}
 // moe_rg's XMX form in tiles of 32 / 64 slots (decode_moe.cl RG_TM): ARC_MOE_RG_TM (16, 32 or 64) or the kind's
 // (gemm::KindEntry::moe_rg_tm). Only that form on 16 lanes with whole tiles (RG_TH 16) takes it; any other value said
 // and ignored (audit 2026-11-12 #8)
@@ -675,7 +683,8 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
              : std::string();
     // (the tile's slots a half-pass: gemm::KindEntry::moe_rg_th, ARC_MOE_RG_TH=8 / 16; the SG8 form's tile is whole)
     const int th = moe_rg_th();
-    const std::string th_defs = th != 16 ? " -DRG_TH=" + std::to_string(th) : std::string();
+    const std::string th_defs = (th != 16 ? " -DRG_TH=" + std::to_string(th) : std::string()) +
+                                (xdefs.empty() && moe_rg_ju(L.ex_type[i]) ? " -DRG_JU=1" : "");
     const std::string rg_defs = "-DMOE_RG -DQT=" + std::to_string(L.ex_type[i]) + xd + imul +
                                 (ink_up ? ink_situ_defs() : std::string()) + fold_defs + th_defs;
     const std::string rg_opts = "-cl-intel-256-GRF-per-thread " + rg_defs;

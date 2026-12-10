@@ -184,6 +184,11 @@ struct GpuDefaults {
   bool moe_rg_kq = false;  // (KindEntry::moe_rg_kq)
   int moe_rg_th = 16;      // (KindEntry::moe_rg_th)
   int moe_rg_tm = 16;      // (KindEntry::moe_rg_tm)
+  // moe_rg's 64-value chunks one at a time for Q4_0 experts from the expert cache (decode_moe.cl RG_JU, bit for bit):
+  // Xe-LPG, the 140T and Alchemist, whose compilers spilled the unrolled form (ocloc 26.24, XCACHE: mtl 8, arl-h 8,
+  // dg2-g10 6 scratch messages, the laptop driver's compiler 6; 0 with it); not Lunar Lake, the B-series or Panther
+  // Lake, 0 either way (2026-12-10)
+  bool moe_rg_ju = false;
   bool moe_rg_xmx = false, moe_rg_fold = false, hc_w8 = false;  // (KindEntry's)
   bool moe_q2_gemm = false;  // a two-pass model's long chunks' gate / up through decode + GEMM (expert.h q2gemm): Xe-LPG,
                              // and the 140T since 2026-12-08 (#127, with hc_w8 and vb: +10.9 % precise pp4096)
@@ -277,6 +282,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.moe_small256_chunks = k == Kind::XeLPGPlus;
   d.q2f_fit = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::Xe2LPG;
   d.moe_rg_grf128 = k == Kind::Xe2LPG;
+  d.moe_rg_ju = k == Kind::XeLPG || k == Kind::XeLPGPlus || k == Kind::XeHPG;
   d.moe_tiles128 = k == Kind::Xe2LPG;
   return d;
 }
