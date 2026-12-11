@@ -470,6 +470,27 @@ inline void dn_q32(__global const float* p, uint8* a, float* sa) {
 #endif
 }
 #endif
+// -DDN_COMB=NU -DCOMB_AT=A (the plan's comb, plan-b60-generation step 2c, 2026-12-11): one token's moe_combine done
+// here, by the last of the token's NU slots to finish each row group, in place of its launch. Each sub-group stores its
+// slot's rows of y, then a device-scope release and one count on its row group's counter; the one that reads NU - 1
+// takes an acquire and, for its GROWS columns, sums the NU slots' y through inv in order k = 0..NU-1 and stores
+// x0 + (v + sgate * s0) as moe_combine does (z: bit 1 x read as 0, bit 2 sh as 0), then sets the count back to 0. The
+// counts add up over the expert cache's split, whose hits and misses are two launches of this kernel; a token whose
+// missed experts the CPU computes runs the kernel without it, and moe_combine.
+// Its block, A floats past y's start (after every buffer that shares my_'s memory, zero/engine_alloc.h): moe_combine's
+// addresses x, sh, sgate, inv as ulongs 0-3, z at int 8, the counts from int 16 (made zero). No arguments of its own:
+// with them (or NU as one) the kernel spilled on Xe-LPG / Alchemist at 128 registers (ocloc 26.40, 2-12 scratch
+// messages on 8 of 18 types); y's address is held anyway.
+// The memory model as attn_fa's -DFA_FCOMB (ops_attn.cl): lane 0 counts for its sub-group, which Intel's GPUs run
+// as one hardware thread; the checks are the bit checks. One token (TM 1) only; GU_TWO's form is not taken with it
+#ifdef DN_COMB
+#if TM != 1 || !defined(COMB_AT)
+#error "DN_COMB: one token (TM 1), with COMB_AT"
+#endif
+#ifdef GU_TWO
+#undef GU_TWO
+#endif
+#endif
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const uint* tabs, __global const char* hq,
                          __global const float* hsc, int S, __global const int* tiles, __global const float* swt,
@@ -756,6 +777,36 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
       if (lane == 0 && n < N && m < nr) y[(size_t)(r0 + m) * N + n] = swt[r0 + m] * v;
 #endif
     }
+#endif
+#ifdef DN_COMB  // (moe_combine for this row group's columns by the last slot to finish it: above the kernel)
+  {
+    __global int* ccp = (__global int*)(y + COMB_AT);
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release, memory_scope_device);
+    sub_group_barrier(CLK_GLOBAL_MEM_FENCE);  // (lane 0's store of y before it counts)
+    __global volatile int* cnt = (__global volatile int*)ccp + 16 + n0 / GROWS;
+    int last = 0;
+    if (lane == 0) last = atomic_inc(cnt) == DN_COMB - 1;
+    if (sub_group_broadcast(last, 0)) {  // (no return: a DN_RL sub-group goes on to its next row group)
+      atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire, memory_scope_device);
+      __global volatile const float* yv = (__global volatile const float*)y;
+      __global const ulong* ca = (__global const ulong*)ccp;
+      __global float* cx = (__global float*)ca[0];
+      __global const float* csh = (__global const float*)ca[1];
+      __global const float* csg = (__global const float*)ca[2];
+      __global const int* cinv = (__global const int*)ca[3];
+      const int cz = ccp[8];
+      for (int r = lane; r < GROWS; r += 16) {
+        const int c = n0 + r;
+        if (c < N) {
+          float v = 0.0f;
+          for (int k = 0; k < DN_COMB; ++k) v += yv[(size_t)cinv[k] * N + c];
+          const float x0 = (cz & 1) ? 0.0f : cx[c], s0 = (cz & 2) ? 0.0f : csh[c];
+          cx[c] = x0 + (v + csg[0] * s0);
+        }
+      }
+      if (lane == 0) *cnt = 0;
+    }
+  }
 #endif
   }  // (the DN_RL row groups)
 }

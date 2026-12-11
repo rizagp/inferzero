@@ -69,12 +69,21 @@
       cl_mem a = buf(std::max(z_bytes, hb));
       z_ = sub(a, 0, z_bytes);
       mh_ = sub(a, 0, hb);
-      cl_mem b = buf(std::max(cv_bytes + o_bytes + qr_bytes, yb));
-      moe_yb_ = b, moe_yb_bytes_ = std::max(cv_bytes + o_bytes + qr_bytes, yb);  // (Inkling's attention rows share it)
+      const size_t bb = std::max(cv_bytes + o_bytes + qr_bytes, yb);
+      // (the plan's comb: moe_down_q's block past every buffer sharing this memory, reached from my_'s start at a
+      //  fixed offset, -DCOMB_AT (decode_moe.cl); 8-25 KiB more, only with comb in the plan:
+      //  zero/gemm/strategies/expert.h)
+      const size_t cb = dn_comb_bytes(), coff = (bb + 255) / 256 * 256;
+      cl_mem b = buf(cb ? coff + cb : bb);
+      moe_yb_ = b, moe_yb_bytes_ = bb;  // (Inkling's attention rows share it)
       conv_out_ = sub(b, 0, cv_bytes);
       o_ = sub(b, cv_bytes, o_bytes);
       qrope_ = sub(b, cv_bytes + o_bytes, qr_bytes);
       my_ = sub(b, 0, yb);
+      dn_comb_blk_ = cb ? sub(b, coff, cb) : nullptr;
+      dn_comb_at_ = cb ? coff / 4 : 0;
+      memset(dn_comb_hdr_, 0, sizeof dn_comb_hdr_);
+      if (dn_comb_blk_) fill(dn_comb_blk_, cb);  // (the counts zero; the header written at the first launch)
     } else {
       z_ = buf(z_bytes);
     }

@@ -93,6 +93,9 @@ inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0,
 struct KindMoe {
   // (step 2a: moe_down_q quantizes the slots' h itself, both passes, no moe_quant launch; bit for bit)
   bool qin = false;
+  // (step 2c: moe_down_q's last slot to finish a row group sums the experts into the output, no moe_combine launch;
+  //  bit for bit. Off on every kind until a kind's -MoeDec measures it)
+  bool comb = false;
 };
 // (Xe-LPG, the 125H: qin on in both modes since 2026-12-11, gpu_sweep -MoeDec on the laptop's Qwen4 35B-A3B: precise
 //  tg +0.9 % / +1.4 % after 512 / 4K past its drift, the fast mode even; the MoE kernels 2-4 % shorter, 40 launches

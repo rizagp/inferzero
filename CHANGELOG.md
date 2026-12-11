@@ -1,6 +1,11 @@
 # Changelog
 
 ## 2026-12-11 (unreleased)
+
+- **MoE models: one launch fewer per layer and token, opt-in (`ARC_MOE_PLAN=comb=1`).** The experts' down kernel also
+  adds their outputs up. The same output bit for bit. On a Core Ultra 5 125H it saves 40 launches a token on
+  Qwen4-35B-A3B but is no faster, so it is off on every GPU. `gpu_sweep -MoeDec` measures it on yours.
+
 - **Linux: what to do when the server hangs at startup on a card without a monitor (#148).** On an Arc Pro B50 in a
   Proxmox VM, the `xe` driver's search for a monitor blocked the server. The Linux part of
   [docs/install.md](docs/install.md) has the signs and the two kernel settings that fixed it there (reported by

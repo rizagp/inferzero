@@ -63,6 +63,21 @@ void moe_plan_skip(const std::string& what) const {
   said.push_back(what);
   zlog::eprintf("inferzero: MoE plan: %s\n", what.c_str());
 }
+// (the plan's comb, -DDN_COMB: the layer's moe_combine done by moe_down_q. dn_comb_cn_: the slots it counts this layer
+//  (the token's NU; 0: the kernel without it, and moe_combine), set by layer_moe before the down launches; dn_comb_x_ /
+//  _z_: moe_combine's output and its z. The kernel's block (decode_moe.cl above moe_down_q): dn_comb_blk_, made with
+//  my_'s memory past every buffer that shares it, dn_comb_at_ floats from my_'s start (zero/engine_alloc.h), its
+//  counts zero when made; dn_comb_hdr_ its addresses and z as last written)
+int dn_comb_cn_ = 0, dn_comb_z_ = 0;
+cl_mem dn_comb_x_ = nullptr, dn_comb_blk_ = nullptr;
+size_t dn_comb_at_ = 0;
+uint64_t dn_comb_hdr_[5] = {};
+// (the block's bytes: the header's 16 ints and a count a row group, n0 / GROWS < n_embd + 16 at 1 row; 0 where the plan
+//  has no comb: no memory taken. 8-25 KiB)
+size_t dn_comb_bytes() const {
+  if (!hp.moe || hp.inkling || hp.gemma || !moe_plan().comb) return 0;
+  return ((16 + (size_t)hp.n_embd + 64) * 4 + 255) / 256 * 256;
+}
 // The plan of a MoE layer's experts over a chunk of T rows: today's rules, in today's order, with the lines they said
 gemm::Plan plan_experts(const Layer& L, int T) {
   gemm::Plan p;
@@ -390,6 +405,38 @@ gemm::Plan plan_experts(const Layer& L, int T) {
         x.dn_grf256 = true;
       }
     }
+    // (the plan's comb, step 2c, 2026-12-11: one token's moe_down_q also does moe_combine's sum, by the last slot to
+    //  finish each row group (decode_moe.cl -DDN_COMB), so the moe_combine launch goes; bit for bit. On moe_down_q's
+    //  one-token forms, the expert cache's split included (its two launches cover the token's NU slots together);
+    //  not on a tensor split's experts (a GPU launches only its own; tp_moe_combine sums them over the GPUs), Inkling
+    //  (its sum deferred into the next launch, or read as zero) or Gemma 4 (its own output buffer, rebuilt on the
+    //  shared layer later). A token whose missed experts the CPU computes (ARC_XCPU) runs the kernel without it, and
+    //  moe_combine: zero/engine_moe.h dn_comb_cn_)
+    x.dn_comb = mp.comb && tm == 1 && x.dn == gemm::Route::ExpertSmall && !tp_moe() && !hp.inkling && !hp.gemma &&
+                dn_comb_blk_;
+    if (mp.comb && tm == 1 && !x.dn_comb)
+      moe_plan_skip("comb 1 (not on " + std::string(tp_moe()                         ? "a tensor split's experts"
+                                                     : hp.inkling                     ? "Inkling"
+                                                     : hp.gemma                       ? "Gemma 4"
+                                                     : !dn_comb_blk_                  ? "an engine without its block"
+                                                                                      : "this down route") + ")");
+    // (its register file and rows, ocloc 26.40 on mtl-h / arl-h / dg2-g10 / bmg-g21 / bmg-g31, every down type, TM 1,
+    //  -DXCACHE, 2026-12-11; bmg spilled in no form:
+    //  - the precise mode at 256: at 128 37 of 90 forms spilled without qin (up to 106 scratch messages); with qin
+    //    IQ1_S / IQ3_S at 2 rows still 7-11 on arl-h, at 1 row none;
+    //  - the fast mode with qin at qin's own (none); without qin Q3_K / Q5_K at 256 (at 128 5-56 at 2 and 4 rows, the
+    //    plain loop that comb takes in place of GU_TWO), the other types at the plan's own (none))
+    if (x.dn_comb) {
+      const uint32_t dt = L.ex_type[2];
+      if (q2f) {
+        x.dn_grf256 = true;
+        if (x.dn_qin && x.dn_rows > 1 && (dt == GGML_IQ1_S || dt == GGML_IQ3_S)) x.dn_rows = 1;
+      } else if (!x.dn_qin && (dt == GGML_Q3_K || dt == GGML_Q5_K)) {
+        x.dn_grf256 = true;
+      } else if (x.dn_qin && !xc_ && dt == GGML_IQ4_NL) {  // (2 on mtl-h with the experts resident, no -DXCACHE)
+        x.dn_grf256 = true;
+      }
+    }
   }
   // (moe_rg: ARC_MOE_RG_NY, its tile work-groups (a test), ARC_RG_IMUL)
   static const int rg_ny_env = getenv("ARC_MOE_RG_NY") ? atoi(getenv("ARC_MOE_RG_NY")) : 0;
@@ -537,12 +584,16 @@ void mm_expert_small_gu(const Layer& L, const gemm::ExpertParams& x, int T, int 
 void mm_expert_small_dn(const Layer& L, const gemm::ExpertParams& x, int T, cl_mem tiles, cl_mem xtab) {
   const int E = hp.n_embd, F = hp.n_ff_exp, Fp = hp.n_ff_exp_pad, NU = hp.n_expert_used, tm = x.tm;
   const int grows = x.dn_rows;
+  const bool comb = x.dn_comb && dn_comb_cn_ > 0;  // (0: a token with CPU slots, the kernel without it)
   cl_kernel k = kernel("decode", std::string(x.dn_grf256 ? kGrf256 : "") + "-DMOE_Q -DQT=" + std::to_string(L.ex_type[2]) +
                                      " -DGROWS=" + std::to_string(grows) + " -DTM=" + std::to_string(tm) +
                                      (x.dn_rl > 1 ? " -DDN_RL=" + std::to_string(x.dn_rl) : std::string()) + expert_xdefs(x) +
                                      (Fp != F ? " -DFV=" + std::to_string(F) : std::string()) + expert_q2f_defs(x) +
                                      expert_nv_defs(x, L.ex_type[2]) +
-                                     (x.dn_qin ? " -DDN_QIN" : ""),
+                                     (x.dn_qin ? " -DDN_QIN" : "") +
+                                     (comb ? " -DDN_COMB=" + std::to_string(NU) + " -DCOMB_AT=" +
+                                                 std::to_string(dn_comb_at_)
+                                           : std::string()),
                        "moe_down_q");
   int NN = E, K = Fp, S = slots_;
   cl_mem hin = x.dn_qin ? mh_ : mhq_;  // (-DDN_QIN: the f32 h, quantized in the kernel; mhsc_ then unread)
@@ -550,6 +601,17 @@ void mm_expert_small_dn(const Layer& L, const gemm::ExpertParams& x, int T, cl_m
     set_args(k, 0, xtab, NN, K, tabs_, hin, mhsc_, S, tiles, swt_, my_, xtab, xoff(L, 2));
   else
     set_args(k, 0, L.ex_q[2], NN, K, tabs_, hin, mhsc_, S, tiles, swt_, my_);
+  if (comb) {  // (-DDN_COMB: the block's header, written when an address or z differs from the last one written)
+    const uint64_t h[5] = {(uint64_t)(uintptr_t)dn_comb_x_->ptr, (uint64_t)(uintptr_t)msh_->ptr,
+                           (uint64_t)(uintptr_t)sgate_->ptr, (uint64_t)(uintptr_t)minv_->ptr, (uint64_t)dn_comb_z_};
+    if (memcmp(h, dn_comb_hdr_, sizeof h) != 0) {
+      int32_t w[16] = {};
+      memcpy(w, h, 4 * sizeof(uint64_t));
+      w[8] = dn_comb_z_;
+      CL_CHECK(clEnqueueWriteBuffer(cl_.queue, dn_comb_blk_, CL_TRUE, 0, sizeof w, w, 0, nullptr, nullptr));
+      memcpy(dn_comb_hdr_, h, sizeof h);
+    }
+  }
   const size_t sgs = ((size_t)(E + grows - 1) / grows + x.dn_rl - 1) / x.dn_rl;  // (sub-groups: DN_RL row groups each)
   size_t gws[2] = {(sgs * 16 + 255) / 256 * 256, x.max_tiles}, lws[2] = {256, 1};
   // (--prof's bytes, one token over its whole tile list: its NU experts' down rows, their int8 h rows and scales,

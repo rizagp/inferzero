@@ -1,7 +1,7 @@
 // The one-token MoE layer's plan keys (zero/gemm/moe_plan.h, plan-b60-generation step 2): every GPU kind's default
-// (off everywhere until a kind's sweep measures a key faster), ARC_MOE_PLAN's keys and their values, the older switch
-// it aliases (ARC_MOE_DN_QIN) and which of the two wins, and the values the plan cannot take (left out with a note).
-// No GPU needed.
+// (off everywhere until a kind's sweep measures a key faster: qin on Xe-LPG since 2026-12-11), ARC_MOE_PLAN's keys
+// (qin, comb) and their values, the older switch it aliases (ARC_MOE_DN_QIN) and which of the two wins, and the values
+// the plan cannot take (left out with a note). No GPU needed.
 //   .\build.ps1 tests\test_moe_plan.cpp; .\bin\test_moe_plan.exe   (ALL OK)
 #include "../zero/gemm/moe_plan.h"
 #include <cstdio>
@@ -24,40 +24,57 @@ static gemm::MoeEnv env_of(const char* plan, int dn_qin = -1) {
   return e;
 }
 
+static std::string text_of(bool qin, bool comb) {
+  return std::string("qin ") + (qin ? "1" : "0") + " comb " + (comb ? "1" : "0");
+}
+
 int main() {
   for (int ki = 0; ki < (int)gemm::Kind::Count; ++ki) {
     const gemm::Kind kind = (gemm::Kind)ki;
     const std::string kn = "kind " + std::to_string(ki);
     std::string notes;
-    // (the defaults: the kind's entry; qin on Xe-LPG only since 2026-12-11, off on every other kind)
+    // (the defaults: the kind's entry; qin on Xe-LPG only since 2026-12-11, comb off on every kind)
     const gemm::MoePlan d = gemm::plan_moe(kind, env_of(nullptr), &notes);
     const bool q0 = kind == gemm::Kind::XeLPG;
     check(d.qin == gemm::kind_entry(kind).moe.qin && d.qin == q0 && notes.empty(), kn + ": qin's default");
-    check(gemm::moe_plan_text(d) == (q0 ? "qin 1" : "qin 0"), kn + ": the plan's line");
-    // (the key by hand, both values)
+    check(d.comb == gemm::kind_entry(kind).moe.comb && !d.comb, kn + ": comb's default");
+    check(gemm::moe_plan_text(d) == text_of(q0, false), kn + ": the plan's line");
+    // (each key by hand, both values; the other key keeps its default)
     for (int v : {0, 1}) {
       notes.clear();
-      const std::string pl = "qin=" + std::to_string(v);
-      const gemm::MoePlan p = gemm::plan_moe(kind, env_of(pl.c_str()), &notes);
-      check(p.qin == (v == 1) && notes.empty(), kn + ": " + pl);
+      std::string pl = "qin=" + std::to_string(v);
+      gemm::MoePlan p = gemm::plan_moe(kind, env_of(pl.c_str()), &notes);
+      check(p.qin == (v == 1) && p.comb == d.comb && notes.empty(), kn + ": " + pl);
+      pl = "comb=" + std::to_string(v);
+      p = gemm::plan_moe(kind, env_of(pl.c_str()), &notes);
+      check(p.comb == (v == 1) && p.qin == d.qin && notes.empty(), kn + ": " + pl);
+      check(gemm::moe_plan_text(p) == text_of(d.qin, v == 1), kn + ": " + pl + "'s line");
     }
-    // (the alias alone, and the key winning over it in both directions)
+    // (both keys at once, in either order)
+    for (const char* both : {"qin=1,comb=1", " comb=1 , qin=1 "}) {
+      notes.clear();
+      const gemm::MoePlan p = gemm::plan_moe(kind, env_of(both), &notes);
+      check(p.qin && p.comb && notes.empty(), kn + ": " + both);
+    }
+    // (the alias alone, and the key winning over it in both directions; the alias leaves comb alone)
     for (int a : {0, 1}) {
       notes.clear();
-      check(gemm::plan_moe(kind, env_of(nullptr, a), &notes).qin == (a == 1) && notes.empty(),
-            kn + ": ARC_MOE_DN_QIN=" + std::to_string(a));
+      const gemm::MoePlan p = gemm::plan_moe(kind, env_of(nullptr, a), &notes);
+      check(p.qin == (a == 1) && p.comb == d.comb && notes.empty(), kn + ": ARC_MOE_DN_QIN=" + std::to_string(a));
       const std::string pl = "qin=" + std::to_string(1 - a);
       check(gemm::plan_moe(kind, env_of(pl.c_str(), a), &notes).qin == (a == 0), kn + ": " + pl + " over the alias");
     }
     // (values and keys left out, each with its note; the rest of the string still read)
-    for (const char* bad : {"qin=2", "qin=", "qin", "qin=x"}) {
+    for (const char* bad : {"qin=2", "qin=", "qin", "qin=x", "comb=2", "comb=", "comb=-1"}) {
       notes.clear();
       const gemm::MoePlan p = gemm::plan_moe(kind, env_of(bad), &notes);
-      check(p.qin == d.qin && notes.find("left out") != std::string::npos, kn + ": " + bad + " left out");
+      check(p.qin == d.qin && p.comb == d.comb && notes.find("left out") != std::string::npos,
+            kn + ": " + bad + " left out");
     }
     notes.clear();
-    const gemm::MoePlan u = gemm::plan_moe(kind, env_of(" comb=1 , qin=1 "), &notes);
-    check(u.qin && notes.find("key 'comb' not known") != std::string::npos, kn + ": an unknown key, the next one read");
+    const gemm::MoePlan u = gemm::plan_moe(kind, env_of(" shd=1 , comb=1 "), &notes);
+    check(u.comb && notes.find("key 'shd' not known (qin, comb)") != std::string::npos,
+          kn + ": an unknown key, the next one read");
   }
   printf("%d cases, %d failed\n", cases, fails);
   if (fails == 0) printf("ALL OK\n");

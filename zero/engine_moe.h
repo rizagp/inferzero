@@ -82,6 +82,12 @@
     //  kernels' options, by today's rules (moved from here unchanged, 2026-12-05); the routes below only read it)
     const gemm::Plan ep = plan_experts(L, T);
     const gemm::ExpertParams& ex = ep.ex;
+    // (the plan's comb: moe_down_q sums the token's NU slots into moe_combine's output below; 0 when a missed expert
+    //  goes to the CPU (xmiss below), which moe_combine then sums as before. plan_experts leaves Inkling, Gemma 4 and
+    //  split layers out)
+    dn_comb_cn_ = ex.dn_comb ? NU : 0;
+    dn_comb_x_ = hp.hc || hp.ds41 ? hco_ : x_;
+    dn_comb_z_ = hp.hc || hp.ds41 ? 1 : 0;
     // (a launch over `ne` of the token's NU experts, the expert cache's split below: fewer than NU take the plain row
     //  forms, ExpertParams::gu_rows_part; the whole layer keeps the plan's)
     gemm::ExpertParams ex_part = ex;
@@ -332,6 +338,10 @@
       // (2026-12-10, #123: with ARC_XCPU the hits first also when the CPU takes every miss (ng 0). Before, such a
       //  layer queued its hits only after ensure, the misses' table and the checks: Andr010's B580 had the GPU idle
       //  8.86 ms a token after XCPU's routing reads, 1.93 without. The same kernels on the same rows: bit for bit)
+      if (!xmiss.empty() && dn_comb_cn_) {  // (the CPU's slots: moe_combine sums the layer, as before)
+        dn_comb_cn_ = 0;
+        moe_plan_skip("comb 1 (not with CPU experts: moe_combine for those tokens)");
+      }
       if (nh > 0 && (ng > 0 || !xmiss.empty())) {
         write_lists();
         gap_end(0);  // (the hits' kernels before the misses' reads, or the CPU's)
@@ -462,6 +472,8 @@
     if (!xmiss.empty()) experts("moe_cpu", gemm::Route::ExpertCpu, [&] { xcpu_run(L, xmiss, Mp, q2f && xcpu_q2()); });
     if (tp_moe()) {
       tp_moe_combine(T);  // (this GPU's experts + the shared expert on GPU 0, summed over the GPUs)
+    } else if (dn_comb_cn_ > 0) {
+      // (the plan's comb: moe_down_q's last slot of each row group summed the layer into dn_comb_x_, -DDN_COMB)
     } else if (ink && ink_defer_combine_) {
       // (Inkling, one token, I2 step 1: ink_layer sums my_ with its FFN conv and residual in one launch, ink_moe_out)
     } else {

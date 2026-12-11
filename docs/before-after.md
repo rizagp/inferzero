@@ -80,6 +80,28 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-11, MoE models: one token's experts summed inside the down kernel, opt-in (`ARC_MOE_PLAN=comb=1`, step 2c
+  of [plan-b60-generation.md](plan-b60-generation.md))** (`zero/kernels/decode_moe.cl` `-DDN_COMB`): the last of a
+  token's experts to finish a row group adds them up, so the `moe_combine` launch goes.
+  - The laptop (125H), Qwen4 35B-A3B UD-IQ4_XS, precise mode, `gpu_sweep -MoeDec` (A: the defaults, `qin` 1 `comb` 0;
+    tok/s tg128, the MoE layer's kernel time, launches a token):
+
+    | Plan, prompt | A | B | B | A | B vs A | MoE time | launches |
+    |---|---|---|---|---|---|---|---|
+    | `comb=1`, 512 | 15.28 | 15.25 | 14.93 | 15.07 | -0.6 % (drift 1.4 %) | +7.4 % | -40 |
+    | `comb=1`, 4,096 | 13.69 | 13.42 | 12.48 | 12.70 | -1.9 % (drift 7.2 %) | +8.0 % | -40 |
+    | `qin=0,comb=1`, 512 | 15.33 | 14.93 | 14.84 | 14.89 | -1.5 % (drift 2.9 %) | +12.0 % | 0 |
+
+    No gain past the drift: the kernel's extra time eats the 40 launches saved. So it stays off on Xe-LPG, as on every
+    kind, until a card whose launches cost more measures it with `-MoeDec`. The sweep was stopped there: `qin=0,comb=1`
+    at 4,096 and the fast mode were not timed. The laptop ran slower than for the row below; A and B alternate.
+  - The same output bit for bit (`--dump-logits`, + 16 tokens), the defaults' hashes: precise EE15E23252AF67B1 (512) and
+    A0357BBF05FA0C37 (4,096), fast FF01CE915F10ACBF and FEB169BA9FB84B6B; at 512 with `qin=0` too.
+  - With experts computed on the CPU (`ARC_XCPU=1`, a 4 GB expert cache, read from the GGUF, not the RAM tier; 512 + 64
+    tokens): `comb` 0 twice and 1 equal, fast 3775B11BBE5FAB0A, precise 5151BE0314AE2432. Such a layer keeps
+    `moe_combine`: 1,988 of 2,600 in fast, 2,312 in precise; launches 692 -> 682 and 732 -> 727 a token.
+  - Memory: 8-25 KiB, only with `comb` on. Left out on tensor splits, Inkling 2 and Gemma 4.
+
 - **2026-12-11, Xe-LPG (the 125H): one token's MoE down quantizes its input itself by default (`qin` 0 -> 1, both
   modes)** (`zero/gemm/kind_defaults.h` `kMoeXeLPG`):
   - The laptop, Qwen4 35B-A3B UD-IQ4_XS, `gpu_sweep -MoeDec` (the row below; A: qin 0, B: `ARC_MOE_PLAN=qin=1`; tok/s

@@ -7,8 +7,13 @@
 // ARC_MOE_PLAN="key=value,...": the keys by hand, for sweeps (bench/gpu_sweep -MoeDec) and owners' tests; a key set
 // here wins over the older switch below. Keys:
 //   qin  (0 / 1, step 2a) one token's down kernel (decode_moe.cl moe_down_q -DDN_QIN) quantizes the slots' f32 h
-//        itself, both passes in precise mode, so the moe_quant launch goes; bit for bit. Only on moe_down_q's one-token
-//        vector path: the down types with a vector decoder, unpadded expert rows, not the prompt's two-pass GEMM with mins
+//        itself, both passes in precise mode, so the moe_quant launch goes; bit for bit. On moe_down_q's one-token
+//        forms, every down type; not padded expert rows or the prompt's two-pass GEMM with mins
+//   comb (0 / 1, step 2c) one token's down kernel (moe_down_q -DDN_COMB) also sums the experts into the layer's
+//        output: the last of the token's NU slots to finish a row group adds them as moe_combine does, so the
+//        moe_combine launch goes; bit for bit. On moe_down_q's one-token forms, the expert cache's split included;
+//        not on a tensor split's experts (several GPUs), Inkling or Gemma 4, nor on a token with CPU experts
+//        (ARC_XCPU: moe_combine as before)
 // A value the plan cannot take is left out with a note. The older switch is its alias and keeps working:
 // ARC_MOE_DN_QIN=0 / 1 (qin).
 #pragma once
@@ -31,7 +36,8 @@ inline MoeEnv moe_env_read() {
 }
 
 struct MoePlan {
-  bool qin = false;  // step 2a, above
+  bool qin = false;   // step 2a, above
+  bool comb = false;  // step 2c, above
 };
 
 // The plan for one process (it depends on the GPU kind and the switches only). notes: what was set by hand and what
@@ -43,6 +49,7 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
     if (notes) *notes += (notes->empty() ? "" : "; ") + s;
   };
   p.qin = k.qin;
+  p.comb = k.comb;
   if (env.dn_qin >= 0) p.qin = env.dn_qin != 0;
   size_t i = 0;
   const std::string& s = env.plan;
@@ -56,19 +63,22 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
     if (t.empty()) continue;
     const size_t eq = t.find('=');
     const std::string key = t.substr(0, eq), val = eq == std::string::npos ? "" : t.substr(eq + 1);
-    if (key != "qin") {
-      note("key '" + key + "' not known (qin)");
+    bool* dst = key == "qin" ? &p.qin : key == "comb" ? &p.comb : nullptr;
+    if (!dst) {
+      note("key '" + key + "' not known (qin, comb)");
       continue;
     }
     char* end = nullptr;
     const long v = strtol(val.c_str(), &end, 10);
     if (val.empty() || !end || *end || (v != 0 && v != 1)) note(key + "=" + val + " left out: 0 or 1");
-    else p.qin = v != 0;
+    else *dst = v != 0;
   }
   return p;
 }
 
 // The plan's line (ARC_GEMM_PLAN=1)
-inline std::string moe_plan_text(const MoePlan& p) { return std::string("qin ") + (p.qin ? "1" : "0"); }
+inline std::string moe_plan_text(const MoePlan& p) {
+  return std::string("qin ") + (p.qin ? "1" : "0") + " comb " + (p.comb ? "1" : "0");
+}
 
 }  // namespace gemm

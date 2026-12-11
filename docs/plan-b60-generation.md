@@ -122,6 +122,14 @@ Each is a plan key, off by default on every kind, decided per kind by the sweep 
   sets the count back to 0. Bit for bit if the compiler forms the same operations: checked by the dumps and by
   `kernel_isa` (fma or not on `sgate * s0 + v`). If they differ, the expression is written with explicit `fma` or
   none, matching `moe_combine`'s ISA. One launch less a layer.
+  Built (2026-12-11), with two changes from the design above. The expert cache's split is taken too: its hits' and
+  misses' launches together cover the token's NU experts, so the count still reaches NU - 1 (only a token with CPU
+  experts, `ARC_XCPU`, and a tensor split's experts keep `moe_combine`). And the kernel has no arguments of its own:
+  with them it spilled 2-12 scratch messages at 128 registers on Xe-LPG / Alchemist, each value held through the
+  loop costing a register; NU is compiled in, and the addresses and counts sit in a block past `my_`'s memory that
+  the kernel reaches from `y`. The laptop's Qwen4 bit for bit in both modes at 512 / 4K, with and without `qin`, the
+  split on / off, a 2 GB cold cache whose hits / misses mix changes every token, and two simulated GPUs (left out
+  there).
 - **2d, the waves: rows per sub-group chosen by the GPU's thread count.** gate / up launches NU x F x 2 / `gu_rows`
   rows' worth of sub-groups (Qwen4: 8 x 512 = 4,096 row pairs); a B60 has 1,280 hardware threads (20 Xe cores x 8
   EUs x 8). A grid of 1.6 waves leaves 40 % of the second wave idle. The rule: the `gu_rows` / `gu_rl` / `dn_rows` /
@@ -143,8 +151,8 @@ are 0.73 ms, and the rest is gate / up and down at 33 % / 26 % of the bandwidth.
   (`zero/gemm/strategies/expert.h`), printed in its `ARC_GEMM_PLAN` line. 2d's choice in the same plan, with
   `ARC_MOE_GR_*` / `ARC_MOE_RL_*` still overriding it. A new switch: `gen-switch-list` and the registry.
 - The kernels: `decode_moe.cl` `moe_down_q` under `-DDN_QIN` (2a's `Q2F` form), `-DDN_SH` (2b), `-DDN_COMB` (2c).
-  Each `#error`s on what it does not support (the split's partial tile lists: 2c only where the launch has the whole
-  layer, so not with `ARC_XSPLIT`'s two launches or `ARC_XCPU`'s CPU slots, whose `my_` rows arrive after the GPU's).
+  Each `#error`s on what it does not support (2c: one token only; `ARC_XSPLIT`'s two launches count together, and a
+  token with `ARC_XCPU`'s CPU slots, whose `my_` rows arrive after the GPU's, runs without it, as built above).
 - `tests/test_moe_plan.cpp`: the keys, the defaults per kind, the left-out values, 2d's choice on the B60's,
   the laptop's and an A770's thread counts.
 
