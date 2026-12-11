@@ -72,6 +72,16 @@ int dn_comb_cn_ = 0, dn_comb_z_ = 0;
 cl_mem dn_comb_x_ = nullptr, dn_comb_blk_ = nullptr;
 size_t dn_comb_at_ = 0;
 uint64_t dn_comb_hdr_[5] = {};
+// (the split's hits have counted and its misses have not: an error in between (a failed SSD read), after which the
+//  server keeps the engine, left the counts at the hits' number, and every later layer summed too early. layer_moe
+//  makes the block anew when it finds this set)
+bool dn_comb_open_ = false;
+void dn_comb_restart() {
+  zrt::sync();
+  memset(dn_comb_hdr_, 0, sizeof dn_comb_hdr_);
+  fill(dn_comb_blk_, dn_comb_bytes());
+  dn_comb_open_ = false;
+}
 // (the block's bytes: the header's 16 ints and a count a row group, n0 / GROWS < n_embd + 16 at 1 row; 0 where the plan
 //  has no comb: no memory taken. 8-25 KiB)
 size_t dn_comb_bytes() const {

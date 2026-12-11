@@ -85,6 +85,7 @@
     // (the plan's comb: moe_down_q sums the token's NU slots into moe_combine's output below; 0 when a missed expert
     //  goes to the CPU (xmiss below), which moe_combine then sums as before. plan_experts leaves Inkling, Gemma 4 and
     //  split layers out)
+    if (dn_comb_open_) dn_comb_restart();  // (an error between a split layer's two down launches, earlier)
     dn_comb_cn_ = ex.dn_comb ? NU : 0;
     dn_comb_x_ = hp.hc || hp.ds41 ? hco_ : x_;
     dn_comb_z_ = hp.hc || hp.ds41 ? 1 : 0;
@@ -347,6 +348,7 @@
         gap_end(0);  // (the hits' kernels before the misses' reads, or the CPU's)
         experts("moe_gateup", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_gu(L, ex_for(nh), T, Mp, xt_hit_, xtab_l); });
         quant_h();
+        dn_comb_open_ = dn_comb_cn_ > 0;  // (until the misses' launch below)
         experts("moe_down", ep, gemm::Route::ExpertSmall, [&] { mm_expert_small_dn(L, ex_for(nh), T, xt_hit_, xtab_l); });
         // (flush any recorded batch so the hits' kernels start executing on the GPU while ensure() reads/copies misses)
         if (XCache::copy_overlap_on()) zrt::flush(zrt::D());
@@ -468,6 +470,7 @@
         mm_expert_tile_dn(L, ex, defs);
       }
     });
+    dn_comb_open_ = false;
     // (ARC_XCPU_Q2=0: one pass on the CPU; the CPU's slots copied into my_ ahead of moe_combine)
     if (!xmiss.empty()) experts("moe_cpu", gemm::Route::ExpertCpu, [&] { xcpu_run(L, xmiss, Mp, q2f && xcpu_q2()); });
     if (tp_moe()) {

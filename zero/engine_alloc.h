@@ -83,6 +83,7 @@
       dn_comb_blk_ = cb ? sub(b, coff, cb) : nullptr;
       dn_comb_at_ = cb ? coff / 4 : 0;
       memset(dn_comb_hdr_, 0, sizeof dn_comb_hdr_);
+      dn_comb_open_ = false;
       if (dn_comb_blk_) fill(dn_comb_blk_, cb);  // (the counts zero; the header written at the first launch)
     } else {
       z_ = buf(z_bytes);

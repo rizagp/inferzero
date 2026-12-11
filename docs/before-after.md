@@ -100,6 +100,13 @@ That property is what every speed change is held to:
   - With experts computed on the CPU (`ARC_XCPU=1`, a 4 GB expert cache, read from the GGUF, not the RAM tier; 512 + 64
     tokens): `comb` 0 twice and 1 equal, fast 3775B11BBE5FAB0A, precise 5151BE0314AE2432. Such a layer keeps
     `moe_combine`: 1,988 of 2,600 in fast, 2,312 in precise; launches 692 -> 682 and 732 -> 727 a token.
+  - After an error between a split layer's two down launches (a failed SSD read, after which the server keeps the model
+    loaded) the counts start at zero again (`dn_comb_restart`): an error forced there, then the same 512 + 16 tokens in
+    the same process: the logits equal a clean run's, and differ without the reset (a 4 GB cold expert cache).
+  - **Dropped, this branch is not merged.** One precise run of 512 + 16 tokens gave B8027C85A4C151A5 instead of
+    EE15E23252AF67B1; not reproduced, the cause not found. And where every expert is in VRAM the kernel reads buffers
+    the driver was not told about (no `-DXCACHE`, so no indirect access, `zero/clrt.h`). Main's docs/before-after.md
+    has the details.
   - Memory: 8-25 KiB, only with `comb` on. Left out on tensor splits, Inkling 2 and Gemma 4.
 
 - **2026-12-11, Xe-LPG (the 125H): one token's MoE down quantizes its input itself by default (`qin` 0 -> 1, both
