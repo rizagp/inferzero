@@ -1246,7 +1246,8 @@ static int server_main(int argc, char** argv) {
       {"--mtp", ""}, {"--mtp-model", "an MTP head .gguf"}, {"--dflash", "a DFlash2 drafter folder (with model.safetensors)"}, {"--dspark", "a DSpark drafter .gguf"}, {"--no-dflash", ""},
       {"--draft", "auto, mtp or dflash"}, {"--mmproj", "an mmproj .gguf file"}, {"--no-mmproj", ""},
       {"--image-min-tokens", "a number of tokens"}, {"--image-max-tokens", "a number of tokens"},
-      {"--mtp-drafts", "a number, e.g. 3"}, {"--mtp-min-p", "a probability, e.g. 0.5"}, {"--copy-draft", ""}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""},
+      {"--mtp-drafts", "a number, e.g. 3"}, {"--mtp-min-p", "a probability, e.g. 0.5"}, {"--copy-draft", ""},
+      {"--copy-drafts", "0 to 7"}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""},
       {"--kernels", "a folder"}, {"--session-cache-gb", "GiB, 0 = off"}, {"--session-dir", "a folder"},
       {"--slots", "1..8"}, {"--gpus", "1..64"}, {"--split", "tensor or layer"}, {"--tensor-split", "shares a GPU, e.g. 3,1"},
       {"--no-swap", ""}, {"--no-web-tools", ""},
@@ -1361,6 +1362,11 @@ static int server_main(int argc, char** argv) {
     }
     else if (a == "--mtp") so.eo.mtp = true;
     else if (a == "--copy-draft") so.eo.copy_draft = true;  // (R1, opt-in)
+    else if (a == "--copy-drafts") {  // (the cap on copy drafts a step)
+      so.eo.copy_drafts = to_int(a, next());
+      if (so.eo.copy_drafts < 0 || so.eo.copy_drafts > 7)
+        throw std::runtime_error("--copy-drafts: expected 0 (as many as --mtp-drafts) to 7");
+    }
     // (an MTP head in a file of its own, as runz --mtp-model: Flash Next's from SC117's repository; without it the
     //  server only looks for an mtp-*.gguf in the model's folder. gee456, issue #31, 2026-11-17)
     else if (a == "--mtp-model") { so.eo.mtp_model = next(); so.eo.mtp = true; }
@@ -1583,6 +1589,8 @@ static int server_main(int argc, char** argv) {
             "  --copy-draft          where the last tokens appeared earlier in the conversation, draft what followed\n"
             "                        them there (copy drafting; the same text, verified as any drafts); with --mtp the\n"
             "                        MTP block drafts where nothing repeats, without it such a token decodes alone\n"
+            "  --copy-drafts N       the most copy drafts a step, 1..7 (default 0: as many as --mtp-drafts; also\n"
+            "                        ARC_COPY_DRAFTS=N; Gemma 4: at most 3); the MTP drafts keep --mtp-drafts\n"
             "  --npu on|off|force    the NPU (Intel AI Boost) computes part of each prompt chunk next to the GPU\n"
             "                        (Qwen3.8 27B +15 %%, Gemma 4 12B +10 %%; others off, force: on anyway);\n"
             "                        kept when a request switches models; default off (or ARC_NPU=1)\n"
