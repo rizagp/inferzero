@@ -19,7 +19,8 @@ Status: 2026-12-12, a proposal; no code yet. `runz` runs a long prompt of a mode
    switch turns it on or off everywhere, so owners can measure the rest.
 3. One chunk at a time as before while another conversation is running, on a layer split, and for Inkling 2 and
    DeepSeek-V4.1.
-4. No extra GPU memory: the server already allocates the segment's buffer and never uses it.
+4. No extra GPU memory: the server already allocates the segment's buffer and never uses it. Where the server stays
+   chunk by chunk, the buffer is no longer made, and its 0.14-0.59 GiB go to the expert cache or the context.
 
 ## 1. What each program does today
 
@@ -70,7 +71,17 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
   2,048 column are computed.
 - **It is in the memory plan already:** `alloc_buffers` makes it whenever experts are streamed, in the dry run that
   chooses `--ctx auto` too, and the expert cache takes what is left after it. The change allocates nothing on the GPU.
-- The same in reverse: while the server goes chunk by chunk, that memory is wasted.
+- **Wasted until now, in every release:** the server has made this buffer for models with streamed experts, and fed them
+  chunk by chunk, since the first published version (2026.11.06 and the builds before it). Flash Next and the 35B since
+  then, Qwen4 since it was added. Inkling 2's was found and removed on 2026-12-02. `runz` does use it.
+- **Given back where it is not used:** the server tells the engine at load that its calls are never longer than a chunk,
+  and `lm_stream_alloc()` then makes no buffer. That covers the switch off, a layer split, and a card that holds every
+  expert. For the last one the load decides in this order: if all experts fit without the buffer, no buffer and chunk
+  by chunk; else the buffer, the cache from what is left, and layer by layer.
+- What it is worth: Qwen4's 0.39-0.47 GiB are 2-3 % of its 16.8 GiB of experts (UD-IQ4_XS). On a card that streams, the
+  buffer is worth far more as a segment (section 2) than as cache. On a card that holds them all, it becomes context.
+- Step 0, on its own and before the rest: today's chunk-by-chunk server without the buffer. Same output, more room. It
+  is superseded on cards that stream, so it only makes sense if the rest is postponed.
 - Longer segments would read even fewer experts but take room from the cache. Not part of this change.
 
 ## 4. Cancel, progress and keep-alives
@@ -151,7 +162,8 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
 4. **Two slots,** one answering while a long prompt arrives, and the other way round: both texts equal their single
    runs, and the longest pause of the answer is reported.
 5. **A simulated tensor split** (`ARC_TP_SIM=1 --gpus 2`) with 1 and 3. A layer split: still chunk by chunk.
-6. **Memory:** the same buffer dump before and after.
+6. **Memory:** the same buffer dump before and after where segments are used; without the buffer, and with the larger
+   cache or context, where they are not.
 7. **Owners:** the 22,777-token prompt through the server on a B580, off and on. On a B60 or B70 with every expert
    cached, `runz` in both orders, which decides the second half of section 2.
 
