@@ -50,7 +50,8 @@ inline Piece next_piece(size_t done, size_t upto, size_t chunk, size_t seg, cons
 
 // The checkpoints left when `add` (ascending, past the others) join `have` one after the other, each `one` bytes, under
 // `budget`: past it the one whose neighbours are closest goes, so they thin out evenly; the last one always stays,
-// unless it alone is over the budget. Worked out before the tokens run, so no checkpoint is copied only to be dropped.
+// unless it alone is over the budget. Worked out before the tokens run, so no checkpoint is copied only to be dropped;
+// the caller drops the old ones after the call, so a cancelled one loses none.
 inline std::vector<int> kept(std::vector<int> have, const std::vector<int>& add, size_t base, size_t one,
                              size_t budget) {
   for (int a : add) {

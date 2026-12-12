@@ -2134,14 +2134,19 @@ static int run_main(int argc, char** argv) {
       lc = eng.forward(toks.data() + p, std::min(mc, n - p));
       if (p + mc < n) eng.ckpt_take();
     }
+    // (the RAM budget is worked out from ckpt_one_bytes before any is taken: it must be what one takes)
+    const bool size_ok = eng.ckpt_bytes() == eng.ckpt_one_bytes() * (size_t)eng.ckpt_count();
+    if (!size_ok)
+      printf("ckpt check: %d checkpoints take %zu bytes, counted %zu each\n", eng.ckpt_count(), eng.ckpt_bytes(),
+             eng.ckpt_one_bytes());
     const auto a = eng.ckpt_move_out();
     take_inside(false);  // (the times: off, on, on, off)
     const std::vector<float> ls = take_inside(true);
     take_inside(true);
     auto b = eng.ckpt_move_out();
     take_inside(false);
-    int bad = ls != lc, inside = 0;
-    if (bad) printf("ckpt check: the two orders' logits differ\n");
+    int bad = !size_ok, inside = 0;
+    if (ls != lc) ++bad, printf("ckpt check: the two orders' logits differ\n");
     for (const auto& c : a) {
       const auto it = std::find_if(b.begin(), b.end(), [&](const auto& x) { return x.pos == c.pos; });
       if (it == b.end()) {  // (a segment's own end: the caller's, not gathered)

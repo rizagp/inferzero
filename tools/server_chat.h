@@ -467,23 +467,34 @@
         if (k != my_slot && slots_[k].busy) return eng_.max_chunk;
       return eng_.prompt_seg();
     };
-    // the checkpoints of the next call, known before it runs: the ones that no longer fit the RAM beside them dropped,
-    // the ones inside it told to the engine. Returns whether the call's end is one
+    // the checkpoints of the next call, known before it runs: which stay with the new ones beside them, and the ones
+    // inside it told to the engine. The others go only once the call is done (take_ckpts): a cancelled call leaves
+    // every checkpoint there was. Until then the RAM holds both, at most a segment's new ones over the budget
+    std::vector<int> keep;
+    auto ckpt_kept = [&](int p) { return std::binary_search(keep.begin(), keep.end(), p); };
+    auto ckpts_at = [&] {
+      std::string s;
+      for (int i = 0; i < eng_.ckpt_count(); ++i) s += " " + std::to_string(eng_.ckpt_pos(i));
+      return s.empty() ? std::string(" none") : s;
+    };
     auto plan_ckpts = [&](const prompt_plan::Piece& pc) {
       std::vector<int> have, add = pc.inside;
       if (grid.at(pc.to)) add.push_back((int)pc.to);
       if (add.empty()) return false;
       for (int i = 0; i < eng_.ckpt_count(); ++i) have.push_back(eng_.ckpt_pos(i));
-      const std::vector<int> keep =
+      keep =
           prompt_plan::kept(have, add, grid.base, eng_.ckpt_one_bytes(),
                             eng_.ckpt_cap() / std::max<size_t>(1, slots_.size()));
-      auto kept = [&](int p) { return std::binary_search(keep.begin(), keep.end(), p); };
-      for (int i = eng_.ckpt_count() - 1; i >= 0; --i)
-        if (!kept(eng_.ckpt_pos(i))) eng_.ckpt_drop(i);
       std::vector<int> in;
-      std::copy_if(pc.inside.begin(), pc.inside.end(), std::back_inserter(in), kept);
+      std::copy_if(pc.inside.begin(), pc.inside.end(), std::back_inserter(in), ckpt_kept);
       if (!in.empty()) eng_.ckpt_inside(in);
-      return grid.at(pc.to) && kept((int)pc.to);
+      if (pc.segment) LOG_DBG("prompt checkpoints before the segment:%s\n", ckpts_at().c_str());
+      return true;
+    };
+    auto take_ckpts = [&](size_t at) {
+      for (int i = eng_.ckpt_count() - 1; i >= 0; --i)
+        if (!ckpt_kept(eng_.ckpt_pos(i))) eng_.ckpt_drop(i);
+      if (grid.at(at) && ckpt_kept((int)at)) eng_.ckpt_take();
     };
     // runs P[done, upto); false when cancelled (cached_ then matches the engine again)
     auto feed_tokens = [&](size_t upto) {
@@ -516,7 +527,7 @@
           eng_.progress = [&](int d, int) { report_in(base + d); };
           logits = eng_.forward(P.data() + done, (int)n);
           eng_.progress = nullptr;
-          if (ckpt) eng_.ckpt_take();
+          if (ckpt) take_ckpts(pc.to);
           cached_.insert(cached_.end(), P.begin() + done, P.begin() + done + n);
           done += n;
           report(done);
@@ -524,7 +535,10 @@
         return true;
       } catch (const Engine::Cancelled&) {
         eng_.progress = nullptr;
-        if (segment_to != 0) lost_.add(P, segment_to);
+        if (segment_to != 0) {
+          lost_.add(P, segment_to);
+          LOG_DBG("prompt checkpoints after the cancel:%s\n", ckpts_at().c_str());
+        }
         if (eng_.pos < (int)done) cached_.clear();  // (Gemma: reset)
         else cached_.insert(cached_.end(), P.begin() + done, P.begin() + eng_.pos);
         done = eng_.pos;

@@ -137,7 +137,9 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
 - **A checkpoint counts only when every layer and the MTP row are in it.** They join the conversation's list when the
   segment is done; a cancel or an error leaves none of them.
 - **The same RAM and the same choice of which to keep.** Which ones fit is worked out before the segment runs, so none is
-  copied only to be dropped and the budget is never passed. Besides them, one layer's copies are staged in host memory.
+  copied only to be dropped. The old ones that must go are dropped when the segment is done, so a cancelled one leaves
+  every checkpoint there was. Until then the new ones of that segment may lie beside them, over the budget (Qwen4 at
+  chunk 2,048: at most 3 of 76 MB). One layer's copies are staged in host memory as well.
 - **After a cancel:** `keep_block` copies the recurrent states to RAM at the segment's start and `cancel_block` puts
   them back. The attention's cached rows past that point are written again by the next request. So a cancelled segment
   leaves the position it started at, with every segment before it kept.
