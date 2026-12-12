@@ -1,7 +1,8 @@
 # Long prompts layer by layer in the server (design)
 
-Status: 2026-12-12, a proposal; no code yet. `runz` runs a long prompt of a model with streamed experts layer by layer;
-`serverz` runs it chunk by chunk and re-reads experts for every chunk. On two owners' B580s (#123, one card each, Qwen4
+Status: 2026-12-12, approved, with two changes by the user: checkpoints stay as dense as before (section 5), and a
+cancelled segment cannot repeat forever (section 4). Built on `feat/server-prompt-layers`. `runz` runs a long prompt of a model with streamed experts layer by layer;
+`serverz` ran it chunk by chunk and re-read experts for every chunk. On two owners' B580s (#123, one card each, Qwen4
 35B-A3B, a 22,777-token prompt, chunks of 2,048) that costs the server this much:
 
 | Owner, mode | Chunk by chunk | Layer by layer | Experts taken from the RAM tier |
@@ -11,18 +12,22 @@ Status: 2026-12-12, a proposal; no code yet. `runz` runs a long prompt of a mode
 | cbetti (12 GiB of RAM, experts over NFS), precise | 43.1 / 43.1 | 83.8 / 82.9 | 35,078 -> 6,989 |
 | cbetti, fast | 47.7 / 45.7 | 89.8 / 88.3 | 35,420 -> 6,940 |
 
-## Proposal
+## What it does
 
-1. One engine function, `prompt_piece()`, says how many tokens a `forward` call should take: the segment (`lm_seg_`)
-   where layer by layer is wanted, else one chunk. `feed_tokens` (`tools/server_chat.h`) asks it before every piece.
-2. On by default only where measured faster: a model with streamed experts whose cache does not hold them all. A
-   switch turns it on or off everywhere, so owners can measure the rest.
-3. One chunk at a time as before while another conversation is running, on a layer split, and for Inkling 2 and
-   DeepSeek-V4.1.
-4. No extra GPU memory: the server already allocates the segment's buffer and never uses it. Where the server stays
-   chunk by chunk, the buffer is no longer made, and its 0.14-0.59 GiB go to the expert cache or the context.
+1. The server's prompt loop (`feed_tokens`, `tools/server_chat.h`) asks before every call how many tokens it may have:
+   a segment where layer by layer is wanted, else one chunk. `src/prompt_plan.h` cuts the calls; it runs on the host only
+   and has a test of its own (`tests/test_prompt_plan.cpp`).
+2. On by default for a model with streamed experts whose cache has no slot for some of them. **Capacity decides**, not
+   what is loaded at that moment, so a first and a second request run alike. Chosen once after the load and logged in one
+   line: `long prompts: layer by layer, segments of up to 8192 tokens (the expert cache does not hold every expert)`.
+   `ARC_PROMPT_LAYERS=0/1` turns it off or on everywhere.
+3. One chunk at a time as before: while another conversation is running, on a layer split, and for Inkling 2,
+   DeepSeek-V4.1 and Gemma 4. Gemma 4's sliding-window rings no longer hold the rows before a segment once it has run, so
+   a cancel inside one would drop the whole conversation.
+4. No extra GPU memory: the server already made the segment's buffer and never used it. Where the server stays
+   chunk by chunk the buffer is no longer made, and its 0.14-0.59 GiB go to the expert cache or the context.
 
-## 1. What each program does today
+## 1. What each program did before
 
 - **`Engine::forward`** goes layer by layer (`forward_layer_major`) when a call is longer than a chunk and
   `lm_prompts()` holds: just-in-time weights, streamed experts, or a dense tensor split with `ARC_TP_OVERLAP`. It cuts
@@ -51,9 +56,13 @@ Status: 2026-12-12, a proposal; no code yet. `runz` runs a long prompt of a mode
 - The laptop runs are A B B A after a warm run, with the same logits in every run (35B 00F5D9EFD357BA4B, Qwen4 fast
   9D8610F8BC269038).
 - With every expert cached, no expert read is saved; what remains is that each matrix is decoded once a segment instead
-  of once a chunk. That card would pay the wider checkpoints of section 5 for a small gain, hence the measurement first.
-- "All cached" is the cache's own state after the load, not an estimate from sizes. On a tensor split every shard must
-  hold all of its part for the split to count as cached.
+  of once a chunk.
+- "All cached" is a slot for every expert, counted from the cache's own pools. On a tensor split every shard must hold
+  all of its part for the split to count as cached.
+- **Under two whole chunks a call stays one chunk.** A short second chunk reads most of the first one's experts again in
+  either order, and a cancel would lose more.
+- A cache that shrinks later (out of GPU memory) does not change the order: a card that held every expert has no buffer
+  to change to, and one that did not goes layer by layer already.
 
 ## 3. The segment and its memory
 
@@ -75,22 +84,23 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
   chunk by chunk, since the first published version (2026.11.06 and the builds before it). Flash Next and the 35B since
   then, Qwen4 since it was added. Inkling 2's was found and removed on 2026-12-02. `runz` does use it.
 - **Given back where it is not used:** the server tells the engine at load that its calls are never longer than a chunk,
-  and `lm_stream_alloc()` then makes no buffer. That covers the switch off, a layer split, and a card that holds every
-  expert. For the last one the load decides in this order: if all experts fit without the buffer, no buffer and chunk
-  by chunk; else the buffer, the cache from what is left, and layer by layer.
+  and `lm_stream_alloc()` then makes no buffer. That covers the switch off, a layer split, Gemma 4, and a card that holds
+  every expert. For the last one the buffer is made last, just before the cache: if all experts fit without it, no buffer
+  and chunk by chunk; else the buffer, the cache from what is left, and layer by layer. `--ctx auto` counts the buffer
+  for such a card, so the room goes to the cache.
+- A tensor split keeps the buffer even when every shard holds its experts: the shards size their caches one by one and
+  must take the same path.
 - What it is worth: Qwen4's 0.39-0.47 GiB are 2-3 % of its 16.8 GiB of experts (UD-IQ4_XS). On a card that streams, the
-  buffer is worth far more as a segment (section 2) than as cache. On a card that holds them all, it becomes context.
-- Step 0, on its own and before the rest: today's chunk-by-chunk server without the buffer. Same output, more room. It
-  is superseded on cards that stream, so it only makes sense if the rest is postponed.
+  buffer is worth far more as a segment (section 2) than as cache.
 - Longer segments would read even fewer experts but take room from the cache. Not part of this change.
 
 ## 4. Cancel, progress and keep-alives
 
-- **A cancel is answered sooner than today.** Chunk by chunk, with resident weights, the client is checked between
+- **A cancel is answered sooner than before.** Chunk by chunk, with resident weights, the client is checked between
   chunks only. Layer by layer it is checked after every layer of the segment. Worked out from the speeds above, a
   segment spread evenly over 40 layers:
 
-  | B580 | Today: one chunk of 2,048 | A layer of a segment of 8,192 | A whole segment |
+  | B580 | One chunk of 2,048 | A layer of a segment of 8,192 | A whole segment |
   |---|---|---|---|
   | Andr010-lang, precise | 5-8 s | ~0.5 s | ~18 s |
   | Andr010-lang, fast | 4.4 s | ~0.4 s | ~15 s |
@@ -98,8 +108,15 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
   | cbetti, fast | 43-45 s | ~2.3 s | ~92 s |
 
   The first layers can take longer than the average while their experts are read, and the last layer, the MTP block and
-  the head run without a check. To be measured.
-- **A cancel loses more work:** the whole segment instead of nothing (section 5).
+  the head run without a check. The server logs the longest time between two checks at debug level.
+- **A cancel loses the segment it stops,** where chunk by chunk loses nothing. A client that times out and retries would
+  never finish if its patience were shorter than a segment (over 90 s on the slower B580). So **a prompt that lost a
+  segment goes chunk by chunk until it is finished**, and every retry gets as far as it did before.
+  - Until it is finished, not only past the lost segment: after that point the next segment could be lost the same way,
+    one retry for each.
+  - The prompt is known by its tokens up to the lost segment's end, not by its slot, so another conversation in between
+    or a saved session does not forget it. The last 32 are kept, a few bytes each.
+  - The test tries every patience from a tenth of a chunk to many segments: never more than one retry more.
 - **Progress:** `forward_layer_major` reports after every layer, the count growing by 1/40 of the segment, and
   `report_in` limits the lines to ~7 a second. These lines also keep the connection alive: the longest silence becomes a
   layer instead of a chunk.
@@ -110,17 +127,20 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
   at the same position, and everything the server keeps there today can be kept.
 - **The stages do not move:** the system prompt's end, the turn starts and the prompt's end are still the ends of calls,
   so their snapshots and the saved prefixes are the same. A stage shorter than a chunk runs as today.
-- **Checkpoints (#147) get wider:** today one every 2,048 or 4,096 tokens, which also cuts the calls to one chunk. With
-  one a segment, a prompt that changes in the middle recomputes up to 8,192 tokens (Qwen4) or 16,384 (the 35B) before
-  its first new token. Fewer of them also use less RAM.
+- **Checkpoints (#147) stay where they were, one a chunk** (2,048 or 4,096 tokens apart), so a prompt that changes in the
+  middle recomputes no more than before. They are gathered from inside the segment (`CkptGather`,
+  `zero/engine_prompt.h`): a layer's recurrent state after chunk c is the one chunk by chunk leaves there, so it is copied
+  to host memory right then, layer by layer. Three parts are not where the layer leaves them:
+  - the block attention's tails lie in another layer's record: copied when their own layer ran;
+  - the last two token ids (the n-gram rows) are written for the whole segment at its start: taken from the prompt;
+  - the MTP block runs after all layers: its row and its tail are read between its chunks.
+- **A checkpoint counts only when every layer and the MTP row are in it.** They join the conversation's list when the
+  segment is done; a cancel or an error leaves none of them.
+- **The same RAM and the same choice of which to keep.** Which ones fit is worked out before the segment runs, so none is
+  copied only to be dropped and the budget is never passed. Besides them, one layer's copies are staged in host memory.
 - **After a cancel:** `keep_block` copies the recurrent states to RAM at the segment's start and `cancel_block` puts
   them back. The attention's cached rows past that point are written again by the next request. So a cancelled segment
   leaves the position it started at, with every segment before it kept.
-- **Later, if the wider checkpoints hurt: chunk-spaced ones from inside a segment.** A layer's recurrent state after
-  chunk c is the one chunk by chunk leaves there, so a checkpoint can be gathered layer by layer. Three parts need care
-  in Qwen4 and Flash Next: the block attention's tails lie in another layer's record and must be copied when their own
-  layer runs; the last two token ids are written for the whole segment at its start and must come from the prompt; the
-  MTP block's row comes after all layers. A step of its own, only after the first one is measured.
 
 ## 6. Several conversations (`--slots`)
 
@@ -137,7 +157,7 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
 
 - **Tensor split:** works with the code there is. Each shard runs the same call, and `tp_cancelled` meets at a barrier
   after each layer. Its speed is not measured.
-- **Layer split: not in the first version.** The stages run one after the other inside a call, and a cancel works only
+- **Layer split: not in this version.** The stages run one after the other inside a call, and a cancel works only
   between calls, so it would wait for a segment through every GPU. The rows handed over would also grow in RAM from a
   chunk's to a segment's (Qwen4: 64 -> 256 MB a stage at chunk 2,048).
 - **Images** that run inline with the text (Qwen4 and the 35B without `--mtp`) work: the segment writes its rotary
@@ -157,17 +177,17 @@ context, rounded down to whole chunks. The buffer holds one more chunk.
    on both fixed prompts, accepted drafts reported. On B-series cards with `ARC_XCPU=0`.
 2. **The server against itself,** the switch off and on, greedy: the same text and log-probs for a new long prompt, a
    second turn, a prompt that changes in the middle (a checkpoint restored), and an inline image.
-3. **Cancel** during the first, a middle and the last segment, then the same request again: the same text as without a
+3. **Checkpoints** made chunk by chunk and from inside a segment: equal byte for byte at every chunk's end, on Qwen4 in both
+   modes and the 35B, with and without `--mtp`; equal logits when the prompt goes on from them (`runz --ckpt-check`). The
+   time they cost: the same call with and without them.
+4. **Cancel and retry:** a client that gives up after a fixed time shorter than a segment and retries until it has its
+   answer: at most one retry more than with the switch off, and the same text.
+5. **Cancel** during the first, a middle and the last segment, then the same request again: the same text as without a
    cancel. The time to the answer is logged.
-4. **Two slots,** one answering while a long prompt arrives, and the other way round: both texts equal their single
+6. **Two slots,** one answering while a long prompt arrives, and the other way round: both texts equal their single
    runs, and the longest pause of the answer is reported.
-5. **A simulated tensor split** (`ARC_TP_SIM=1 --gpus 2`) with 1 and 3. A layer split: still chunk by chunk.
-6. **Memory:** the same buffer dump before and after where segments are used; without the buffer, and with the larger
+7. **A simulated tensor split** (`ARC_TP_SIM=1 --gpus 2`) with 1, 3 and 5. A layer split: still chunk by chunk.
+8. **Memory:** the same buffer dump before and after where segments are used; without the buffer, and with the larger
    cache or context, where they are not.
-7. **Owners:** the 22,777-token prompt through the server on a B580, off and on. On a B60 or B70 with every expert
+9. **Owners:** the 22,777-token prompt through the server on a B580, off and on. On a B60 or B70 with every expert
    cached, `runz` in both orders, which decides the second half of section 2.
-
-## Open for review
-
-- Wider checkpoints on cards that stream their experts: this design accepts them in the first version.
-- The switch's name; `ARC_PROMPT_LAYERS=0/1` is proposed.

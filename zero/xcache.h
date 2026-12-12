@@ -538,6 +538,23 @@ struct XCache {
     pins_.push_back({l, base, rec});
     set_pin_row(pins_.back());
   }
+  // every expert of this GPU's layers has a slot: with the pools as they are, and with those `bytes` would give
+  static bool holds(const std::vector<int>& pool_layers, const std::vector<int>& n, int ne) {
+    for (size_t p = 0; p < n.size(); ++p)
+      if ((int64_t)n[p] < (int64_t)pool_layers[p] * ne) return false;
+    return true;
+  }
+  bool holds_all() const {
+    std::vector<int> layers(pools.size(), 0), n;
+    for (size_t l = 0; l < lrec.size() && l < pool_of.size(); ++l)
+      if (lrec[l]) ++layers[pool_of[l]];
+    for (const auto& P : pools) n.push_back(P.n);
+    return holds(layers, n, nloc());
+  }
+  bool would_hold_all(uint64_t bytes) const {
+    const xpools::Plan G = xpools::choose(lrec, nloc(), bytes);
+    return holds(G.layers, G.n, nloc());
+  }
   int slots() const { int n = 0; for (auto& P : pools) n += P.n; return n; }
 
   // (a slot not in the list is left alone: before issue #134 its prev of -1 set the head to its next (-1), and its next

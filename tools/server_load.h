@@ -368,6 +368,13 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     L->eng = std::unique_ptr<Engine, EngineHold>(new Engine(model, eo));
   }
   Engine& eng = *L->eng;
+  // (a tensor split: each shard sized its cache on its own; every expert cached only when all of them say so)
+  if (L->tp && eo.prompt_layers == 2) {
+    bool all = true;
+    for (int r = 0; r < so.gpus; ++r) all = all && L->tp->shard(r).experts_all_fit();
+    if (all) eng.prompt_by_chunk();
+  }
+  if (const std::string o = eng.prompt_order_note(); !o.empty()) LOG_INF("long prompts: %s\n", o.c_str());
   L->tok = std::make_unique<Tokenizer>(eng.gguf());
   zlog::eprintf("loaded in %.1f s | %d layers | ctx %d%s | chunk %d | GPU %.2f GiB%s | weights %s\n", eng.load_ms / 1000,
           eng.hp.n_layer, eng.ctx, eng.slot_count() > 1 ? (" in each of " + std::to_string(eng.slot_count()) + " slots").c_str() : "",
