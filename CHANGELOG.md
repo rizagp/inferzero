@@ -6,6 +6,12 @@
   changeset, with one scale per 256 values. It packs each GPU's host-staged part and adds the parts in rank order,
   trading fewer host-link bytes for rounding; it is off by default and leaves generation sums unchanged.
 
+## 2026-12-13, after 2026.12.13.01 (unreleased)
+
+- **Arc Pro B50: Qwen4 and Flash Next generate as fast as before 2026.12.10.05 again in the precise mode** (about 3.3 %
+  on three cards; measured and fixed by catduckgnaf, #124). That release's expert setting suits a B60's 1,280 threads
+  or more; smaller B-series cards are back on the earlier one. The B570 is among them and not measured.
+
 ## 2026-12-13: released as 2026.12.13.01
 
 - **Inkling 2 with `--dspark`: the text is now the same as without drafting on an A770 too** (found and fixed by
