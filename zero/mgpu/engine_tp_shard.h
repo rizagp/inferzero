@@ -161,6 +161,9 @@
   cl_mem tp_flag_ = nullptr;  // (the shared out-of-f16-range flags as this GPU's kernel argument)
   cl_mem tp_ab_ = nullptr;  // (a split model's padded alpha / beta rows, see gdn_ab)
   cl_mem tp_host_ = nullptr;  // (the shared host memory as this GPU's kernel argument)
+  cl_mem tp_host8_ = nullptr, tp_scales8_ = nullptr;
+  cl_mem tp_sum8_values_ = nullptr, tp_sum8_scales_ = nullptr;
+  cl_kernel k_tp_sum8_pack_ = nullptr, k_tp_sum8_unpack_add_ = nullptr;
   cl_mem tp_in_ = nullptr;    // (this GPU's inbox for direct GPU-to-GPU sums, TpComm::p2p)
   // (ARC_TP_EVSUM: this shard's last sum met on the GPUs, no host barrier since: any other sum first waits for this
   //  GPU and meets the others at a barrier, so it starts as without the switch; tp_reduce_at)
@@ -572,6 +575,7 @@
   void tp_reduce_at(int rows, const TpSum& a);
   void tp_reduce_rs(int rows, const TpSum& a);
   void tp_reduce_rs_pipe(int rows, const TpSum& a);
+  void tp_reduce_rs8(int rows, const TpSum& a);
   TpKs tp_ks(const TpSum& a) const;
   void tp_run(const TpSum& a, const char* name, cl_kernel k, size_t g, size_t l);
   void tp_wrap_host();
@@ -623,7 +627,9 @@
   // the split's kernels, zero/kernels/tp.cl (built on this shard's GPU)
   void tp_build() {
     if (k_tp_add_) return;
-    const std::string src = read_file(opt.kernel_dir + "/tp.cl");
+    std::string src = read_file(opt.kernel_dir + "/tp.cl");
+    const bool sum8 = getenv("ARC_TP_SUM8") && atoi(getenv("ARC_TP_SUM8")) != 0;
+    if (sum8) src += "\n" + read_file(opt.kernel_dir + "/tp_sum8.cl");
     cl_program p = cl_.build(src, "-cl-std=CL3.0");
     progs_.push_back(p);
     tp_prog_ = p;
@@ -633,6 +639,10 @@
     k_tp_rs_sum_ = cl_.kernel(p, "tp_rs_sum");
     k_tp_rs_add_ = cl_.kernel(p, "tp_rs_add");
     k_tp_rs_add_r_ = cl_.kernel(p, "tp_rs_add_r");
+    if (sum8) {
+      k_tp_sum8_pack_ = cl_.kernel(p, "tp_sum8_pack");
+      k_tp_sum8_unpack_add_ = cl_.kernel(p, "tp_sum8_unpack_add");
+    }
     k_tp_moe_mask_ = cl_.kernel(p, "tp_moe_mask");
     k_tp_moe_scatter_ = cl_.kernel(p, "tp_moe_scatter");
     k_tp_moe_tiles1_ = cl_.kernel(p, "tp_moe_tiles1");

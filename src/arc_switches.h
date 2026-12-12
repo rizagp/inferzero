@@ -388,6 +388,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_TP_SIM",
     "ARC_TP_STAGE_PRE",
     "ARC_TP_SUM",
+    "ARC_TP_SUM8",
     "ARC_TP_TIMEOUT",
     "ARC_TP_WEIGHTS",
     "ARC_VCG",

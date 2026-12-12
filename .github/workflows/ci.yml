@@ -55,6 +55,13 @@ jobs:
             else { Write-Host "FAIL $t (exit $LASTEXITCODE)"; Write-Host $o; $failed++ }
           }
           if ($failed) { throw "$failed unit test(s) failed" }
+      - name: Switch registry checks
+        shell: powershell
+        run: |
+          & .\tests\test_switch_list.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'switch-list test failed' }
+          & .\tests\test_switch_registry.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'switch-registry test failed' }
   linux-file-reads:
     runs-on: ubuntu-latest
     steps:

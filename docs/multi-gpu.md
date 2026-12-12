@@ -26,6 +26,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_GPU_ORDER=a,b,...` | from the host links (2026-12-02, #113) | the GPUs in this order, by their numbers in the driver's list (`1,2,0`; `0,1,2` keeps the driver's). One number picks a one-GPU run's card (`1`). Not set, on alike discrete cards: the GPUs are ordered by their copies to and from host memory, timed once at the start (16 MiB each way, the best of 3), so GPU 0, which does the most, is the best-linked card. A split orders the cards it takes; a one-GPU run takes the best-linked of all (since 2026-12-12, #162) and says which. Cards timed while another program used them can rank wrong: delete `gpu_order.txt` to time again. Unlike cards keep the driver's order. Links within 15 % of the best keep the driver's order. The order is kept in `gpu_order.txt` in the data folder until the driver or the GPUs change; the start line says it ("GPU order 1,2,0, from the host links"). In the launchers: `zero-server start -GpuOrder 1,2,0`, the Windows launcher's Advanced > GPU order, `zero-launcher.sh --gpu-order 1,2,0` |
 | `ARC_TP_SIM=1` | off | every shard on GPU 0, on its compute queues in turn: correctness only, not speed ("Accuracy" below) |
 | `ARC_TP_SUM=f32`, `ARC_TP_RS_MIN=N` | the f16 reduce-scatter from 64 rows | the one-step f32 sum for prompts too; the rows from which the reduce-scatter runs |
+| `ARC_TP_SUM8=1` | off | prompt chunks on the host-memory reduce-scatter path use int8 parts with one scale per 256 values, trading fewer PCIe bytes for rounding; when set, it takes precedence over the f16 range fallback. Generation sums and direct GPU-to-GPU sums are unchanged |
 | `ARC_TP_P2P=0` / `1` | by the links timed at load, where the driver reports peer access | the sums through host memory always / directly whenever there is peer access ("Sums straight between GPUs") |
 | `ARC_TP_PIPE=0`, `ARC_TP_PIPE_PIECES=N` | on, 2-8 pieces of ~2 MB | the prompt sums in pieces that overlap their copies ("The sums in pieces") |
 | `ARC_TP_STAGE_PRE=0` | on | each GPU's host staging buffer grown at the first long prompt, as before 2026-11-19, instead of sized at load (4 Data Center GPU Max 1550 stacks: the growth on every shard at once failed 7 runs in 56; PR #48). On main a7ad141 there: 0 of 30 runs failed; the 27B's decode step 19.7-20.0 ms with the sums through host memory, 20.4-20.9 with `ARC_TP_P2P=1` |
@@ -163,9 +164,10 @@ below it. Values under f16's normal range (6.1e-5) were at most 0.6 % of the non
 0.2-1.4. Over 2 GPUs the model's KL against its f32 reference matches one GPU's in both modes: precise 0.0064 prompt
 path / 0.0040 token by token, against 0.0056 on one GPU.
 
-The planned 8-bit prompt-sum path trades fewer bytes over host links for rounding, with one scale per 256 values. It
-will remain opt-in. This change adds the matching pack and unpack kernels only; they are not called by the engine yet.
-The follow-up PR lists the GPU KL, A B B A, and simulator byte-identity checks needed to measure it.
+`ARC_TP_SUM8=1` opts prompt chunks on the host-memory path into int8 parts with one scale per 256 values. It trades
+fewer bytes across host links for rounding; when enabled, it uses its per-block float scales instead of the f16 range
+check and fallback. It is off by default. Generation sums, direct GPU-to-GPU sums, and the default path are unchanged.
+The wiring PR lists the GPU KL, A B B A, and simulator byte-identity checks still needed on the target cards.
 
 All GPUs compute the same float sum, so their residual streams stay identical. Host memory is used because Arc B60s on
 Windows have no peer access to each other: `mgpu_probe` on 4× B60 showed every direct copy failing, and copies through

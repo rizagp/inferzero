@@ -2,10 +2,9 @@
 
 ## Unreleased
 
-- **Multi-GPU tensor sums: OpenCL int8 pack and unpack kernels** with one scale per 256 values, matching the CPU
-  reference helper. They trade fewer bytes over host links for rounding. This is groundwork only; no engine path calls
-  the kernels yet. The planned path stays opt-in and its GPU accuracy, speed, and default-path checks are listed in the
-  follow-up PR.
+- **Tensor split prompt sums, `ARC_TP_SUM8=1`** uses the OpenCL int8 pack and unpack-add kernels from the preceding
+  changeset, with one scale per 256 values. It packs each GPU's host-staged part and adds the parts in rank order,
+  trading fewer host-link bytes for rounding; it is off by default and leaves generation sums unchanged.
 
 ## 2026-12-13: released as 2026.12.13.01
 

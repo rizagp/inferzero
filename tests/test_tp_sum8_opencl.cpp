@@ -88,7 +88,10 @@ void run_case(cl_context context, cl_command_queue queue, cl_kernel pack, cl_ker
   cl_check(clSetKernelArg(unpack, 0, sizeof(dst), &dst), "set unpack destination");
   cl_check(clSetKernelArg(unpack, 1, sizeof(values), &values), "set unpack values");
   cl_check(clSetKernelArg(unpack, 2, sizeof(scales), &scales), "set unpack scales");
-  cl_check(clSetKernelArg(unpack, 3, sizeof(n), &n), "set unpack length");
+  const cl_ulong value_off = 0, scale_off = 0;
+  cl_check(clSetKernelArg(unpack, 3, sizeof(value_off), &value_off), "set unpack value offset");
+  cl_check(clSetKernelArg(unpack, 4, sizeof(scale_off), &scale_off), "set unpack scale offset");
+  cl_check(clSetKernelArg(unpack, 5, sizeof(n), &n), "set unpack length");
   cl_check(clEnqueueNDRangeKernel(queue, unpack, 1, nullptr, &count, nullptr, 0, nullptr, nullptr),
            "enqueue unpack-add");
   std::vector<float> actual_output(count);

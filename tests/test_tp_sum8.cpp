@@ -81,6 +81,36 @@ int main() {
   tp_sum8_dequantize(packed, scales, tiny.size(), tiny_out.data());
   check(tiny_out[0] == tiny[0], "tiny finite input round trips");
 
+  std::vector<std::vector<float>> rank_parts(3, std::vector<float>(513));
+  std::vector<std::vector<int8_t>> rank_values(3);
+  std::vector<std::vector<float>> rank_scales(3);
+  std::vector<int8_t> host_values(3 * 513, 0);
+  std::vector<float> host_scales(3 * 3, 0.0f);
+  for (size_t rank = 0; rank < rank_parts.size(); ++rank) {
+    for (size_t i = 0; i < rank_parts[rank].size(); ++i)
+      rank_parts[rank][i] = (float)((i + rank * 7) % 23) / 11.0f;
+    check(tp_sum8_quantize(rank_parts[rank].data(), rank_parts[rank].size(), rank_values[rank], rank_scales[rank]),
+          "host-buffer rank part quantizes");
+    std::copy(rank_values[rank].begin(), rank_values[rank].end(), host_values.begin() + rank * 513);
+    std::copy(rank_scales[rank].begin(), rank_scales[rank].end(), host_scales.begin() + rank * 3);
+  }
+  std::vector<float> host_sum(513, 0.25f);
+  for (size_t rank = 0; rank < rank_parts.size(); ++rank) {
+    std::vector<int8_t> values(host_values.begin() + rank * 513, host_values.begin() + (rank + 1) * 513);
+    std::vector<float> scales(host_scales.begin() + rank * 3, host_scales.begin() + rank * 3 + 3);
+    std::vector<float> decoded(513);
+    tp_sum8_dequantize(values, scales, decoded.size(), decoded.data());
+    for (size_t i = 0; i < host_sum.size(); ++i) host_sum[i] += decoded[i];
+  }
+  for (size_t i = 0; i < host_sum.size(); ++i) {
+    float expected = 0.25f;
+    for (size_t rank = 0; rank < rank_parts.size(); ++rank) {
+      const size_t block = i / kTpSum8BlockSize;
+      expected += (float)rank_values[rank][i] * rank_scales[rank][block];
+    }
+    check(host_sum[i] == expected, "host-buffer parts add in ascending rank order");
+  }
+
   std::puts("test_tp_sum8: all passed");
   return 0;
 }

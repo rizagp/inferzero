@@ -24,10 +24,10 @@ __kernel void tp_sum8_pack(__global const float* src, __global char* values,
 
 // Decode and add each received value; callers preserve the fixed rank order between parts.
 __kernel void tp_sum8_unpack_add(__global float* dst, __global const char* values,
-                                 __global const float* scales, ulong n) {
+                                 __global const float* scales, ulong value_off, ulong scale_off, ulong n) {
   const ulong i = get_global_id(0);
   if (i >= n) return;
-  const float scale = scales[i / TP_SUM8_BLOCK_SIZE];
-  const float decoded = scale == 0.0f ? 0.0f : (float)values[i] * scale;
+  const float scale = scales[scale_off + i / TP_SUM8_BLOCK_SIZE];
+  const float decoded = scale == 0.0f ? 0.0f : (float)values[value_off + i] * scale;
   dst[i] = dst[i] + decoded;
 }

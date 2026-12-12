@@ -41,6 +41,8 @@ struct TpComm {
   int n = 1;
   size_t slot_floats = 0;  // rows x n_embd of one part
   float* host = nullptr;   // pinned host memory: [2 halves][n shards][slot_floats]
+  int8_t* host8 = nullptr;  // opt-in prompt sums: [2 halves][n shards][slot_floats]
+  float* scales8 = nullptr;  // one float scale per 256 values, same layout as host8
   int* flags = nullptr;    // pinned host memory: per shard, its f16 part went out of range (tp_reduce_rs)
   // Direct GPU-to-GPU sums (TpEngine::choose_sums): per GPU an inbox in its own memory, [2 halves][half_b bytes].
   // In a half: the reduce-scatter's f16 parts at k * slot_floats halves and its sums after the N parts (as in host
@@ -313,6 +315,12 @@ inline void Engine::tp_wrap_host() {
     tp_host_ = zrt::wrap(c.host, (size_t)2 * c.n * c.slot_floats * 4);
     mems_.push_back(tp_host_);
   }
+  if (c.host8 && !tp_host8_) {
+    tp_host8_ = zrt::wrap(c.host8, (size_t)2 * c.n * c.slot_floats);
+    tp_scales8_ = zrt::wrap(c.scales8, (size_t)2 * c.n * ((c.slot_floats + 255) / 256) * 4);
+    mems_.push_back(tp_host8_);
+    mems_.push_back(tp_scales8_);
+  }
   if (c.p2p && !tp_in_) {
     tp_in_ = zrt::wrap(c.inbox[opt.tp_rank], 2 * c.half_b);
     mems_.push_back(tp_in_);
@@ -326,6 +334,11 @@ inline void tp_inbox_fence(const TpComm& c, int r, int h) {
   const size_t sz = c.half_b;
   const void* p = c.inbox[r] + (size_t)h * c.half_b;
   ZE_CHECK(zeCommandListAppendMemoryRangesBarrier(zrt::imm(), 1, &sz, &p, nullptr, 0, nullptr));
+}
+
+inline bool tp_sum8_wanted() {
+  static const bool on = getenv("ARC_TP_SUM8") && atoi(getenv("ARC_TP_SUM8")) != 0;
+  return on;
 }
 
 // From this many rows (prompt chunks) the f16 reduce-scatter; fewer (a generated token, drafts) keep the one-step f32
@@ -378,7 +391,12 @@ inline void Engine::tp_reduce_at(int rows, const TpSum& a) {
   if (n > c.slot_floats) throw std::runtime_error("tensor parallel: more rows than the shared buffer holds");
   tp_build();      // (the sum thread: both made before it starts, tpo_begin)
   tp_wrap_host();
-  if (tp_rs_rows(rows, c.n)) return tp_reduce_rs(rows, a);
+  if (tp_rs_rows(rows, c.n)) {
+    const bool host_path = !c.p2p || c.p2p_prompt_only || c.p2p_tokens_only ||
+                           (size_t)c.n * n * 2 > c.half_b;
+    if (tp_sum8_wanted() && !a.bg && host_path) return tp_reduce_rs8(rows, a);
+    return tp_reduce_rs(rows, a);
+  }
   const TpKs ks = tp_ks(a);
   const int h = c.half[r];
   // (direct: the part to every GPU's inbox, its own included, packed; a part too large for a half, which only
@@ -520,6 +538,41 @@ inline void Engine::tp_reduce_rs(int rows, const TpSum& a) {
   ++c.reduces[r];
   set_args(ks.rs_add, 0, a.x, tp_host_, res_off, nn, ia, ib);
   tp_run(a, "tp_sum", ks.rs_add, g1, l1);
+  c.half[r] = h ^ 1;
+}
+
+inline void Engine::tp_reduce_rs8(int rows, const TpSum& a) {
+  TpComm& c = *tp_;
+  const int r = opt.tp_rank, E = hp.n_embd, N = c.n;
+  const size_t n = (size_t)rows * E;
+  const size_t blocks = (n + 255) / 256;
+  const size_t scale_stride = (c.slot_floats + 255) / 256;
+  if (!tp_host8_) {
+    tp_host8_ = zrt::wrap(c.host8, (size_t)2 * N * c.slot_floats);
+    tp_scales8_ = zrt::wrap(c.scales8, (size_t)2 * N * scale_stride * 4);
+    mems_.push_back(tp_host8_);
+    mems_.push_back(tp_scales8_);
+  }
+  if (!tp_sum8_values_) tp_sum8_values_ = buf((size_t)max_chunk * E);
+  if (!tp_sum8_scales_) tp_sum8_scales_ = buf(((size_t)max_chunk * E + 255) / 256 * 4);
+  set_args(k_tp_sum8_pack_, 0, a.part, tp_sum8_values_, tp_sum8_scales_, (cl_ulong)n);
+  tp_run(a, "tp_sum8_pack", k_tp_sum8_pack_, blocks, 1);
+  const int h = c.half[r];
+  const size_t value_off = (size_t)h * N * c.slot_floats + (size_t)r * c.slot_floats;
+  const size_t scale_off = (size_t)h * N * scale_stride + (size_t)r * scale_stride;
+  ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), c.host8 + value_off, tp_sum8_values_->ptr, n, nullptr, 0, nullptr));
+  ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), c.scales8 + scale_off, tp_sum8_scales_->ptr, blocks * 4, nullptr, 0, nullptr));
+  const auto t0 = std::chrono::steady_clock::now();
+  zrt::sync();
+  c.barrier(r);
+  c.wait_ms[r] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  for (int k = 0; k < N; ++k) {
+    const cl_ulong vo = (cl_ulong)h * N * c.slot_floats + (cl_ulong)k * c.slot_floats;
+    const cl_ulong so = (cl_ulong)h * N * scale_stride + (cl_ulong)k * scale_stride;
+    set_args(k_tp_sum8_unpack_add_, 0, a.x, tp_host8_, tp_scales8_, vo, so, (cl_ulong)n);
+    tp_run(a, "tp_sum8_unpack_add", k_tp_sum8_unpack_add_, (n + 255) / 256 * 256, 256);
+  }
+  ++c.reduces[r];
   c.half[r] = h ^ 1;
 }
 
@@ -1303,6 +1356,10 @@ class TpEngine {
     zrt::oom_throws = true;
     try {
       comm_.host = (float*)zrt::host_alloc((size_t)2 * n * comm_.slot_floats * 4);
+      if (getenv("ARC_TP_SUM8") && atoi(getenv("ARC_TP_SUM8")) != 0) {
+        comm_.host8 = (int8_t*)zrt::host_alloc((size_t)2 * n * comm_.slot_floats);
+        comm_.scales8 = (float*)zrt::host_alloc((size_t)2 * n * ((comm_.slot_floats + 255) / 256) * 4);
+      }
       comm_.flags = (int*)zrt::host_alloc((size_t)n * sizeof(int));
     } catch (...) {
       zrt::oom_throws = false;
@@ -1432,6 +1489,8 @@ class TpEngine {
     shards_.clear();  // (after a failure: whatever is left, freed here)
     free_events();
     if (comm_.host) zrt::mem_free(zrt::ctx, comm_.host);
+    if (comm_.host8) zrt::mem_free(zrt::ctx, comm_.host8);
+    if (comm_.scales8) zrt::mem_free(zrt::ctx, comm_.scales8);
     if (comm_.flags) zrt::mem_free(zrt::ctx, comm_.flags);
     for (char* p : comm_.inbox)
       if (p) zrt::mem_free(zrt::ctx, p);
