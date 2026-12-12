@@ -1244,6 +1244,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // so each matrix is decoded once per prompt instead of once per chunk. The residual stream of all chunks lives
   // in x_all_ (x_ points at the current chunk's view).
   const std::vector<float>& forward_layer_major(const int* tokens, int n) {
+    // (the server may load without the segment's buffer, lm_stream_alloc: such a call writes nothing)
+    if (x_views_.empty() || n > lm_seg_)
+      throw std::runtime_error("forward_layer_major: " + std::to_string(n) + " tokens, the segment's buffer holds " +
+                               std::to_string(x_views_.empty() ? 0 : lm_seg_));
     deferred_ = false;
     ring_guard(n);  // (each layer writes the whole span: see forward)
     const int pos0 = pos, nch = (n + max_chunk - 1) / max_chunk;
