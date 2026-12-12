@@ -138,7 +138,14 @@
     [docs/whisper-native.md](whisper-native.md#server-api).
 - Model switching: a request whose `model` is another model of `--list-models` (its id, `org/repo` name or file)
   makes the server unload the current model and load that one (context auto, same options); `--no-swap` keeps the
-  loaded model.
+  loaded model. While the new model loads (minutes the first time after an update, when its GPU kernels compile),
+  requests that need a model wait, and the state answers at once: `GET /health` 503 with llama-server's `error`
+  (`"Loading model"`, `unavailable_error`) and the state: `status` (`"loading"`; `"compiling"` while GPU kernels
+  really compile, with `kernels_compiled` so far and the error's message `"Compiling kernels"`), the `model`, the
+  `step`, its `percent` (-1 where a step has no measure) and `elapsed_s`. `GET /v1/models`, `/props` and
+  `/v1/server/memory` answer 200 with the same state as `loading`; the list's entry being loaded has `"loading": true`
+  and none is `loaded`. The web UI's page answers too, other GETs get the same 503. Until the running requests end, the
+  old model's state stands.
 - Thinking control: `chat_template_kwargs.enable_thinking`, `enable_thinking`, or `reasoning_effort`
   (`none`/`low`/`medium`/`high`); a reasoning budget (`thinking_token_budget`, `thinking_budget_tokens` or
   `reasoning_budget`, default `--think-budget`) closes the `<think>` block after that many tokens.
@@ -169,13 +176,22 @@
   automatic RAM tier for a MoE model's experts is that much smaller, and the budget is capped to the RAM left after
   the load less 2 GiB, as the load's line "prompt checkpoints: up to X GiB of host RAM" says. The request's log line
   says how many it holds.
+- Long prompts of a Mixture-of-Experts model (Qwen4, the 35B-A3B, Flash Next) go **layer by layer** when the GPU's
+  expert cache has room for at most half of the experts, in segments of up to 8,192 tokens (16,384 on the 35B): the
+  experts that are not on the GPU are read once a segment, not once a chunk. The same output bit for bit, and
+  checkpoints at the same places. The load says the order and why in one line, `long prompts: ...`.
+  - With several conversation slots (`--slots`), one chunk at a time as before: a segment would hold up the others.
+  - A cancelled request loses the segment it stopped. The same prompt sent again then goes chunk by chunk until it is
+    finished, so a client that times out and retries gets there.
+  - `ARC_PROMPT_LAYERS=0` turns it off; `=1` turns it on at any cache share and with several slots. Gemma 4, Inkling 2,
+    DeepSeek-V4.1 and `--split layer` always go chunk by chunk.
 - The NPU next to the GPU (`--npu on|off|force`, default off): the Intel AI Boost NPU computes part of each prompt
   chunk's matrix products while the GPU computes the rest, through Level Zero alone (Qwen3.8 27B and Gemma 4 12B;
   generation unchanged). Where it pays off, how it is turned on and off, and the results:
   [docs/npu-experiment.md](npu-experiment.md).
 - Several GPUs (`--gpus N`, inferzero): `--split tensor` (the default: every layer cut over the GPUs) or `--split
-  layer` (each GPU a range of layers, also for unlike cards); `--tensor-split 3,1` gives the GPUs shares other than
-  equal ([multi-gpu.md](multi-gpu.md)).
+  layer` (each GPU a range of layers, also for unlike cards; without `--tensor-split` the shares follow each GPU's
+  free memory, since 2026-12-10); `--tensor-split 3,1` gives the GPUs shares of your own ([multi-gpu.md](multi-gpu.md)).
 - Copy drafting (`--copy-draft`): drafts copied from an earlier place in the context where the last tokens appear,
   for edits of code or text already in the conversation ([options.md](options.md#copy-drafting---copy-draft)).
 - The log: `--log-dir D` puts the log file in D (default `~/.inferzero/logs`, [logging.md](logging.md)); runz has
@@ -220,8 +236,11 @@
   After a model switch, a head that does not belong to the loaded model is skipped with a line in the log.
   Drafting only while it is faster (since 2026-12-10): per slot, the server times its drafted steps and, now and
   then, a few plain ones, as milliseconds per token produced. When drafting costs more than plain decoding plus
-  5 %, over at least 24 drafted steps, that slot decodes without drafts for 256 steps, then tries drafting again;
-  each try that loses again doubles the wait (up to 4,096 steps). A new conversation in the slot drafts again. The
+  5 %, over at least 24 drafted steps, that slot decodes without drafts for 32 steps (256 after a loss of more than
+  15 %), then tries drafting again; each try that loses again doubles the wait (up to 4,096 steps). A new
+  conversation in the slot drafts again, also with one slot (since 2026-12-12). The first 8 drafted steps after a
+  load are not counted, nor the one or two slowest of the last 24 where they took over twice the median: a
+  kernel's first use cannot turn drafting off. The
   log says when drafting goes off or on again, and each request's line how many steps ran without drafts. Which
   steps draft is all that changes: drafts are verified as before, so the answers are the same. `ARC_MTP_AUTO=0`
   drafts at every step, as before.
@@ -245,7 +264,9 @@
   valid for the tool's JSON schema are allowed (required arguments such as `path` cannot be left out, only known
   keys); the content stays the model's choice. `ARC_TOOL_CONSTRAINT=0` turns it off; `ARC_LOG_TOOLCALLS=file.jsonl`
   logs the raw text of every tool call.
-- During a long prompt, streaming responses carry `: prefill N/M` progress comments (also shown in the web UI).
+- During a prompt, streaming responses carry `: prefill N/M` progress comments (also shown in the web UI): one at once,
+  with the part taken from the cache as N, then as the GPU finishes layers, at most ~7 a second (a split model: after
+  each piece of the prompt).
 - Qwen3.8 Flash Next (inferzero only): pass the first part (`...-IQ3_S-00001-of-00002.gguf`) with `-m`; part 2
   must sit next to it (or use the packaged single file); context up to 262,144 with `--ctx`. The precise mode is
   the default since 2026-11-22 (KL under 0.015); `--fast` (or `ARC_FN_PRECISE=0`) is the opt-in fast mode, prompts
@@ -310,13 +331,15 @@ Several GPUs and GPU tuning:
 .\bench\gpu_sweep.ps1 -Model model.gguf                      # every setting, tile and drafting mode swept on this GPU
 ```
 
-What to run on a discrete Arc card (B580 / B60 / B70, A770 / A750 / A580): [docs/xe2-tuning.md](xe2-tuning.md).
+What to run on a discrete Arc card (B580 / B570 / Pro B50 / B60 / B65 / B70, A770 / A750 / A580 / A380, a Data
+Center GPU Max): [docs/xe2-tuning.md](xe2-tuning.md).
 
-`--gpus N` (runz and serverz) splits the model over N GPUs (Qwen3.5 / 3.6 / 3.8 dense, the 35B-A3B, Flash Next and
-DeepSeek-V4.1), and each reads 1/N of the weights per token:
+`--gpus N` (runz and serverz) splits the model over N GPUs (Qwen3.5 / 3.6 / 3.8 dense, the 35B-A3B, Flash Next,
+Qwen4 and DeepSeek-V4.1; not Inkling 2), and each reads 1/N of the weights per token:
 - the heads and FFN columns are divided, and the MoE models' experts too;
 - `--slots` gives batched decoding over the split.
 
 Not yet on a split model: DFlash2 (MTP drafting works on the tensor split since 2026-12-10), images, and the prompt and session caches on disk. A model that cannot be
-split loads on one GPU. A GPU that hangs makes `/health` answer 503 until a restart. Details and failsafes:
+split loads on one GPU. A GPU that hangs makes `/health` answer 503 with `"status": "error"` until a restart, also
+while a model loads (its 503 says `"loading"` or `"compiling"`). Details and failsafes:
 [docs/multi-gpu.md](multi-gpu.md). `ARC_TP_SIM=1` runs the split on one GPU (a correctness test).

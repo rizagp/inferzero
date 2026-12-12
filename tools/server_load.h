@@ -368,6 +368,11 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     L->eng = std::unique_ptr<Engine, EngineHold>(new Engine(model, eo));
   }
   Engine& eng = *L->eng;
+  // (a tensor split: each shard sized its cache and chose on its own; segments only when all of them can run them)
+  if (L->tp && eng.prompt_segments())
+    for (int r = 0; r < so.gpus; ++r)
+      if (!L->tp->shard(r).prompt_segments()) eng.prompt_by_chunk();
+  if (const std::string o = eng.prompt_order_note(); !o.empty()) LOG_INF("long prompts: %s\n", o.c_str());
   L->tok = std::make_unique<Tokenizer>(eng.gguf());
   zlog::eprintf("loaded in %.1f s | %d layers | ctx %d%s | chunk %d | GPU %.2f GiB%s | weights %s\n", eng.load_ms / 1000,
           eng.hp.n_layer, eng.ctx, eng.slot_count() > 1 ? (" in each of " + std::to_string(eng.slot_count()) + " slots").c_str() : "",
@@ -498,7 +503,9 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
       }
     }
     const auto tw = std::chrono::steady_clock::now();
-    loadp::busy("warming up the kernels (first start after an update: up to a minute)");
+    // (the kernels compiled counted as they come: 125 took 4.5 minutes on a 125H, Qwen4 with its MTP head, under a line
+    //  that said "up to a minute" and did not move; 2026-12-11)
+    loadp::KernelPhase kernels;
     // (a tokenizer that gives no token for "Hi": no warm-up, the kernels compile on the first request. #102, a tiny
     //  test model whose vocabulary encoded it to nothing, and [0] read past the end)
     const std::vector<int> hi = L->tok->encode("Hi", false);

@@ -148,6 +148,24 @@ inline Plan choose(const std::vector<uint64_t>& lrec, int NE, uint64_t bytes) {
 }
 }  // namespace xpools
 
+// Where a prompt's expert goes in the LRU list. A prompt walks the layers in turn, so an expert it brings into the
+// cache goes to the back: at the front it would push out the next layers' experts each time (see XCache::ensure). Chunk
+// by chunk its first use is its last of the sweep. A layer-major prompt (Engine::forward_layer_major) uses the layer
+// again for each further chunk of its segment: there it stays at the back until the segment ends (2026-12-11; before,
+// the second chunk's hit took it to the front, and a segment read again most of what the one before had read).
+// A segment has a number of its own, never used again, so nothing is to be undone when an error or a cancel ends it.
+struct SegmentOrder {
+  uint32_t now = 0, last = 0;  // (the running segment, 0: none; the last number given)
+  std::vector<uint32_t> in;    // key -> the segment that brought it into the cache last (0: none did)
+  void begin() { now = ++last; }
+  void end() { now = 0; }
+  void enter(size_t key) { in[key] = now; }
+  // a cached expert used: to the back? (fresh: read ahead for this use, XCache::fresh_; keep_front: XCache's)
+  bool back(size_t key, bool prompt, bool fresh, bool keep_front) const {
+    return prompt && !keep_front && (fresh || (now != 0 && in[key] == now));
+  }
+};
+
 #ifndef XCACHE_POOLS_ONLY
 #include "expert_store.h"
 #include <system_error>
@@ -193,6 +211,7 @@ struct XCache {
   // statistics (generation / verification lookups; prompt lookups separately)
   uint64_t hits = 0, misses = 0, p_hits = 0, p_reads = 0, pf_reads = 0, rounds = 0;
   std::vector<uint8_t> fresh_;  // key -> read by a deep prefetch, not used since (see ensure)
+  SegmentOrder seg;             // (the engine begins and ends a layer-major prompt's segments)
   double read_ms = 0, wait_ms = 0;
 
   // Gives the cache's GPU and host memory back (the server switches models in one process: a 35B cache of 8.5 GiB
@@ -300,7 +319,9 @@ struct XCache {
   bool all_in_ok = false;
   bool all_in() {
     all_in_ok = false;
-    if (pf_.joinable() || NL <= 0) return false;  // (a prefetch still writing slots: the usual path)
+    // (a prefetch still writing slots: the usual path. Once joined, no barrier is owed for its copies, a cancelled
+    //  prompt's included: its thread ends only after list_wait(), and a failed one's experts left `where`)
+    if (pf_.joinable() || NL <= 0) return false;
     for (int l = 0; l < NL; ++l) {
       if (pool_of[l] < 0) continue;
       const Pool& P = pools[pool_of[l]];
@@ -312,7 +333,10 @@ struct XCache {
     return true;
   }
   // layer l runs without ensure() (all_in_ok): its experts are the ones shrink() keeps if a launch of its kernels
-  // runs out of memory, as ensure() would have left them (all of them: which ones the token chose is not read)
+  // runs out of memory, as ensure() would have left them (all of them: which ones the token chose is not read).
+  // used: the rows' experts, each row's counted, where ensure() counts one that several rows share once: the hit rate
+  // is 100 % either way, but the count of hits is higher, so the stats' "experts:" line cannot be compared between
+  // ARC_XALL=0 and 1, nor with logs from before 2026-12-12, for drafted or batched passes
   void skip_layer(int l, int used) {
     last_l = l;
     if (last_seen.size() != (size_t)NE || last_seen[0] != 2) last_seen.assign(NE, 2);  // (2: all, set by this)
@@ -407,6 +431,7 @@ struct XCache {
     pool_of.assign(NL, -1);
     where.assign((size_t)NL * NE, -1);
     fresh_.assign((size_t)NL * NE, 0);
+    seg.in.assign((size_t)NL * NE, 0);
     // (+ one row: an expert id of NE, which the routing kernel leaves when a row's logits are NaN, reads the next
     // row's entry; every entry always holds a valid address, see set_cache)
     xaddr = (uint64_t*)zrt::host_alloc((size_t)(NL + 1) * NE * 8);
@@ -512,6 +537,17 @@ struct XCache {
     if (l < 0 || l >= NL) throw std::runtime_error("expert cache: no table row for pinned layer " + std::to_string(l));
     pins_.push_back({l, base, rec});
     set_pin_row(pins_.back());
+  }
+  // the share of this GPU's experts that pools of `bytes` would have slots for (1: every expert)
+  double share_of(uint64_t bytes) const {
+    const xpools::Plan G = xpools::choose(lrec, nloc(), bytes);
+    int64_t have = 0, all = 0;
+    for (size_t p = 0; p < G.n.size(); ++p) {
+      const int64_t want = (int64_t)G.layers[p] * nloc();
+      have += std::min<int64_t>(G.n[p], want);
+      all += want;
+    }
+    return all > 0 ? (double)have / (double)all : 1.0;
   }
   int slots() const { int n = 0; for (auto& P : pools) n += P.n; return n; }
 
@@ -1145,6 +1181,7 @@ struct XCache {
       push_back(P, sl);  // (as the prompt's misses in ensure: see there)
       xaddr[key] = (uint64_t)P.addr[sl];
       fresh_[key] = 1;
+      seg.enter(key);
       todo.push_back({e, P.addr[sl]});
     }
     if (todo.empty()) return;
@@ -1440,7 +1477,8 @@ struct XCache {
     // hits first, to the front (the victims below skip this call's experts anyway); a prompt's experts that a deep
     // prefetch read stay at the back, as its misses go there: a prompt walks the layers in turn, and an LRU list that
     // takes every new expert to the front then loses the next layers' experts each time (Qwen3.6 35B, 97 % cached:
-    // 7637 records read for a 9000-token prompt instead of 846)
+    // 7637 records read for a 9000-token prompt instead of 846). The same for what a layer-major segment brought in,
+    // until it ends: SegmentOrder
     for (size_t i = 0; i < n; ++i) {
       const int e = ids[i];
       if (!mine(e) || seen[e]) continue;
@@ -1450,7 +1488,7 @@ struct XCache {
       if (prompt) ++p_hits; else ++hits;
       uint8_t& fr = fresh_[(size_t)l * NE + e];
       unlink(P, s);
-      if (prompt && fr && !keep_front) push_back(P, s); else push_front(P, s);
+      if (seg.back((size_t)l * NE + e, prompt, fr != 0, keep_front)) push_back(P, s); else push_front(P, s);
       fr = 0;
       xa[e] = (uint64_t)P.addr[s];
     }
@@ -1538,6 +1576,7 @@ struct XCache {
       const size_t key = (size_t)l * NE + e;
       P.key[s] = (int)key;
       where[key] = s;
+      seg.enter(key);
       if (prompt && !keep_front) push_back(P, s); else push_front(P, s);
       xa[e] = (uint64_t)P.addr[s];
     }

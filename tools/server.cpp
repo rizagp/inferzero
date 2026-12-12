@@ -31,7 +31,9 @@
 #include "../zero/audio_gemma4a.h"
 #include "../zero/vision_qwen3vl.h"
 #include "../src/http.h"
+#include "../src/draft_guard.h"  // (--mtp: a slot drafts only while that is faster)
 #include "../src/full_speed.h"
+#include "../src/prompt_plan.h"  // (a long prompt's calls and checkpoints)
 #include "api_compat.h"
 #include "json_constraint.h"
 #include "tool_constraint.h"
@@ -276,6 +278,16 @@ static double prompt_ckpt_gb() {
     return e ? std::clamp(atof(e), 0.0, 1024.0) : 1.0;
   }();
   return g;
+}
+
+// ARC_PROMPT_LAYERS: long prompts of a model with streamed experts chunk by chunk (0) or layer by layer (1); unset (2):
+// by the share of the experts the cache holds, with one conversation slot (zero/engine_prompt.h)
+static int prompt_layers_env() {
+  static const int v = [] {
+    const char* e = getenv("ARC_PROMPT_LAYERS");
+    return e && *e ? (atoi(e) != 0 ? 1 : 0) : 2;
+  }();
+  return v;
 }
 
 class Server {
@@ -597,88 +609,8 @@ class Server {
   // verification pass). Between two steps it hands the engine to a waiting request whose engine time is behind its
   // own (take_turns), so a request's tokens do not wait behind each 8K-token piece of another's long prompt: the
   // short steps run until they have used as much time. cached_ / cur_saved_ / last_gen_cut_ are the bound slot's.
-  // Drafting turned off for a slot while it loses (2026-12-10; pengsolaris' 140T on #127: Flash Next --fast with --mtp
-  // 15.2-16.8 tok/s against 17.3-17.7 plain at ~49 % accepted). Each generation step is timed to the next one, with
-  // the tokens it committed: drafted steps and plain ones apart, a moving average of a step's ms and of its tokens
-  // each, their ratio the ms per token. (Not the average of each step's ms per token: a drafted step whose drafts are
-  // all refused commits one token, so those steps weighed as much as the ones that commit four, and the 35B-A3B on the
-  // laptop, 23-30 tok/s drafting against 20.5 plain, measured drafting as slower.)
-  // - Plain decoding is measured by probes: kProbe plain steps after the first kMinDrafted drafted steps, then 2 every
-  //   kProbeEvery drafted steps, or 1 every kProbeFar while drafting is well ahead (under 0.8 of plain's time). (A
-  //   probe costs what drafting would have won: on the 27B, 77 ms a token drafted against 210 plain, probes of 3 steps
-  //   every 32 cost 3-5 % of the speed.)
-  // - Drafting that costs more than plain's (1 + kMargin), over at least kMinDrafted steps, goes off for `retry` plain
-  //   steps, then is tried again. Each try that loses again doubles `retry` (kRetry up to kRetryMax); a try that wins
-  //   sets it back. (On the laptop's 35B-A3B, sampled at temperature 1.3: 10-11.6 tok/s drafting at every step against
-  //   14.4-14.8 plain; with a fixed 256 the tries cost 4-8 %.) A wrong "off" costs far more than a late one: after 12
-  //   drafted steps at a 3 % margin, a greedy answer that drafts at 25.8 tok/s against 21 plain went off (21.0-21.4).
-  // - A new conversation in the slot drafts again (claim_slot, new_conversation). Steps batched with other slots, or run
-  //   while other requests generate, are not measured (their time is shared).
-  // Only which steps draft changes: a step's drafts are verified as before, so greedy answers stay the same, and sampled
-  // ones with a seed. ARC_MTP_AUTO=0: drafting at every step, as before
-  struct DraftGuard {
-    static constexpr int kProbeEvery = 32, kProbeFar = 256, kProbe = 3, kMinDrafted = 24;
-    static constexpr int kRetry = 256, kRetryMax = 4096;
-    static constexpr double kMargin = 0.05, kAlpha = 0.1;
-    double d_ms = 0, d_tok = 0, p_ms = 0, p_tok = 0;  // a step's ms and committed tokens: drafted, plain (averages)
-    int d_n = 0, p_n = 0;       // steps in each average
-    int plain_left = 0;         // plain steps still to run (a probe, or drafting off)
-    int since_probe = 0;        // drafted steps since the last probe
-    int retry = kRetry;         // the next off period's plain steps
-    bool off = false;           // in an off period (plain_left counts it down)
-    static bool enabled() {
-      static const bool on = !getenv("ARC_MTP_AUTO") || atoi(getenv("ARC_MTP_AUTO")) != 0;
-      return on;
-    }
-    double d_per() const { return d_tok > 0 ? d_ms / d_tok : 0; }  // ms a token, drafting
-    double p_per() const { return p_tok > 0 ? p_ms / p_tok : 0; }  // ms a token, plain
-    bool draft_now() const { return !enabled() || plain_left <= 0; }
-    // another conversation: drafting measured afresh and on (its text drafts as well or as badly as it does); plain
-    // decoding's measure and `retry` kept (the GPU's, not the text's)
-    void new_conversation() {
-      d_ms = d_tok = 0;
-      d_n = 0;
-      plain_left = 0;
-      since_probe = 0;
-      off = false;
-    }
-    // a step's time to the next step and the tokens it committed; returns 1 when drafting just went off, 2 back on
-    int add(bool drafted, double ms, size_t ntok) {
-      if (!enabled() || ntok == 0) return 0;
-      auto avg = [](double& a, double& t, int& n, double x, double k) {
-        if (n == 0) a = x, t = k;
-        else a += kAlpha * (x - a), t += kAlpha * (k - t);
-        ++n;
-      };
-      if (!drafted) {
-        avg(p_ms, p_tok, p_n, ms, (double)ntok);
-        if (plain_left > 0 && --plain_left == 0 && off) {
-          off = false;
-          d_n = 0;  // (drafting measured afresh)
-          since_probe = 0;
-          return 2;
-        }
-        return 0;
-      }
-      avg(d_ms, d_tok, d_n, ms, (double)ntok);
-      const bool known = p_n >= kProbe && d_n >= kMinDrafted;
-      if (known && d_per() > p_per() * (1.0 + kMargin)) {
-        off = true;
-        plain_left = retry;
-        retry = std::min(retry * 2, kRetryMax);
-        return 1;
-      }
-      if (known) retry = kRetry;  // (this try wins)
-      const bool ahead = known && d_per() < p_per() * 0.8;
-      if (++since_probe >= (p_n < kProbe ? kMinDrafted : ahead ? kProbeFar : kProbeEvery)) {
-        since_probe = 0;
-        plain_left = p_n < kProbe ? kProbe - p_n : ahead ? 1 : 2;
-      }
-      return 0;
-    }
-  };
   struct SlotSrv {
-    DraftGuard dg;  // (this slot's drafting against plain decoding: DraftGuard)
+    DraftGuard dg;  // (this slot's drafting against plain decoding: src/draft_guard.h)
     std::vector<int> cached;
     bool cur_saved = false, busy = false;
     bool stale = false;  // a step of its conversation threw: its engine state is reset when it is next bound
@@ -689,6 +621,7 @@ class Server {
   };
   static constexpr double kNewCredit = 10000;  // ms
   std::vector<SlotSrv> slots_;
+  prompt_plan::Lost lost_;  // (prompts that lost a segment to a cancel: chat(), src/prompt_plan.h)
   int cur_slot_ = 0;
   uint64_t slot_clock_ = 0, turns_ = 0;
   std::condition_variable slot_cv_, turn_cv_;
@@ -775,7 +708,12 @@ class Server {
   // more than the system prompt), else an empty one, else the one used longest ago (its conversation goes to the
   // session cache when the request does not continue it).
   int claim_slot(std::unique_lock<std::mutex>& lk, const std::vector<int>& P) {
-    if (slots_.size() < 2) return 0;
+    if (slots_.size() < 2) {
+      // (one slot: another conversation when it shares no more than the system prompt, as below. Until 2026-12-12 it
+      //  kept the last one's: a text that drafts badly left drafting off for the next answer's first 136 steps; #122)
+      if (common_prefix(P, cached_) <= system_end(P) + 8) slots_[0].dg.new_conversation();
+      return 0;
+    }
     slot_cv_.wait(lk, [&] {
       for (const auto& x : slots_)
         if (!x.busy) return true;
@@ -1219,6 +1157,7 @@ static int server_main(int argc, char** argv) {
   double whisper_max_min = 180;
   ServeOpts so;
   so.eo.ctx = 40960;
+  so.eo.prompt_layers = prompt_layers_env();
   // A bad option value is a message, not an uncaught std::stoi exception (which aborted the process).
   auto to_int = [](const std::string& opt, const std::string& s) {
     try {
@@ -1932,6 +1871,298 @@ static int server_main(int argc, char** argv) {
   HttpServer http;
   std::function<void(const HttpRequest&, HttpResponse&)> dispatch;
   if (wh) srvsp::attach_e4b(*wh, catalog, cur.get(), dispatch, so, cur_so);  // (Gemma 4 E4B as a transcript model)
+  // ---- the server's state while a model is switched (2026-12-11) ----
+  // A switch holds swap_mu alone through the whole load and warm-up, minutes the first time after an update (the
+  // user's Qwen4 with its MTP head: 292 s), and waits before that for the running requests. Everything that asked for
+  // the state, /health and /v1/models too, waited with it and looked like a server that died. Now whoever takes
+  // swap_mu alone does it through a SwapHold, which leaves the replies of the state's paths in `sw` first; while one
+  // waits or holds, state_lock answers those paths from there. Requests that need the model wait as before.
+  // (an unloaded model comes back when a request names it: only with model switching and a model of the catalog)
+  auto can_unload = [&] {
+    if (!swap || !cur) return false;
+    for (const ModelInfo& m : catalog)
+      if (m.alias == cur->alias || same_file(m.path, cur->path)) return true;
+    return false;
+  };
+  auto memory_state = [&] {  // (GET /v1/server/memory; swap_mu held, shared or alone)
+    Json r = Json::object(), c = Json::object();
+    if (cur) {
+      c.set("can_unload", can_unload());
+      c.set("model", cur->alias);
+      c.set("n_ctx", cur->eng->ctx);
+      c.set("gpu_bytes", (double)cur->eng->gpu_bytes);
+    }
+    r.set("chat", cur ? c : Json());
+    Json s = Json::object();
+    if (wh) {
+      s.set("whisper", wh->has_whisper());
+      s.set("whisper_can_load", wh->can_load("whisper"));
+      s.set("asr", wh->asr_loaded());
+      s.set("asr_can_load", wh->can_load("asr"));
+      // (Gemma 4 E4B as a transcript model: there with Whisper and Qwen3-ASR unloaded too, when /props has no
+      //  speech to text and so no chat_asr)
+      if (!wh->chat_asr_id.empty() && wh->chat_asr) s.set("chat_asr", wh->chat_asr_id);
+      s.set("gpu_bytes", (double)wh->gpu_bytes());
+    }
+    r.set("speech", wh ? s : Json());
+    uint64_t b = 0, u = 0;
+    if (zrt::video_budget(b, u)) {
+      r.set("budget_bytes", (double)b);
+      r.set("used_bytes", (double)u);
+    }
+    return r;
+  };
+  // GET /v1/models with model switching: every model a request can switch to (swap_mu held, shared or alone).
+  // target: the model being loaded, first in the list with "loading": true, none "loaded"; empty: none is
+  auto models_json = [&](const std::string& target) {
+    // (no model loaded, -m none or a failed switch: none is "loaded", the one started last comes first, as the
+    //  model a client taking the first entry then loads)
+    std::string last;
+    if (!cur) {  // (written by zero-server: a UTF-8 BOM, CRLF; the catalog's Hugging Face paths mix / and \)
+      std::ifstream f(app_dir() + "/last-model.txt");
+      std::getline(f, last);
+      if (last.rfind("\xEF\xBB\xBF", 0) == 0) last.erase(0, 3);
+      while (!last.empty() && (last.back() == '\r' || last.back() == ' ')) last.pop_back();
+      if (!last.empty()) last = std::filesystem::path(last).lexically_normal().string();
+    }
+    Json d = Json::array();
+    std::map<std::string, uint64_t> sizes;  // (llama_models "size")
+    bool listed = !cur;
+    // (unloaded in Settings: that model's file first, not last-model.txt's)
+    if (!cur && !unloaded_path.empty()) last = std::filesystem::path(unloaded_path).lexically_normal().string();
+    const std::vector<ModelInfo> lm = listed_models();  // (a loaded option variant first: QUEUE row 15)
+    for (const ModelInfo& m : lm) {
+      if (!m.supported) continue;
+      const bool loaded = !listed && m.alias == cur->alias;
+      const bool was = !last.empty() && std::filesystem::path(m.path).lexically_normal().string() == last;
+      const bool front = target.empty() ? loaded || was : m.alias == target;  // (being loaded: first, as once it runs)
+      if (front) last.clear();  // (its first variant only)
+      listed = listed || loaded;
+      Json j = Json::object();
+      j.set("id", m.alias);
+      j.set("object", "model");
+      j.set("owned_by", "inferzero");
+      j.set("name", m.name);
+      j.set("loaded", loaded);
+      if (!target.empty() && front) j.set("loading", true);
+      if (loaded) j.set("context_length", cur->eng->ctx);
+      set_window(j, loaded ? cur->eng->ctx : 0, m.ctx_train, loaded ? cur->eng->hp.n_vocab : 0,
+                 loaded ? cur->eng->hp.n_embd : 0);
+      // (the loaded model: the encoders that did load)
+      set_modalities(j, loaded ? cur->srv->has_vision() : m.vision, loaded ? cur->srv->has_audio() : m.audio);
+      if (!m.note.empty()) j.set("note", m.note);  // (e.g. Qwen4-35B-A3B experimental, as --list-models says it)
+      sizes[m.alias] = m.bytes;
+      // the loaded model first (clients that take the first entry get the running one)
+      if (front) {
+        Json d2 = Json::array();
+        d2.push(j);
+        for (const Json& e : d.items()) d2.push(e);
+        d = d2;
+      } else {
+        d.push(j);
+      }
+    }
+    if (!listed) {  // a model file outside the scanned folders: first, under the alias it was started with
+      Json j = Json::object(), d2 = Json::array();
+      j.set("id", cur->alias);
+      j.set("object", "model");
+      j.set("owned_by", "inferzero");
+      j.set("name", cur->alias);
+      j.set("loaded", true);
+      j.set("context_length", cur->eng->ctx);
+      set_window(j, cur->eng->ctx, 0, cur->eng->hp.n_vocab, cur->eng->hp.n_embd);
+      set_modalities(j, cur->srv->has_vision(), cur->srv->has_audio());
+      if (cur->eng->hp.qwen4) j.set("note", qwen4_note());
+      sizes[cur->alias] = cur->srv->model_bytes_;
+      d2.push(j);
+      for (const Json& e : d.items()) d2.push(e);
+      d = d2;
+    }
+    Json r = Json::object();
+    r.set("object", "list");
+    r.set("models", llama_models(d, sizes));
+    r.set("data", d);
+    return r;
+  };
+  // (GET /props without a model: the web UI's fields)
+  auto no_model_props = [&] {
+    Json r = Json::object(), mod = Json::object();
+    r.set("model", "");
+    r.set("n_ctx", 0);
+    r.set("engine", "inferzero");
+    mod.set("vision", false);
+    mod.set("audio", false);
+    r.set("modalities", mod);
+    r.set("audio", false);
+    if (!so.whisper_props.is_null()) r.set("whisper", so.whisper_props);
+    if (const std::string dw = ClRt::driver_warning_text(); !dw.empty()) r.set("driver_warning", dw);
+    return r;
+  };
+  auto send_page = [&](HttpResponse& rs) {  // (the web UI without a model's server)
+    std::ifstream f(so.webui + "/index.html", std::ios::binary);
+    if (!f) return rs.send(404, "text/plain", "web UI not found: " + so.webui + "/index.html");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return rs.send(200, "text/html; charset=utf-8", ss.str());
+  };
+  // (--gpus: a split model that a GPU failure broke, a GPU that hung or failed: /health says so, 503 "error")
+  const char* const kHung =
+      "{\"status\":\"error\",\"message\":\"a GPU failed or hangs: restart the server (zero-server restart)\"}";
+  auto split_broken = [&] { return cur && ((cur->tp && cur->tp->broken()) || (cur->pp && cur->pp->broken())); };
+  struct SwapStatus {
+    std::mutex mu;
+    bool held = false;    // (a SwapHold has swap_mu: it may change the model; false: `cur` stays, a waiter only waits)
+    bool hung = false;    // (the model it found was a split one with a failed GPU: that stays /health's answer)
+    int turns = 0;        // (the SwapHolds waiting for swap_mu or holding it; 0: nobody has it alone)
+    std::string loading;  // (the model being loaded now; empty: none, the old one still answers)
+    clk::time_point t0{};
+    int health_st = 200;
+    std::string health, models, props, memory;  // (the replies: as before the switch, or while `loading`)
+  } sw;
+  // the replies as they are now (sw.mu held, and swap_mu, shared or alone)
+  std::function<void()> sw_snap = [&] {
+    auto ask = [&](const char* path, int& st) {  // (the loaded model's own reply)
+      HttpRequest q;
+      q.method = "GET";
+      q.path = path;
+      HttpResponse r(plat::kNoSocket);
+      std::string out;
+      r.on_send = [&](int s, const std::string& b) { st = s, out = b; };
+      cur->srv->handle(q, r);
+      return out;
+    };
+    try {
+      int st = 200;
+      sw.health_st = 200;
+      sw.hung = split_broken();
+      sw.health = cur ? ask("/health", sw.health_st) : "{\"status\":\"ok\"}";
+      sw.models = swap ? models_json("").dump() : cur ? ask("/v1/models", st) : std::string();
+      sw.props = cur ? ask("/props", st) : no_model_props().dump();
+      sw.memory = memory_state().dump();
+    } catch (const std::exception& e) {
+      LOG_WRN("the server's state before a model switch: %s\n", e.what());
+    }
+  };
+  struct SwapHold {
+    SwapStatus& s;
+    const std::function<void()>& snap;
+    std::unique_lock<std::shared_mutex> lk;
+    SwapHold(SwapStatus& s_, std::shared_mutex& m, const std::function<void()>& snap_)
+        : s(s_), snap(snap_), lk(m, std::defer_lock) {
+      {
+        std::lock_guard<std::mutex> g(s.mu);
+        if (s.turns == 0) {  // (nobody has swap_mu alone or waits for it: this shared lock does not wait)
+          std::shared_lock<std::shared_mutex> sh(m);
+          snap();
+        }
+        ++s.turns;
+      }
+      lk.lock();
+      std::lock_guard<std::mutex> g(s.mu);
+      snap();  // (a running request may have ended in a GPU's failure since)
+      s.held = true;
+    }
+    // the old model is gone and `alias` loads from here on; the replies of that time, made by the caller (swap_mu held)
+    void loading(const std::string& alias, const std::string& models, const std::string& props,
+                 const std::string& memory) {
+      std::lock_guard<std::mutex> g(s.mu);
+      s.loading = alias;
+      s.t0 = clk::now();
+      if (!models.empty()) s.models = models;
+      s.props = props;
+      s.memory = memory;
+    }
+    ~SwapHold() {
+      {
+        std::lock_guard<std::mutex> g(s.mu);
+        s.loading.clear();
+        s.held = false;
+        snap();  // (the state after this one: for GETs while another waits, or one that comes before the count below)
+      }
+      lk.unlock();  // (before the count: at 0 nobody has the lock alone)
+      std::lock_guard<std::mutex> g(s.mu);
+      --s.turns;
+    }
+    SwapHold(const SwapHold&) = delete;
+    SwapHold& operator=(const SwapHold&) = delete;
+  };
+  auto set_loading = [&](SwapHold& h, const std::string& alias) {  // (after cur.reset())
+    loadp::busy("planning the model's memory");  // (until its first weights: not the last load's step)
+    Json p = no_model_props();
+    h.loading(alias, swap ? models_json(alias).dump() : std::string(), p.dump(), memory_state().dump());
+  };
+  // a GET answered from `sw` while a SwapHold waits or holds. While a model loads, /health says so as llama-server does
+  // (503, "Loading model", so a load balancer or a client waits), and other GETs get the same 503 at once; the replies
+  // of /v1/models, /props and /v1/server/memory carry the same state as "loading". status: "loading", and "compiling"
+  // while the warm-up really compiles kernels (a phase of its own, the user, 2026-12-11; loadp::KernelPhase). While
+  // the switch still waits for the running requests the old model's state stands
+  auto answer_state = [&](const HttpRequest& rq, HttpResponse& rs) {
+    std::unique_lock<std::mutex> g(sw.mu);
+    if (sw.turns == 0) return false;
+    // (a hang first, over "loading": the GPU needs the restart whatever loads. Before the switch has its turn the
+    //  model still stands and may fail in the request it waits for: asked live)
+    if (rq.path == "/health" && (sw.held ? sw.hung : split_broken())) {
+      g.unlock();
+      rs.send(503, "application/json", kHung);
+      return true;
+    }
+    const std::string loading = sw.loading;
+    const double secs = std::chrono::duration<double>(clk::now() - sw.t0).count();
+    int st = 200;
+    std::string body;
+    const bool page = rq.path == "/" || rq.path == "/index.html";
+    if (rq.path == "/v1/models" || rq.path == "/models") body = sw.models;
+    else if (rq.path == "/props") body = sw.props;
+    else if (rq.path == "/v1/server/memory") body = sw.memory;
+    else if (rq.path == "/health" && loading.empty()) body = sw.health, st = sw.health_st;
+    g.unlock();
+    if (page) {
+      send_page(rs);
+      return true;
+    }
+    if (loading.empty()) {
+      if (body.empty()) return false;  // (the old model's, after the running requests)
+      rs.send(st, "application/json", body);
+      return true;
+    }
+    const loadp::Now now = loadp::now();
+    auto state = [&](Json r) {
+      r.set("status", now.kernels > 0 ? "compiling" : "loading");
+      r.set("model", loading);
+      r.set("step", now.what);
+      r.set("percent", now.pct);  // (-1: a step without a measure)
+      if (now.kernels > 0) r.set("kernels_compiled", now.kernels);
+      r.set("elapsed_s", (double)(int64_t)secs);
+      return r;
+    };
+    Json r;
+    if (!body.empty() && Json::try_parse(body, r)) {
+      r.set("loading", state(Json::object()));
+    } else {
+      Json er = Json::object();
+      er.set("code", 503);
+      er.set("message", now.kernels > 0 ? "Compiling kernels" : "Loading model");
+      er.set("type", "unavailable_error");
+      r = Json::object();
+      r.set("error", er);
+      r = state(r);
+      st = 503;
+    }
+    rs.send(st, "application/json", r.dump());
+    return true;
+  };
+  // swap_mu shared for a request: false when it was answered instead (a GET during a switch)
+  auto state_lock = [&](std::shared_lock<std::shared_mutex>& lk, const HttpRequest& rq, HttpResponse& rs) {
+    if (rq.method != "GET" && rq.method != "HEAD") {
+      lk.lock();
+      return true;
+    }
+    for (;;) {  // (not lock(): a switch starting between the check and the lock would hold this request through it)
+      if (answer_state(rq, rs)) return false;
+      if (lk.try_lock()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  };
   // (no model loaded: a model switch failed and loading the previous model again did too; caller holds swap_mu)
   auto no_model = [&](HttpResponse& rs) {
     Json err = Json::object(), r = Json::object();
@@ -2440,7 +2671,7 @@ static int server_main(int argc, char** argv) {
       Json in;
       if (!Json::try_parse(rq.body, in) || !in["slots"].is_number()) return fail(400, "expected {\"slots\": 1-8}");
       const int n = (int)in["slots"].as_clamped(1, 1, 8);  // (clamped before the cast: 1e308 is valid JSON)
-      std::unique_lock<std::shared_mutex> lk(swap_mu);
+      SwapHold hold(sw, swap_mu, sw_snap);
       if (!cur) return no_model(rs);
       auto reply = [&] {
         Json r = Json::object();
@@ -2456,6 +2687,7 @@ static int server_main(int argc, char** argv) {
       zlog::eprintf("slots: %d -> %d, loading %s again\n", cur->eng->slot_count(), n, al.c_str());
       if (cur->srv) cur->srv->save_held();
       cur.reset(), zmet::unloaded();
+      set_loading(hold, al);
       ServeOpts s2 = prev;
       s2.eo.slots = n;
       s2.ctx_auto = true;
@@ -2489,44 +2721,10 @@ static int server_main(int argc, char** argv) {
         r.set("error", er);
         return rs.send(st, "application/json", r.dump());
       };
-      // (an unloaded model comes back when a request names it: only with model switching and a model of the catalog)
-      auto can_unload = [&] {
-        if (!swap || !cur) return false;
-        for (const ModelInfo& m : catalog)
-          if (m.alias == cur->alias || same_file(m.path, cur->path)) return true;
-        return false;
-      };
-      auto state = [&] {  // (swap_mu held, shared or alone)
-        Json r = Json::object(), c = Json::object();
-        if (cur) {
-          c.set("can_unload", can_unload());
-          c.set("model", cur->alias);
-          c.set("n_ctx", cur->eng->ctx);
-          c.set("gpu_bytes", (double)cur->eng->gpu_bytes);
-        }
-        r.set("chat", cur ? c : Json());
-        Json s = Json::object();
-        if (wh) {
-          s.set("whisper", wh->has_whisper());
-          s.set("whisper_can_load", wh->can_load("whisper"));
-          s.set("asr", wh->asr_loaded());
-          s.set("asr_can_load", wh->can_load("asr"));
-          // (Gemma 4 E4B as a transcript model: there with Whisper and Qwen3-ASR unloaded too, when /props has no
-          //  speech to text and so no chat_asr)
-          if (!wh->chat_asr_id.empty() && wh->chat_asr) s.set("chat_asr", wh->chat_asr_id);
-          s.set("gpu_bytes", (double)wh->gpu_bytes());
-        }
-        r.set("speech", wh ? s : Json());
-        uint64_t b = 0, u = 0;
-        if (zrt::video_budget(b, u)) {
-          r.set("budget_bytes", (double)b);
-          r.set("used_bytes", (double)u);
-        }
-        return r;
-      };
       if (rq.method == "GET" && rq.path == "/v1/server/memory") {
-        std::shared_lock<std::shared_mutex> lk(swap_mu);
-        return rs.send(200, "application/json", state().dump());
+        std::shared_lock<std::shared_mutex> lk(swap_mu, std::defer_lock);
+        if (!state_lock(lk, rq, rs)) return;
+        return rs.send(200, "application/json", memory_state().dump());
       }
       if (rq.method != "POST") return fail(405, "GET /v1/server/memory, POST /v1/server/unload or /load");
       if (!rq.local_peer) return fail(403, "only for this computer");
@@ -2536,7 +2734,7 @@ static int server_main(int argc, char** argv) {
       const bool load = rq.path == "/v1/server/load";
       if (which == "model") {
         if (load) return fail(400, "a chat model loads when a request names it");
-        std::unique_lock<std::shared_mutex> lk(swap_mu);
+        SwapHold hold(sw, swap_mu, sw_snap);
         if (cur && !can_unload()) return fail(409, "this model could not be loaded again by a request (--no-swap, or a file "
                                                     "outside the model folders): restart the server instead");
         if (cur) {
@@ -2546,20 +2744,20 @@ static int server_main(int argc, char** argv) {
           former_alias[cur->alias] = cur->path;
           cur.reset(), zmet::unloaded();
         }
-        return rs.send(200, "application/json", state().dump());
+        return rs.send(200, "application/json", memory_state().dump());
       }
       if (which != "whisper" && which != "asr") return fail(400, "which: \"model\", \"whisper\" or \"asr\"");
       if (!wh) return fail(400, "this server runs no speech to text (--whisper off --asr off)");
       std::string bad;
       zlog::eprintf("%s %s (asked)\n", load ? "loading" : "unloading", which == "asr" ? "Qwen3-ASR" : "Whisper");
       if (!wh->set_loaded(which, load, wh->gpu_turn, bad)) return fail(409, bad);
-      std::unique_lock<std::shared_mutex> lk(swap_mu);  // (the memory --ctx auto keeps for speech, /props: as it is now)
+      SwapHold hold(sw, swap_mu, sw_snap);  // (the memory --ctx auto keeps for speech, /props: as it is now)
       so.whisper_bytes = wh->gpu_bytes() ? wh->gpu_bytes() + (128u << 20) : 0;
       so.whisper_props = wh->props();
       cur_so.whisper_bytes = so.whisper_bytes;
       cur_so.whisper_props = so.whisper_props;
       if (cur && cur->srv) cur->srv->whisper_props_ = so.whisper_props, cur->srv->speech_reserve_ = so.whisper_bytes;
-      return rs.send(200, "application/json", state().dump());
+      return rs.send(200, "application/json", memory_state().dump());
     }
     // other API formats (tools/api_compat.h): translated into a chat request; the answer is translated back
     static const std::map<std::string, std::string> kinds = {
@@ -2636,7 +2834,8 @@ static int server_main(int argc, char** argv) {
     // Ollama: the model list, one model's details, the version, the loaded model
     if (rq.path == "/api/version") return rs.send(200, "application/json", "{\"version\":\"0.9.0\"}");
     if (rq.path == "/api/tags" || rq.path == "/api/ps" || (rq.path == "/api/show" && rq.method == "POST")) {
-      std::shared_lock<std::shared_mutex> lk(swap_mu);
+      std::shared_lock<std::shared_mutex> lk(swap_mu, std::defer_lock);
+      if (!state_lock(lk, rq, rs)) return;
       if (!cur) return no_model(rs);
       auto entry =[&](const ModelInfo* m, const std::string& alias, bool vision, bool mtp) {
         Json d = Json::object();
@@ -2707,7 +2906,8 @@ static int server_main(int argc, char** argv) {
                                              (swap && (rq.path == "/v1/models" || rq.path == "/models")));
     {  // (no model: -m none, or a switch failed and so did loading the previous model again; a chat request naming
        //  one loads it)
-      std::shared_lock<std::shared_mutex> lk(swap_mu);
+      std::shared_lock<std::shared_mutex> lk(swap_mu, std::defer_lock);
+      if (!state_lock(lk, rq, rs)) return;
       if (!cur && !(swap && chat_post) && !info) {
         Json err = Json::object(), r = Json::object();
         err.set("message", "no chat model is loaded (started with -m none, or the last model switch failed): name one in the request (\"model\": an id of /v1/models)");
@@ -2805,96 +3005,18 @@ static int server_main(int argc, char** argv) {
     }
     // (no chat model: the web UI, and the speech service's state)
     if (rq.method == "GET" && (rq.path == "/" || rq.path == "/index.html" || rq.path == "/health" || rq.path == "/props")) {
-      std::shared_lock<std::shared_mutex> lk(swap_mu);
+      std::shared_lock<std::shared_mutex> lk(swap_mu, std::defer_lock);
+      if (!state_lock(lk, rq, rs)) return;
       if (!cur) {
         if (rq.path == "/health") return rs.send(200, "application/json", "{\"status\":\"ok\"}");
-        if (rq.path != "/props") {
-          std::ifstream f(so.webui + "/index.html", std::ios::binary);
-          if (!f) return rs.send(404, "text/plain", "web UI not found: " + so.webui + "/index.html");
-          std::stringstream ss;
-          ss << f.rdbuf();
-          return rs.send(200, "text/html; charset=utf-8", ss.str());
-        }
-        Json r = Json::object(), mod = Json::object();
-        r.set("model", "");
-        r.set("n_ctx", 0);
-        r.set("engine", "inferzero");
-        mod.set("vision", false);
-        mod.set("audio", false);
-        r.set("modalities", mod);
-        r.set("audio", false);
-        if (!so.whisper_props.is_null()) r.set("whisper", so.whisper_props);
-        if (const std::string dw = ClRt::driver_warning_text(); !dw.empty()) r.set("driver_warning", dw);
-        return rs.send(200, "application/json", r.dump());
+        if (rq.path != "/props") return send_page(rs);
+        return rs.send(200, "application/json", no_model_props().dump());
       }
     }
     if (swap && (rq.path == "/v1/models" || rq.path == "/models")) {  // every model a request can switch to
-      std::shared_lock<std::shared_mutex> lk(swap_mu);
-      // (no model loaded, -m none or a failed switch: none is "loaded", the one started last comes first, as the
-      //  model a client taking the first entry then loads)
-      std::string last;
-      if (!cur) {  // (written by zero-server: a UTF-8 BOM, CRLF; the catalog's Hugging Face paths mix / and \)
-        std::ifstream f(app_dir() + "/last-model.txt");
-        std::getline(f, last);
-        if (last.rfind("\xEF\xBB\xBF", 0) == 0) last.erase(0, 3);
-        while (!last.empty() && (last.back() == '\r' || last.back() == ' ')) last.pop_back();
-        if (!last.empty()) last = std::filesystem::path(last).lexically_normal().string();
-      }
-      Json d = Json::array();
-      std::map<std::string, uint64_t> sizes;  // (llama_models "size")
-      bool listed = !cur;
-      // (unloaded in Settings: that model's file first, not last-model.txt's)
-      if (!cur && !unloaded_path.empty()) last = std::filesystem::path(unloaded_path).lexically_normal().string();
-      const std::vector<ModelInfo> lm = listed_models();  // (a loaded option variant first: QUEUE row 15)
-      for (const ModelInfo& m : lm) {
-        if (!m.supported) continue;
-        const bool loaded = !listed && m.alias == cur->alias;
-        const bool front = loaded || (!last.empty() && std::filesystem::path(m.path).lexically_normal().string() == last);
-        if (front) last.clear();  // (its first variant only)
-        listed = listed || loaded;
-        Json j = Json::object();
-        j.set("id", m.alias);
-        j.set("object", "model");
-        j.set("owned_by", "inferzero");
-        j.set("name", m.name);
-        j.set("loaded", loaded);
-        if (loaded) j.set("context_length", cur->eng->ctx);
-        set_window(j, loaded ? cur->eng->ctx : 0, m.ctx_train, loaded ? cur->eng->hp.n_vocab : 0, loaded ? cur->eng->hp.n_embd : 0);
-        // (the loaded model: the encoders that did load)
-        set_modalities(j, loaded ? cur->srv->has_vision() : m.vision, loaded ? cur->srv->has_audio() : m.audio);
-        if (!m.note.empty()) j.set("note", m.note);  // (e.g. Qwen4-35B-A3B experimental, as --list-models says it)
-        sizes[m.alias] = m.bytes;
-        // the loaded model first (clients that take the first entry get the running one)
-        if (front) {
-          Json d2 = Json::array();
-          d2.push(j);
-          for (const Json& e : d.items()) d2.push(e);
-          d = d2;
-        } else {
-          d.push(j);
-        }
-      }
-      if (!listed) {  // a model file outside the scanned folders: first, under the alias it was started with
-        Json j = Json::object(), d2 = Json::array();
-        j.set("id", cur->alias);
-        j.set("object", "model");
-        j.set("owned_by", "inferzero");
-        j.set("name", cur->alias);
-        j.set("loaded", true);
-        j.set("context_length", cur->eng->ctx);
-        set_window(j, cur->eng->ctx, 0, cur->eng->hp.n_vocab, cur->eng->hp.n_embd);
-        set_modalities(j, cur->srv->has_vision(), cur->srv->has_audio());
-        if (cur->eng->hp.qwen4) j.set("note", qwen4_note());
-        sizes[cur->alias] = cur->srv->model_bytes_;
-        d2.push(j);
-        for (const Json& e : d.items()) d2.push(e);
-        d = d2;
-      }
-      Json r = Json::object();
-      r.set("object", "list");
-      r.set("models", llama_models(d, sizes));
-      r.set("data", d);
-      return rs.send(200, "application/json", r.dump());
+      std::shared_lock<std::shared_mutex> lk(swap_mu, std::defer_lock);
+      if (!state_lock(lk, rq, rs)) return;
+      return rs.send(200, "application/json", models_json("").dump());
     }
     if (swap && rq.method == "POST" && rq.path == "/v1/chat/completions") {
       Json body;
@@ -2905,7 +3027,7 @@ static int server_main(int argc, char** argv) {
         other = !want.empty() && (!cur || want != cur->alias) && !known_unknown(want);
       }
       if (other) {
-        std::unique_lock<std::shared_mutex> lk(swap_mu);
+        SwapHold hold(sw, swap_mu, sw_snap);
         const ModelInfo* m = !cur || want != cur->alias ? find_model(want) : nullptr;
         if (!m && (!cur || want != cur->alias)) {
           std::lock_guard<std::mutex> g(unknown_mu);
@@ -2919,6 +3041,7 @@ static int server_main(int argc, char** argv) {
           if (cur && cur->srv) cur->srv->save_held();  // (switching back later loads the conversation instead of redoing it)
           if (cur) former_alias[cur->alias] = cur->path;  // (switching back by the name it had: find_model)
           cur.reset(), zmet::unloaded();  // frees the GPU memory first
+          set_loading(hold, m->alias);
           ServeOpts s2 = so;
           // The startup context belongs to this model too when it is loaded again after an explicit unload.
           // Other models still choose their own context, as before.
@@ -2954,6 +3077,7 @@ static int server_main(int argc, char** argv) {
               if (!pm.vopt.empty()) apply_variant(s3.eo, pm.vopt, pm.vval);
             }
             if (!s3.eo.mtp || !same_file(prev_path, model)) s3.eo.dflash.clear();
+            if (!prev_path.empty()) set_loading(hold, prev_alias);
             std::string also;
             try {  // (that failing too leaves no model: requests get 503 until one names a model that loads)
               if (!prev_path.empty()) cur = load_model(prev_path, prev_alias, s3), cur_so = s3;
@@ -2974,10 +3098,9 @@ static int server_main(int argc, char** argv) {
     // (--gpus: a split model that a GPU failure broke, a GPU that hung or failed: /health says so (503), requests get
     //  the error. Not loaded again here: a GPU that hung keeps its memory and usually its fault until the driver
     //  resets it, so the way back is a restart of the server)
-    std::shared_lock<std::shared_mutex> lk(swap_mu);
-    if (cur && ((cur->tp && cur->tp->broken()) || (cur->pp && cur->pp->broken())) && rq.path == "/health")
-      return rs.send(503, "application/json",
-                     "{\"status\":\"error\",\"message\":\"a GPU failed or hangs: restart the server (zero-server restart)\"}");
+    std::shared_lock<std::shared_mutex> lk(swap_mu, std::defer_lock);
+    if (!state_lock(lk, rq, rs)) return;
+    if (split_broken() && rq.path == "/health") return rs.send(503, "application/json", kHung);
     if (!cur) {  // (a chat request naming no model, or an unknown one, while none is loaded)
       Json err = Json::object(), r = Json::object();
       err.set("message", "no chat model is loaded (started with -m none, or the last model switch failed): name one in the request (\"model\": an id of /v1/models)");

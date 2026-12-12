@@ -165,6 +165,10 @@ struct EngineOptions {
   // runz none). A model with recurrent layers plans it: the automatic RAM tier leaves it free, and ckpt_cap() is it
   // capped at load to the RAM left (zero/engine_slots.h)
   double ckpt_gb = 0;
+  // Long prompts of a model with streamed experts in the server (zero/engine_prompt.h): -1 not the server (runz and the
+  // tools give the whole prompt in one call: layer by layer), 0 chunk by chunk, 1 layer by layer, 2 by the
+  // share of the experts the cache holds, with one conversation slot (the server's default; its ARC_PROMPT_LAYERS=0/1)
+  int prompt_layers = -1;
   int slots = 1;  // conversations held at once (server --slots): each further one its own KV caches and states
   // the NPU next to the GPU for prompt chunks (zero/npu/engine_npu.h, --npu): 0 off, 1 on where it pays off (the Qwen3.8
   // 27B), 2 forced on every Qwen model; -1: the ARC_NPU environment variable (unset: off)
@@ -601,11 +605,25 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   void launch_flops(uint64_t bytes, uint64_t flops, bool f16_xmx = false) {
     lb_bytes_ = bytes, lb_ops_ = flops, lb_xmx_ = f16_xmx, lb_kind_ = f16_xmx ? 2 : 1;
   }
+  // (--prof-gen of a drafted generation: each launch also under the part of the step it belongs to, so a kernel the
+  //  drafter and the verification pass share can be told apart; prof_ms and the others above keep their names and sums.
+  //  kDraft: mtp_draft and every pass of the MTP block (its rows of accepted drafts, its upkeep in a plain step))
+  enum ProfPart : uint8_t { kPlain, kDraft, kVerify, kSettle, kProfParts };
+  struct PartStat { double ms = 0, bytes = 0; int n = 0, nb = 0; };  // (nb: the launches whose bytes are known)
+  std::map<std::string, std::array<PartStat, kProfParts>> prof_parts;
+  uint8_t prof_part_ = kPlain;
+  struct PartScope {
+    uint8_t &p, was;
+    PartScope(Engine& e, ProfPart q) : p(e.prof_part_), was(e.prof_part_) { p = q; }
+    ~PartScope() { p = was; }
+    PartScope(const PartScope&) = delete;
+    PartScope& operator=(const PartScope&) = delete;
+  };
   // (--prof only: the current MoE chunk's slots per expert, engine_moe.h; empty when not profiling or not known)
   std::vector<int> prof_cnt_;
   void prof_clear() {
     prof_ms.clear(), prof_n.clear(), prof_bytes.clear(), prof_ops.clear(), prof_ops_x.clear(), prof_nb.clear();
-    prof_ops_f.clear(), prof_ops_h.clear();
+    prof_ops_f.clear(), prof_ops_h.clear(), prof_parts.clear();
   }
   // (runz's --prof on a tensor split: a shard's pending events into prof_ms, on its own GPU (zrt::cur set by the caller);
   //  the shards' passes do not collect them themselves)
@@ -768,7 +786,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  2026-11-08, ~0.35 GB on the 27B)
     p140_ = p140_wanted();  // (the Arc 140T preset, zero/xe2/engine_xe2.h: it needs H8)
     if (!p140_ && p140_off_resident() && !opt.dry)  // (why it is off where it would apply: issue #35, an A770's 4B)
-      zlog::eprintf("inferzero: Arc 140T preset off: the decoded weights fit and stay resident (--budget %.0f GB); "
+      zlog::eprintf("inferzero: XMX + H8 preset off: the decoded weights fit and stay resident (--budget %.0f GB); "
                     "--budget 0 decodes them just in time and turns it on\n", opt.w8_budget_gb);
     h8_auto_ = !p140_ && h8_auto_wanted();  // (H8 by default on discrete cards: zero/xe2/engine_xe2.h)
     // (replay, the generation steps from recorded mutable command lists, was removed on 2026-12-05 (the user): neutral
@@ -920,7 +938,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     if (p140_ && first_for_device("p140")) {
       const bool res = p140_res_;
-      zlog::eprintf("inferzero: Arc 140T preset: XMX + H8 for prompt chunks of %d+ tokens, %s DP4a below (ARC_140T=0: off)\n",
+      zlog::eprintf("inferzero: XMX + H8 preset (Arc 140T, A-series): for prompt chunks of %d+ tokens, %s DP4a below "
+                    "(ARC_140T=0: off)\n",
                     p140_min(res), res ? "resident" : "just-in-time");
     }
     if (!opt.dry) x16_init();  // (the f16 XMX prompt GEMM: zero/xe2/engine_xe2.h)
@@ -972,7 +991,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     if (opt.slots > 1) add_slots(opt.slots);  // (before the expert cache takes what is left)
     w8_part_auto();  // (ARC_W8_PARTIAL_GB=auto: resident W8 in the room the context left, engine_load.h)
-    if (xc_) size_expert_cache();
+    if (xc_) {
+      if (lm_late()) {  // (the segments' buffer, where the cache without it holds few enough of the experts)
+        lm_share_ = expert_cache_share();
+        by_chunk_ = lm_off_ = lm_share_ > kLayersShare;
+        const size_t g0 = gpu_bytes;
+        if (!lm_off_) alloc_lm_stream();
+        mem_bufs_ += gpu_bytes - g0;
+      }
+      size_expert_cache();
+    }
     buffers_placement_check();  // (the model's own large buffers in system memory? #93, engine_stream.h)
     // (--ctx auto: room for an expert cache of 90 % of the experts, as far as what the weights and buffers leave
     //  allows with 128K tokens of context (32K until 18 Oct), or at least 3/4 of it. The context took the memory
@@ -981,7 +1009,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  18 Oct (docs/speed-progress.md): 35B UD-IQ4_XS at 131K keeps 81 % of the experts and answers as fast as at
     //  64K; Flash Next loses 2-6 % from 32K to 131K.)
     if (stream_ && opt.dry) {
-      const double left = (double)device_mem() / (tp_on() && getenv("ARC_TP_SIM") ? opt.tp_size : opt.pp_size > 1 && getenv("ARC_TP_SIM") ? opt.pp_size : 1) - driver_slack() -
+      // (ARC_TP_SIM: every shard or stage on this one GPU. =0 is off, as everywhere: until 2026-12-11 it counted here)
+      const bool sim = getenv("ARC_TP_SIM") && atoi(getenv("ARC_TP_SIM")) != 0;
+      const int parts = !sim ? 1 : tp_on() ? opt.tp_size : opt.pp_size > 1 ? opt.pp_size : 1;
+      const double left = (double)device_mem() / parts - driver_slack() -
                           (double)gpu_bytes + (double)ctx_bytes(ctx) -
                           (double)snapshot_bytes() - (double)opt.stream_reserve;
       // (--slots N: 128K of context in all, each slot 128K / N; the floor of 3/4 only as far as it leaves every slot
@@ -1133,7 +1164,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (has_ple()) ple_refresh();  // (read back only when the host's pair may be stale, ple_known_)
     struct DflCommit { Engine& e; int p0; ~DflCommit() { if (e.dfl_) e.dfl_commit_prompt(p0); } } dfl_commit{*this, pos};
     if (dfl_) dfl_window(pos, n);
-    if (lm_prompts() && n > max_chunk && !hp.n_ple && !hp.inkling && (!hp.ds41 || ds_lm_on())) {
+    struct CkDone { std::vector<int>& w; ~CkDone() { w.clear(); } } ck_done{ck_want_};  // (ckpt_inside: this call only)
+    if (lm_prompts() && !x_views_.empty() && n > max_chunk && !hp.n_ple && !hp.inkling && (!hp.ds41 || ds_lm_on())) {
       // layer-major in segments of up to lm_seg_ tokens (each matrix is decoded once per segment)
       prog_total_ = n;
       for (int s0 = 0; s0 < n; s0 += lm_seg_) {
@@ -1155,6 +1187,19 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // ~40: 1.25 -> 1.4)
     const int few = q2mm_ ? 32 : 40;
     const int step = !keep_rows && !w8_resident && !stream_ && n <= few && max_chunk >= 64 ? 8 : max_chunk;
+    // (progress inside a chunk, from the layers the GPU has finished: zrt::mark_add. A 4,096-token chunk is ~22 s on a
+    //  125H; not for a short one, nor a layer split's stage, whose layers are not the prompt's share done. A mark
+    //  submits the list being recorded (ARC_BATCH), so there one every 8 layers; short is under 1,024 tokens on a
+    //  discrete GPU, well under a second, and under 256 on an integrated one, where a dense model's 512 take seconds)
+    const size_t mark_every = zrt::batching(zrt::D()) ? 8 : 1;
+    const int mark_min = zrt::integrated() ? 256 : 1024;
+    struct ProgFn {
+      zrt::Dev& d;
+      ProgFn(zrt::Dev& d_, Engine& e, int n) : d(d_) {
+        if (e.progress) zrt::marks_for(d, [&e, n](int64_t v) { if (e.progress) e.progress((int)v, n); });
+      }
+      ~ProgFn() { zrt::marks_for(d, nullptr); }  // (marks left by an exception: the next sync passes them, unreported)
+    } prog_fn{zrt::D(), *this, n};
     for (int c0 = 0; c0 < n; c0 += step) {
       if (c0 > 0 && cancelled()) throw Cancelled();  // between chunks the state is complete
       const int T = std::min(step, n - c0);
@@ -1168,8 +1213,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         if (has_ple()) ple_embed_tokens(tokens + c0, T);
       }
       media_pos(tokens + c0, T);
+      const bool marks = progress && T >= mark_min && pp_first() && pp_last();
       for (auto& L : layers_) {
         run_layer(L, T, Mp);
+        const size_t ln = (size_t)(&L - layers_.data()) + 1;
+        if (marks && (ln % mark_every == 0 || ln == layers_.size()))
+          zrt::mark_add(c0 + (int64_t)((double)T * ln / layers_.size()));
         if (by_layer && &L != &layers_.back() && cancelled()) cancel_block(pos);
       }
       pos += T;
@@ -1199,11 +1248,23 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // so each matrix is decoded once per prompt instead of once per chunk. The residual stream of all chunks lives
   // in x_all_ (x_ points at the current chunk's view).
   const std::vector<float>& forward_layer_major(const int* tokens, int n) {
+    // (the server may load without the segment's buffer, lm_stream_alloc: such a call writes nothing)
+    if (x_views_.empty() || n > lm_seg_)
+      throw std::runtime_error("forward_layer_major: " + std::to_string(n) + " tokens, the segment's buffer holds " +
+                               std::to_string(x_views_.empty() ? 0 : lm_seg_));
     deferred_ = false;
     ring_guard(n);  // (each layer writes the whole span: see forward)
     const int pos0 = pos, nch = (n + max_chunk - 1) / max_chunk;
-    struct SegN { int& v; ~SegN() { v = 0; } } seg_n{seg_n_};  // (the experts' deep prefetch, see stream_layer)
+    // (the experts' deep prefetch, see stream_layer, and their order in the cache, xcache.h SegmentOrder)
+    struct SegN {
+      Engine& e;
+      ~SegN() {
+        e.seg_n_ = 0;
+        if (e.xc_) e.xc_->seg.end();
+      }
+    } seg_n{*this};
     seg_n_ = n;
+    if (xc_) xc_->seg.begin();
     cl_mem x_saved = x_;
     // (any exception, not only a cancel: x_ is the engine's own buffer again, not a chunk's view)
     struct XBack { cl_mem& p; cl_mem s; ~XBack() { p = s; } } x_back{x_, x_saved};
@@ -1249,6 +1310,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // (ARC_HC_LFUSE: no combine left to the next layer here, where the other chunks' rows run between)
     struct NoLfuse { bool& s; int& p; ~NoLfuse() { s = true; p = -1; } } no_lfuse{hc_lfuse_seq_, hc_pend_ld_};
     hc_lfuse_seq_ = nch <= 1;
+    CkptGather ck(*this, pos0, n);  // (the prompt checkpoints inside this segment, zero/engine_prompt.h)
     for (size_t li = 0; li < layers_.size(); ++li) {
       Layer& L = layers_[li];
       for (int c = 0; c < nch; ++c) {
@@ -1263,7 +1325,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         }
         tpo_chunk(c);
         run_layer(L, cur_T_, chunk_Mp(c));
+        ck.after_layer(L, c);
       }
+      ck.layer_done();
       if (progress) {
         const int total = prog_total_ ? prog_total_ : n;
         progress(prog_base_ + (int)((double)n * (li + 1) / layers_.size()), total);
@@ -1287,11 +1351,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       static const std::vector<float> none;
       return none;
     }
-    if (mtp_block_)
-      for (int c = 0; c < nch; ++c) {
-        x_ = x_views_[c];
-        mtp_prefill(tokens + (size_t)c * max_chunk, chunk_T(c), chunk_Mp(c), pos0 + c * max_chunk);
-      }
+    for (int c = 0; c < nch; ++c) {
+      x_ = x_views_[c];
+      if (mtp_block_) mtp_prefill(tokens + (size_t)c * max_chunk, chunk_T(c), chunk_Mp(c), pos0 + c * max_chunk);
+      ck.after_mtp(c);
+    }
+    ck.finish(tokens, pos0);
     x_ = x_views_[nch - 1];
     cur_T_ = chunk_T(nch - 1);
     x_rows_ = cur_T_;
@@ -1394,7 +1459,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     return host_rows(logits_host_);
   }
 
-  // Optional progress callback for long prompts: (tokens-equivalent done, total).
+  // Optional progress callback for long prompts: (tokens-equivalent done, total); a layer at a time, in forward()'s
+  // chunks once the GPU has finished it. Called on forward()'s thread, inside its waits: no engine call from it.
   std::function<void(int, int)> progress;
   // Optional cancellation of prompt processing (the server: its client went away), polled between chunks and, with
   // just-in-time weights (where a block of the prompt takes seconds to minutes), after every layer. forward() then
@@ -1430,7 +1496,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // Runs the generation kernels once so that a first request does not wait for their just-in-time compilation: a
   // short prompt and a token, then with MTP / DFlash2 drafts and a verification pass of every row count (DFlash2 and
   // the MTP block each); leaves the engine reset. Only when this model, these options and these kernel sources have
-  // not been warmed before (a marker in the kernel cache, "w4": since a QSA model also warms its steps past the trained key count, #151): after an update the first requests took seconds per new
+  // not been warmed before (a marker in the kernel cache): after an update the first requests took seconds per new
   // kernel (27B with DFlash2: a 27-token prompt 37 s, then 1-3 tok/s), later starts skip it. Returns true when it ran.
   // A split model (serverz --gpus, 2026-11-27): called on shard 0 / the last stage, its forward and reset calls are
   // mirrored on every GPU (zero/mgpu/tp_mirror.h), so each shard or stage builds its own kernels; split_key names the
@@ -1439,16 +1505,26 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // (force: runz --spill-scan, every pass whatever the marker says, and no marker written)
   bool warm_up_once(int tok, bool prompt = true, const std::string& split_key = std::string(), bool force = false) {
     const std::string& dir = cl_.cache_dir;
-    char hex[17];
-    snprintf(hex, sizeof hex, "%016llx",
-             (unsigned long long)ClRt::fnv1a(gemm_src_ + "\x01" + ops_.all() + "\x01" + dec_.all() + "\x01" + moe_src_ + "\x01" + f_.path + warm_key_extra() + split_key +
-                                             "|" + std::to_string(opt.mtp) + "|" + opt.dflash + (opt.mtp_block ? "" : "|nomtp") +
-                                             "|" + std::to_string(opt.mtp_drafts) +
-                                             "|" + std::to_string(max_chunk) + "|" + cl_.device_id + "|w4" +
-                                             (copy_on() && !has_mtp ? "|copy" : "") +
-                                             (copy_on() && copy_cap() ? "|cd" + std::to_string(copy_cap()) : "") +
-                                             (batch_ok() ? "|s" + std::to_string(slot_count()) : std::string())));
-    const std::string marker = dir.empty() || force ? std::string() : dir + PLAT_SEP "warm-" + hex;
+    // (which parts run is in the key: "p" the server's, "q" past a QSA model's trained key count. Until 2026-12-12 it
+    //  was not, and a runz --mtp run's marker made the server skip the parts only it warms; #122)
+    const bool qsa = hp.n_qsa > 0 && !hp.qsa_off && hp.qsa_topk + 32 < ctx;
+    auto marker_of = [&](bool server) {
+      const std::string key = gemm_src_ + "\x01" + ops_.all() + "\x01" + dec_.all() + "\x01" + moe_src_ + "\x01" +
+                              f_.path + warm_key_extra() + split_key + "|" + std::to_string(opt.mtp) + "|" +
+                              opt.dflash + (opt.mtp_block ? "" : "|nomtp") + "|" +
+                              std::to_string(opt.mtp_drafts) + "|" + std::to_string(max_chunk) + "|" +
+                              cl_.device_id + "|w5" + (server ? "p" : "") + (server && qsa ? "q" : "") +
+                              (copy_on() && !has_mtp ? "|copy" : "") +
+                              (copy_on() && copy_cap() ? "|cd" + std::to_string(copy_cap()) : "") +
+                              (batch_ok() ? "|s" + std::to_string(slot_count()) : std::string());
+      char hex[17];
+      snprintf(hex, sizeof hex, "%016llx", (unsigned long long)ClRt::fnv1a(key));
+      return dir + PLAT_SEP "warm-" + hex;
+    };
+    const std::string marker = dir.empty() || force ? std::string() : marker_of(prompt);
+    // (the server's warm-up holds all of runz's)
+    const bool warmed = !marker.empty() && (std::filesystem::exists(marker) ||
+                                            (!prompt && std::filesystem::exists(marker_of(true))));
     // (every start (prompt = true): a prompt long enough for the large-chunk kernels (moe_rg from 320 rows), then a token: their first
     //  use in a process cost seconds even from the kernel cache; 35B with drafters, a first 1,749-token request 8.6 s
     //  (203 tok/s), the next ones 3.5 s)
@@ -1498,14 +1574,59 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       xs_warm_ = true;
       forward(&tok, 1);
     };
-    if (!marker.empty() && std::filesystem::exists(marker)) {
-      if (prompt) {
-        std::vector<int> w(nwarm, tok);
-        forward(w.data(), nwarm);
+    // (Gemma 4's drafter too, through the same calls, its code unchanged: an E4B first request after an update
+    //  generated at 3.7 tok/s, its drafter and verification kernels compiling, the next ones at 26)
+    // (every start, since 2026-12-12: a kernel's first use in a process loads it, also from the cache. A Pro B70's 256
+    //  tokens with --mtp: 119.4-120.3 tok/s, 129.3 in the run that had just warmed up; #122)
+    auto warm_drafts = [&] {
+      if (has_mtp) {
+        for (int round = 0; round < (dfl_ ? 2 : 1); ++round) {
+          for (int k = 1; k <= max_drafts() && pos + k + 2 < ctx; ++k) {
+            dfl_ema_ = round == 0 ? 4.0 : 0.0;  // (round 0 with DFlash2: its drafts; round 1: the MTP block's)
+            dfl_wait_ = 0;
+            dfl_gap_ = 1 << 16;
+            mtp_draft(tok, k);
+            verify(tok, std::vector<int>(k, tok));
+            verify_done(k);  // (every draft accepted: the next draft pass runs the MTP block over k + 1 rows)
+          }
+        }
+        // (the MTP block over 2 .. max_drafts + 1 rows: its rows of the accepted drafts and the next token. With
+        //  verify_done(0) here it only ever ran on 1 row, and a head in a file of its own (Flash Next's Q8_0
+        //  mtp-*.gguf, its own experts) compiled its 2-8 row kernels in the first real generation: a Pro B70, 11
+        //  kernels, drafting 18 s of a 20 s, 96-token answer (4.8 tok/s, 52.8 once built); issue #27, 2026-11-19)
+        if (pos + 2 < ctx) mtp_draft(tok, 1);
+      } else if (copy_on() && !hp.gemma) {
+        // (copy drafting without a drafter (--copy-draft alone, #127): its verification passes of 2 .. max_drafts + 1
+        //  rows, built here and not in the first answer: the laptop's 4B, a first code edit 4.5 tok/s, 19.1 once built)
+        for (int k = 1; k <= max_drafts() && pos + k + 2 < ctx; ++k) {
+          verify(tok, std::vector<int>(k, tok));
+          verify_done(k);
+        }
       }
+      dfl_ema_ = 4.0;
+      dfl_wait_ = 0;
+      dfl_gap_ = 8;
+      dfl_probe_ = false;
+    };
+    // (the server: the head's own argmax with its self-check, and the kernels that compact the logits for its sampler)
+    auto warm_compact = [&] {
+      if (!prompt || !compact_ok() || pos + 2 >= ctx) return;
+      struct Off { bool& f; ~Off() { f = false; } } off{defer_logits};
+      defer_logits = true;
+      forward(&tok, 1);
+      int t = 0;
+      head_argmax(t);
+      std::vector<CompactRow> rows;
+      if (compact_pending()) compact_logits(1, 64.0f, 2, {tok}, rows);
+    };
+    if (warmed) {
+      std::vector<int> w(nwarm, tok);
+      forward(w.data(), nwarm);
       warm_mid();
       forward(&tok, 1);
       warm_split();
+      warm_drafts();
+      warm_compact();
       reset();
       warm_batch();
       dsp_stats_reset();
@@ -1521,37 +1642,13 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     for (int n = 2; n <= 8 && pos + n + 1 < ctx; ++n) forward(t.data(), n);
     forward(&tok, 1);
     warm_split();
-    // (Gemma 4's drafter too, through the same calls, its code unchanged: an E4B first request after an update
-    //  generated at 3.7 tok/s, its drafter and verification kernels compiling, the next ones at 26)
-    if (has_mtp) {
-      for (int round = 0; round < (dfl_ ? 2 : 1); ++round) {
-        for (int k = 1; k <= max_drafts() && pos + k + 2 < ctx; ++k) {
-          dfl_ema_ = round == 0 ? 4.0 : 0.0;  // (round 0 with DFlash2: its drafts; round 1: the MTP block's)
-          dfl_wait_ = 0;
-          dfl_gap_ = 1 << 16;
-          mtp_draft(tok, k);
-          verify(tok, std::vector<int>(k, tok));
-          verify_done(k);  // (every draft accepted: the next draft pass runs the MTP block over k + 1 rows)
-        }
-      }
-      // (the MTP block over 2 .. max_drafts + 1 rows: its rows of the accepted drafts and the next token. With
-      //  verify_done(0) here it only ever ran on 1 row, and a head in a file of its own (Flash Next's Q8_0 mtp-*.gguf,
-      //  its own experts) compiled its 2-8 row kernels in the first real generation: a Pro B70, 11 kernels, drafting
-      //  18 s of a 20 s, 96-token answer (4.8 tok/s, 52.8 once built); issue #27, 2026-11-19)
-      if (pos + 2 < ctx) mtp_draft(tok, 1);
-    } else if (copy_on() && !hp.gemma) {
-      // (copy drafting without a drafter (--copy-draft alone, #127): its verification passes of 2 .. max_drafts + 1
-      //  rows, built here and not in the first answer: the laptop's 4B, a first code edit 4.5 tok/s, 19.1 once built)
-      for (int k = 1; k <= max_drafts() && pos + k + 2 < ctx; ++k) {
-        verify(tok, std::vector<int>(k, tok));
-        verify_done(k);
-      }
-    }
+    warm_drafts();
+    warm_compact();
     reset();
     // (QSA models, after an update only: past the trained key count the attention turns sparse, and its 1-8 row steps
     //  use the seen tiles' list (QSA_LIST, QLIST): a prompt to qsa_topk + 16 positions, then 1 .. 8 rows there. The
     //  first long conversation built 4 such forms in its first tokens; the laptop's Qwen4 35B, ~6 s once; #151)
-    if (prompt && hp.n_qsa > 0 && !hp.qsa_off && hp.qsa_topk + 32 < ctx) {
+    if (prompt && qsa) {
       std::vector<int> w(std::min(max_chunk, hp.qsa_topk + 16), tok);
       while (pos < hp.qsa_topk + 16) forward(w.data(), std::min((int)w.size(), hp.qsa_topk + 16 - pos));
       for (int n = 1; n <= 8 && pos + n + 1 < ctx; ++n) forward(w.data(), n);
@@ -1559,10 +1656,6 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     warm_batch();
     dsp_stats_reset();  // (DSpark: runz's counts are the run's, not the warm-up's drafts)
-    dfl_ema_ = 4.0;
-    dfl_wait_ = 0;
-    dfl_gap_ = 8;
-    dfl_probe_ = false;
     if (!marker.empty()) {
       std::error_code ec;
       std::filesystem::create_directories(dir, ec);
@@ -1729,6 +1822,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 
 #include "engine_slots.h"  // (sizing the context)
 #include "engine_sessions.h"  // (saved conversations)
+#include "engine_prompt.h"    // (long prompts layer by layer in the server)
 #include "engine_setup.h"  // (setup)
 #include "engine_load.h"  // (the kernels the forward passes use)
 #include "engine_stream.h"  // (expert streaming)
@@ -1764,7 +1858,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     CL_CHECK(clEnqueueNDRangeKernel(cl_.queue, k, dims, nullptr, gws, lws, 0, nullptr, profile ? &e : nullptr));
     if (profile) {
       events_.push_back({prof_group_ >= 0 ? std::string(name) + "@" + std::to_string(prof_group_) : std::string(name), e,
-                         lb_bytes_, lb_ops_, lb_xmx_, lb_kind_});
+                         lb_bytes_, lb_ops_, lb_xmx_, lb_kind_, prof_part_});
       prof_kn[events_.back().n].insert(k->name);
     }
     if (plan_on()) {  // (after the launch: the group size clrt chose is set)
@@ -1784,8 +1878,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (!profile) return;
     clFinish(cl_.queue);
     for (auto& ev : events_) {
-      prof_ms[ev.n] += ClRt::event_ms(ev.e);
+      const double ms = ClRt::event_ms(ev.e);
+      prof_ms[ev.n] += ms;
       prof_n[ev.n]++;
+      PartStat& ps = prof_parts[ev.n][ev.part];
+      ps.ms += ms, ps.n++;
+      if (ev.bytes) ps.bytes += (double)ev.bytes, ps.nb++;
       if (ev.bytes) {
         prof_bytes[ev.n] += (double)ev.bytes, prof_nb[ev.n]++;
         (ev.kind == 1 ? prof_ops_f : ev.kind == 2 ? prof_ops_h : ev.xmx ? prof_ops_x : prof_ops)[ev.n] += (double)ev.ops;
@@ -1829,14 +1927,15 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 &&
                     16 * nsb * raw_padded_sb_bytes(type) <= 32768 && type != GGML_IQ1_M && type != GGML_IQ1_S;
     if (sl) {
-      cl_kernel k = kernel("decode", "-DQT=" + std::to_string(type) + " -DSL_NSB=" + std::to_string(nsb) + (iq3t ? " -DIQ3T" : ""), "decode_w8_sl");
+      cl_kernel k = kernel("decode", w8dec_grf() + "-DQT=" + std::to_string(type) + " -DSL_NSB=" + std::to_string(nsb) +
+                                         (iq3t ? " -DIQ3T" : ""), "decode_w8_sl");
       set_args(k, 0, raw, N, K, tabs_, dq, dh);
       size_t g1 = (size_t)N * nsb, l1 = (size_t)16 * nsb;
       launch_bytes(dec_bytes);
       run(nm.c_str(), k, 1, &g1, &l1);
       return;
     }
-    cl_kernel k = kernel("decode", (vb ? std::string() : w8sb_grf(type, mins)) + "-DQT=" + std::to_string(type) +
+    cl_kernel k = kernel("decode", (vb ? w8dec_grf() : w8sb_grf(type, mins)) + "-DQT=" + std::to_string(type) +
                          (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : "") + (vb ? std::string() : w8sb_defs()),
                          vb ? "decode_w8_vb" : "decode_w8_sb");
     set_args(k, 0, raw, N, K, tabs_, dq, dh);
@@ -1845,8 +1944,17 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     run(nm.c_str(), k, 2, gws, lws);
   }
 
-  // decode_w8_sb's loops unrolled (gemm::GpuDefaults::w8sb_unroll; ARC_W8SB_UNROLL=0 / 1) and its register file: 256
-  // for requantized Q4_K / Q2_K where w8sb_q4k256 says so (zero/gemm/kind_defaults.h, the scratch counts)
+  // prompt kernels at 256 registers (gemm::GpuDefaults::w8dec_grf256, chunk_grf256; ARC_PROMPT_GRF=128 / 256): the W8
+  // decode's option, and that of the kernels both prompt chunks and single tokens run, whose 1-8 rows stay at 128
+  static std::string prompt_grf(bool by_kind) {
+    static const int e = getenv("ARC_PROMPT_GRF") ? atoi(getenv("ARC_PROMPT_GRF")) : 0;
+    return e == 256 || (e != 128 && by_kind) ? "-cl-intel-256-GRF-per-thread " : "";
+  }
+  std::string w8dec_grf() const { return prompt_grf(gemm_defaults().w8dec_grf256); }
+  std::string chunk_grf(int T) const { return T > 8 ? prompt_grf(gemm_defaults().chunk_grf256) : std::string(); }
+  // decode_w8_sb's loops unrolled (gemm::GpuDefaults::w8sb_unroll; ARC_W8SB_UNROLL=0 / 1) and its register file:
+  // w8dec_grf's, and 256 for requantized Q4_K / Q2_K where w8sb_q4k256 says so (zero/gemm/kind_defaults.h, the
+  // scratch counts)
   static int w8sb_unroll_env() {
     static const int e = getenv("ARC_W8SB_UNROLL") ? (atoi(getenv("ARC_W8SB_UNROLL")) != 0 ? 1 : 0) : -1;
     return e;
@@ -1855,7 +1963,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   std::string w8sb_defs() const { return w8sb_unroll() ? " -DW8_UNROLL" : ""; }
   std::string w8sb_grf(uint32_t type, bool mins) const {
     return w8sb_unroll() && (type == GGML_Q4_K || type == GGML_Q2_K) && !mins && gemm_defaults().w8sb_q4k256
-               ? "-cl-intel-256-GRF-per-thread " : "";
+               ? "-cl-intel-256-GRF-per-thread " : w8dec_grf();
   }
 
   // Gemma's final logit soft-capping happens in the output head's GEMV (heads only ever see <= 8 rows).

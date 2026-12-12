@@ -426,10 +426,11 @@ int main() {
     check(q0 == 0 && qa == 128 && qb == 512 && qc == 0, std::string("QSA's shard target qsh, ") + hw.what + ": " +
                                                          std::to_string(q0) + " / " + std::to_string(qa) + " / " +
                                                          std::to_string(qb) + " / " + std::to_string(qc));
-    // (attn_fa's sub-groups a work-group, 2026-12-11: the kind's default (1 on Xe-LPG since 2026-12-11, 16 on
-    //  every other kind), fz=1 / 2 / 4 / 8 / 16 taken, any other value left out with a note)
+    // (attn_fa's sub-groups a work-group, 2026-12-11: the kind's default (1 on Xe-LPG and Alchemist since
+    //  2026-12-11, 16 on every other kind), fz=1 / 2 / 4 / 8 / 16 taken, any other value left out with a note)
     const int fz0 = gemm::plan_attention(in, env_of(Sw{})).fa_fz;
-    bool fz_ok = fz0 == gemm::kind_entry(in.kind).attn.fa_fz && fz0 == (in.kind == gemm::Kind::XeLPG ? 1 : 16);
+    const bool fz1 = in.kind == gemm::Kind::XeLPG || in.kind == gemm::Kind::XeHPG;
+    bool fz_ok = fz0 == gemm::kind_entry(in.kind).attn.fa_fz && fz0 == (fz1 ? 1 : 16);
     for (int v : {1, 2, 4, 8, 16}) {
       Sw s;
       const std::string pl = "fz=" + std::to_string(v);

@@ -9,6 +9,7 @@
 #include "../src/gpu_order.h"
 #include "ze_min.h"
 #include "io_beat.h"  // (g_kernel_builds: a program build counted as a split model's sign of life, ClRt::build)
+#include "../src/load_progress.h"  // (kernel_compiled: the warm-up's count)
 #include "gemm/kind.h"  // (gemm::kind_of: ARC_GRF=256 ignored on Xe-LP, zrt::grf_xe_lp)
 #ifdef _WIN32
 #include <dxgi1_4.h>
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <source_location>
 #include <stdexcept>
 #include <fstream>
@@ -188,6 +190,13 @@ struct Dev {
   ze_command_list_handle_t cl_tp = nullptr;  // (see tp_copy_list)
   ze_event_handle_t tp_ev[32] = {};          // (see tp_event)
   std::vector<ze_event_handle_t> ev_free;  // (see ev_get)
+  // (a long prompt's progress: an event after each layer, passed in order by the sync() that waits anyway: mark_add)
+  std::vector<ze_event_handle_t> mark_ev;
+  std::vector<int64_t> mark_v;
+  uint64_t mark_w = 0, mark_r = 0;       // (marks queued; marks passed)
+  uint64_t mark_from = 0;                // (the first mark that is mark_fn's, see marks_for)
+  std::function<void(int64_t)> mark_fn;  // (called with a mark's value once the GPU has passed it: inside sync(), so it
+                                         //  must not throw nor use the engine; may be empty)
   double ev_ns_per_tick = 0;
   uint64_t ev_mask = ~0ull;
   std::vector<Mapping>* maps = nullptr;  // (see clEnqueueMapBuffer)
@@ -278,10 +287,16 @@ inline bool opt_prefix(const std::string& o, const std::string& t) {
 //    ops_attn.cl; the same grid, each head's sums in the same order). cbetti's B580 (#123, Linux, compute runtime
 //    26.05) spilled the QSA forms 3,392 / 4,288 bytes a thread at 256 with FA_U1; the laptop driver's compiler for
 //    bmg-g21 192 / 207 scratch messages -> 0 with it; ocloc 26.40 builds GQ 8 without a spill (2026-12-10)
+//  - gemm's H8R layout (QTYPE 111, the H8 prompt GEMMs' default) on DP4a at 8 tokens a step instead of 16 (-DTP=8).
+//    lact-lab's A770 (#125, Windows, 2026.12.11.02) printed it spilling 256 bytes a thread at 256 registers on every
+//    27B prompt; ocloc 26.40 dg2-g10 / mtl-h build TP 16 and TP 8 at 256 without a spill (2,832 / 2,777
+//    instructions). A token's dot product is one integer sum over K at either, so the results are the same bit for
+//    bit. Not the XMX form, nor one with TM or TP set (2026-12-12)
 // The defines to add to kernel `name` built with o, or nullptr; an empty name: any kernel (build() keeps the source)
 inline const char* narrow_form(const std::string& name, const std::string& o) {
-  if ((name.empty() || name == "gemm") && opt_has(o, "-DQTYPE=101") && !opt_has(o, "-DACT32") &&
-      !opt_prefix(o, "-DTP=") && !opt_prefix(o, "-DTM=") && !opt_has(o, "-DXMX") && !opt_has(o, "-DMOE_TILES"))
+  if ((name.empty() || name == "gemm") && (opt_has(o, "-DQTYPE=101") || opt_has(o, "-DQTYPE=111")) &&
+      !opt_has(o, "-DACT32") && !opt_prefix(o, "-DTP=") && !opt_prefix(o, "-DTM=") && !opt_has(o, "-DXMX") &&
+      !opt_has(o, "-DMOE_TILES"))
     return "-DTP=8";
   if ((name.empty() || name == "moe_rg") && opt_has(o, "-DMOE_RG") && !opt_prefix(o, "-DRG_TH=") &&
       !opt_prefix(o, "-DRG_TM=") && !opt_has(o, "-DRG_XMX") && !opt_has(o, "-DRG_SG8"))
@@ -746,6 +761,58 @@ inline void wait_plain(const Dev& d, W w, const char* what) {
     while (ns > m && !wait_max_ns.compare_exchange_weak(m, ns)) {}
   }
 }
+// How far the GPU is in the work queued, for a long prompt's progress (Engine::forward): an event is signalled on the
+// immediate list where mark_add(v) stands, and the next sync() first waits for each of them in order, calling
+// Dev::mark_fn(v), then for the rest as before. No wait is added (that sync() waited for all of it), nothing polls.
+// Not on a split model's thread (its waits have their own limit and abort, sync() below)
+inline void mark_add(int64_t v) {
+  if (tp_guarded) return;
+  Dev& d = D();
+  const uint32_t kMarks = 256;
+  if (d.mark_ev.empty()) {
+    ze_event_pool_desc_t pd{ZE_STYPE_EVENT_POOL_DESC, nullptr, 0x1 /* host visible */, kMarks};
+    ze_event_pool_handle_t pool = nullptr;
+    ZE_CHECK(zeEventPoolCreate(ctx_of(d), &pd, 1, &d.dev, &pool));
+    std::vector<ze_event_handle_t> ev(kMarks);
+    for (uint32_t i = 0; i < kMarks; ++i) {
+      ze_event_desc_t ed{ZE_STYPE_EVENT_DESC, nullptr, i, 0, 0};
+      ZE_CHECK(zeEventCreate(pool, &ed, &ev[i]));
+    }
+    d.mark_v.assign(kMarks, 0);
+    d.mark_ev = std::move(ev);
+  }
+  if (d.mark_w - d.mark_r >= kMarks) return;  // (the GPU is that far behind: this one left out)
+  const size_t i = (size_t)(d.mark_w % kMarks);
+  d.mark_v[i] = v;
+  ZE_CHECK(zeCommandListAppendBarrier(imm_k(d), d.mark_ev[i], 0, nullptr));
+  ++d.mark_w;
+}
+// the marks, then the rest of the list, within one timeout in all (a Level Zero wait for wait_plain: one limit for the
+// whole, as the sync without marks, so a hang is found as soon. The time inside mark_fn, which may write to a slow
+// client, counts too: the GPU runs on meanwhile, and a wait of 0 for work that is done succeeds, so only a GPU still
+// busy past the limit fails)
+inline ze_result_t marks_and_list(Dev& d, uint64_t timeout) {
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+  auto left = [&]() -> uint64_t {
+    if (timeout == UINT64_MAX) return UINT64_MAX;
+    const uint64_t ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - t0).count();
+    return ns < timeout ? timeout - ns : 0;
+  };
+  while (d.mark_r != d.mark_w) {
+    const size_t i = (size_t)(d.mark_r % d.mark_ev.size());
+    if (const ze_result_t r = zeEventHostSynchronize(d.mark_ev[i], left()); r != ZE_RESULT_SUCCESS) return r;
+    if (const ze_result_t r = zeEventHostReset(d.mark_ev[i]); r != ZE_RESULT_SUCCESS) return r;
+    const bool mine = d.mark_r++ >= d.mark_from;  // (not a mark of a pass that an exception ended)
+    if (mine && d.mark_fn) d.mark_fn(d.mark_v[i]);
+  }
+  return zeCommandListHostSynchronize(d.cl, left());
+}
+// from here on the marks queued are fn's (null: nobody's); those before it, not passed yet, report to nobody
+inline void marks_for(Dev& d, std::function<void(int64_t)> fn) {
+  d.mark_from = d.mark_w;
+  d.mark_fn = std::move(fn);
+}
 inline void sync() {
   Dev& d = D();
   if (launch_stats_on()) ++sync_n;
@@ -757,7 +824,7 @@ inline void sync() {
   const WaitNote wn;
   Dev& gd = d.g();
   if (!tp_guarded || (gd.sync_timeout_ns.load() == UINT64_MAX && !gd.abort.load())) {
-    wait_plain(d, [&d](uint64_t t) { return zeCommandListHostSynchronize(d.cl, t); }, "the work it was given");
+    wait_plain(d, [&d](uint64_t t) { return marks_and_list(d, t); }, "the work it was given");  // (a prompt's progress)
     d.sync_gen.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -2126,8 +2193,8 @@ struct ClRt {
   // ARC_GPU_ORDER=a,b,...: the driver's GPUs taken in this order (their numbers in the driver's own list, from 0),
   // e.g. 1,2,0 on three cards whose first sits in a PCIe x4 slot. GPU 0 takes the largest shares of a split model,
   // the shared expert and the head, and the server's threads work on it: the best-linked card should be GPU 0 and
-  // the slow one last. GPUs not named follow in the driver's order. Not set: a split's order from the measured host
-  // links (link_order, issue #113), else the driver's order, as before.
+  // the slow one last. GPUs not named follow in the driver's order. One number picks a one-GPU run's card. Not set: the
+  // order from the measured host links on alike discrete cards (link_order), else the driver's.
   static std::vector<int>& gpu_order() {
     static std::vector<int> ord = [] {
       std::vector<int> o;
@@ -2141,9 +2208,8 @@ struct ClRt {
     }();
     return ord;
   }
-  // The GPUs the program will split a model over (--gpus N), set by runz and the server from their arguments before
-  // the first engine starts: above 1, ze_start orders those GPUs by their host links (link_order). 1: one GPU, the
-  // driver's first, as before (which card runs a single-GPU model stays the user's choice, ZE_AFFINITY_MASK)
+  // The GPUs the program will split a model over (--gpus N; 1: one GPU), set by runz and the server from their
+  // arguments before the first engine starts, for link_order
   static int& split_gpus() {
     static int n = 1;
     return n;
@@ -2160,16 +2226,17 @@ struct ClRt {
   static void enable_sysman() {
     if (use_sysman() && !getenv("ZES_ENABLE_SYSMAN")) plat::set_env("ZES_ENABLE_SYSMAN", "1");
   }
-  // A split's GPU order from the GPUs' host links (issue #113; the ranking and its cache: src/gpu_order.h). Only the
-  // first n GPUs of the driver's list (the ones the split takes, or those ZE_AFFINITY_MASK leaves) are ordered, never
-  // others chosen: GPU 0 becomes the best-linked of them, a link within 15 % of the best a tie in the driver's order.
-  // Only for alike discrete cards (one device ID, none integrated): on unlike cards GPU 0's kind decides the kernels,
-  // so the driver's order stays. Kept in gpu_order.txt in the data folder, keyed by the driver's version and the GPUs'
-  // PCI addresses and device IDs: a later start reads it, a new driver or other GPUs time again. Each GPU's copies to
-  // and from host memory are timed alone (16 MiB, the best of 3), in a context of their own made and freed here, before
-  // GPU 0 is chosen (the engine's "links:" line comes after the model is loaded). Any failure: the driver's order
+  // The GPU order where the user chose none, from the GPUs' host links (issue #113, #162; the ranking and its cache:
+  // src/gpu_order.h). The user's choice of cards comes first: with ARC_GPU_ORDER set nothing is timed, and
+  // ZE_AFFINITY_MASK's cards are the only ones seen. A split's first n GPUs are ordered, never others chosen; a one-GPU
+  // run takes the best-linked of all. A link within 15 % of the best is a tie in the driver's order. Only for alike
+  // discrete cards (one device ID, none integrated): on unlike cards GPU 0's kind decides the kernels, so the driver's
+  // order stays. Kept in gpu_order.txt in the data folder, keyed by the driver's version and the GPUs' PCI addresses
+  // and device IDs: a later start reads it, a new driver or other GPUs time again. Each GPU's copies to and from host
+  // memory are timed alone (16 MiB, the best of 3), in a context of their own made and freed here, before GPU 0 is
+  // chosen (the engine's "links:" line comes after the model is loaded). Any failure: the driver's order
   static void link_order(ze_driver_handle_t drv, const std::vector<ze_device_handle_t>& all) {
-    const size_t n = std::min(all.size(), (size_t)std::max(1, split_gpus()));
+    const size_t n = split_gpus() > 1 ? std::min(all.size(), (size_t)split_gpus()) : all.size();
     if (n < 2 || !gpu_order().empty() || !gpufail::pending_probe.empty()) return;
     std::vector<gpuorder::Gpu> g(n);
     uint32_t id0 = 0;
@@ -2210,7 +2277,12 @@ struct ClRt {
     }
     bool same = true;  // (the driver's own order: nothing to change)
     for (size_t k = 0; k < o.size(); ++k) same = same && o[k] == (int)k;
-    if (!same) gpu_order() = o;
+    if (same) return;
+    gpu_order() = o;
+    if (split_gpus() <= 1)
+      zlog::eprintf("inferzero: one GPU: the driver's GPU %d (%s), the best-linked of %zu alike cards. ARC_GPU_ORDER=N "
+                    "picks another (0: the driver's first); cards timed while busy: delete gpu_order.txt\n",
+                    o[0], g[(size_t)o[0]].id.c_str(), n);
   }
   // each of g's GPUs (all[0..g.size()-1]) timed alone: 16 MiB to it and back from host memory, the best of 3 each way
   static bool time_host_links(ze_driver_handle_t drv, const std::vector<ze_device_handle_t>& all, std::vector<gpuorder::Gpu>& g) {
@@ -2272,7 +2344,7 @@ struct ClRt {
       if (zeDeviceGet(d, &n, nullptr) != 0 || !n) continue;
       std::vector<ze_device_handle_t> all_x(n);
       if (zeDeviceGet(d, &n, all_x.data()) != 0 || !n) continue;
-      // (a split with ARC_GPU_ORDER not set: its GPUs ordered by their host links, issue #113)
+      // (ARC_GPU_ORDER not set: alike cards ordered by their host links, issue #113)
       link_order(d, all_x);
       // (the driver's first GPU, or ARC_GPU_ORDER's / the links' first)
       const std::vector<int>& ord = gpu_order();
@@ -2598,6 +2670,7 @@ struct ClRt {
       uint8_t* bp = bin.data();
       zrt::rcl::getProgramInfo(prog, 0x1166, sizeof(bp), &bp, nullptr);
       zrt::rcl::releaseProgram(prog);
+      loadp::kernel_compiled();  // (the server's warm-up counts them in its progress line, src/load_progress.h)
       if (!path.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(cache_dir, ec);

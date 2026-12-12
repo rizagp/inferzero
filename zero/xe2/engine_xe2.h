@@ -43,13 +43,16 @@
   // GSQ IQ3_S 312 / 11.8 -> 868 / 23.6). =0 turns each off.
   // (2026-12-02, after the B70 below: ARC_MOE_GU2 there back to the iGPUs' rule, chunks of up to 8 rows: in prompt chunks
   //  the per-tile form with it was 6 % slower on the B70, and the A770 owners only ran it on)
-  bool ink_alch() const { return hp.inkling && cl_.sg8 && xmx_ && !zrt::integrated(); }
+  // (the kind of card decides, the driver offering DPAS (cl_.xmx), not the start-up speed check's pick (xmx_): until
+  //  2026-12-12 an A770 whose check chose DP4a for the dense GEMMs had all six off, pp4096 300 / tg128 25.3 tok/s
+  //  against 954 / 27.2 with them on, GSQ IQ3_S (skipzx-lab, #125). None of the six needs the XMX GEMM)
+  bool ink_alch() const { return hp.inkling && cl_.sg8 && cl_.xmx && !zrt::integrated(); }
   // ---- Inkling 2 on B-series (discrete, 16-lane XMX: B580, Pro B50 / B60 / B70 / B65), 2026-12-02: ARC_INK_ATTN_PP,
   // ARC_INK_ATTN_DEC, ARC_INK_CTRL_TILE and ARC_INK_MOE_GEMM on by default (#117, hb12za45b-collab's Pro B70, Linux,
   // Inkling Q4_K, release 2026.12.01.03, pp4096 / tg128: defaults 448 / 17.3 -> the four 1,062 / 39.4; at 32K 527 /
   // 29.8. Each alone: PP 657 / 17.3, DEC 448 / 39.6, CTRL 474 / 17.3, MOE_GEMM 562 / 17.2). ARC_INK_DOWN_TILE (neutral)
   // and ARC_MOE_GU2 (-6 % prompt) stay off there. =0 turns each off
-  bool ink_bseries() const { return hp.inkling && !cl_.sg8 && xmx_ && !zrt::integrated(); }
+  bool ink_bseries() const { return hp.inkling && !cl_.sg8 && cl_.xmx && !zrt::integrated(); }  // (as ink_alch)
   // (the four switches above on: either discrete kind)
   bool ink_disc4() const { return ink_alch() || ink_bseries(); }
   const char* ink_kind() const { return ink_alch() ? "Alchemist" : ink_bseries() ? "B-series" : "an integrated GPU"; }
@@ -134,8 +137,8 @@
     // (also discrete cards with 8-lane DPAS, the Alchemist A-series (A770, A750, A580), by default since 2026-11-16:
     //  the same XMX as the 140T, whose Xe-LPG Plus cores are Alchemist's with XMX. Before, such a card took the plain
     //  gemm_x8 or DP4a, whichever won the start-time speed check (engine_setup.h; on a 140T gemm_x8 was 1.6x slower
-    //  than DP4a, issue #5), never H8 on gemm_xw8. Not yet measured on an A-series card. Two things differ from the
-    //  140T: the speed check is skipped (as there), and h8_splits keeps the discrete cards' 34 superblocks a piece.
+    //  than DP4a, issue #5), never H8 on gemm_xw8. Measured on A770s since (an A770's 27B 4K prompt ~1,870-1,965
+    //  tok/s, #125, 2026-12-11). The speed check is skipped, as on the 140T.
     //  The start-time checks still turn it off if its kernels differ or do not build)
     // (the models it was measured on: Qwen dense, as h8_auto_; not MoE, Gemma, Flash Next or Qwen3 dense, and not with
     //  ARC_H8_SB=1, whose staged form it does not track. Self audit 2026-11-08)
@@ -271,7 +274,7 @@
   // (125H, 32 GB) now caches all of the 35B's and Inkling 2 Mini's experts. With ARC_XALL=1 they were bit for bit, host
   // waits 41 -> 1 and 49 -> 1 a token, and tg A B B A 21.39 / 21.50 -> 22.24 / 21.82 and 11.33 / 11.33 -> 11.52 /
   // 11.52 tok/s (docs/design-step-waits.md). A model not all cached (Flash Next) checks all_in once a token and goes on
-  // as before. ARC_XALL=0 / 1
+  // as before. Since 2026-12-12 also the passes of 2-8 rows (verification, batched slots). ARC_XALL=0 / 1
   // ARC_GDN_L1PF (zero/engine_load.h, kernels/ops.cl gdn_recur): token t+D's DeltaNet operands prefetched into L1.
   // 2 by default on discrete cards since 2026-11-15: a Pro B70's 27B 4K prompt, gdn_recur 293 -> 263 ms, 2,216 ->
   // 2,247 tok/s, logits identical over 18,566 tokens (joshdev-de, issue #27; 2 / 4 the same, further ahead slower).

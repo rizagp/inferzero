@@ -350,7 +350,8 @@ issue #37). With several cards it runs one model over them:
 - It supports Qwen dense models, the 35B-A3B, Flash Next and DeepSeek-V4.1-Flash.
 - A model that cannot be split loads on one GPU.
 - MTP / DFlash2, images and the disk caches are off on a split model for now.
-- If a GPU hangs, `/health` answers 503 until a restart.
+- If a GPU hangs, `/health` answers 503 with `"status": "error"` until a restart. 503 with `"loading"` or
+  `"compiling"` is a model switch: wait, no restart.
 
 What to measure on such a card, and the switches: [docs/xe2-tuning.md](docs/xe2-tuning.md). The split and its
 failsafes: [docs/multi-gpu.md](docs/multi-gpu.md).
