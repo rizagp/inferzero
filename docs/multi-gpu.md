@@ -163,6 +163,10 @@ below it. Values under f16's normal range (6.1e-5) were at most 0.6 % of the non
 0.2-1.4. Over 2 GPUs the model's KL against its f32 reference matches one GPU's in both modes: precise 0.0064 prompt
 path / 0.0040 token by token, against 0.0056 on one GPU.
 
+The planned 8-bit prompt-sum path trades fewer bytes over host links for rounding, with one scale per 256 values. It
+will remain opt-in. This change adds the matching pack and unpack kernels only; they are not called by the engine yet.
+The follow-up PR lists the GPU KL, A B B A, and simulator byte-identity checks needed to measure it.
+
 All GPUs compute the same float sum, so their residual streams stay identical. Host memory is used because Arc B60s on
 Windows have no peer access to each other: `mgpu_probe` on 4× B60 showed every direct copy failing, and copies through
 host memory taking ~16 µs for 20 KB.

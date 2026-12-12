@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Multi-GPU tensor sums: OpenCL int8 pack and unpack kernels** with one scale per 256 values, matching the CPU
+  reference helper. They trade fewer bytes over host links for rounding. This is groundwork only; no engine path calls
+  the kernels yet. The planned path stays opt-in and its GPU accuracy, speed, and default-path checks are listed in the
+  follow-up PR.
+
 ## 2026-12-13: released as 2026.12.13.01
 
 - **Inkling 2 with `--dspark`: the text is now the same as without drafting on an A770 too** (found and fixed by

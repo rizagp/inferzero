@@ -70,6 +70,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Install the CPU OpenCL test runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd
+      - name: Test tensor-sum kernels on pocl CPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendors="$RUNNER_TEMP/pocl-icd"
+          mkdir -p "$vendors"
+          cp /etc/OpenCL/vendors/pocl.icd "$vendors/pocl.icd"
+          test "$(find "$vendors" -maxdepth 1 -type f | wc -l)" -eq 1
+          g++ -std=c++20 -O2 tests/test_tp_sum8_opencl.cpp -lOpenCL \
+            -o "$RUNNER_TEMP/test_tp_sum8_opencl"
+          OCL_ICD_VENDORS="$vendors" "$RUNNER_TEMP/test_tp_sum8_opencl" zero/kernels/tp_sum8.cl
       - name: Build and package
         shell: bash
         run: |
