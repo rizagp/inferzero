@@ -20,7 +20,8 @@ inline bool tp_sum8_quantize(const float* input, size_t count, std::vector<int8_
     const size_t end = std::min(count, begin + kTpSum8BlockSize);
     float max_abs = 0.0f;
     for (size_t i = begin; i < end; ++i) max_abs = std::max(max_abs, std::fabs(input[i]));
-    const float scale = max_abs / 127.0f;
+    float scale = max_abs / 127.0f;
+    if (max_abs != 0.0f && scale == 0.0f) scale = max_abs;
     scales[block] = scale;
     for (size_t i = begin; i < end; ++i) {
       const float rounded = scale == 0.0f ? 0.0f : std::round(input[i] / scale);

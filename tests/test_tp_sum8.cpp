@@ -74,6 +74,12 @@ int main() {
   invalid[1] = std::numeric_limits<float>::infinity();
   check(!tp_sum8_quantize(invalid.data(), invalid.size(), preserved_values, preserved_scales),
         "infinite input is rejected");
+  std::vector<float> tiny = {std::numeric_limits<float>::denorm_min()};
+  std::vector<float> tiny_out(1);
+  check(tp_sum8_quantize(tiny.data(), tiny.size(), packed, scales), "tiny finite input quantizes");
+  check(scales[0] > 0.0f, "tiny nonzero block has a nonzero scale");
+  tp_sum8_dequantize(packed, scales, tiny.size(), tiny_out.data());
+  check(tiny_out[0] == tiny[0], "tiny finite input round trips");
 
   std::puts("test_tp_sum8: all passed");
   return 0;
