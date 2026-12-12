@@ -100,8 +100,8 @@ tokens (0 = identical; every model is held under 0.015). Every number marked * i
 | Gemma 4 E4B | 707 (12 s)* | 494 (66 s)* | 222 (9.8 min) | 19.1* | 41.8 (drafter)* | 0.0027 |
 | Qwen3.5 4B | 944 (8.7 s) | 747 (44 s) | 366 (6.0 min) | 21.2 | 35.9 (MTP) | 0.0010 |
 
-Flash Next's row is its fast mode. Its default since 2026-11-22 is the precise mode (KL 0.0033), whose prompts run
-at about 60 % of that speed.
+Flash Next's row is its fast mode. Its default since 2026-11-22 is the precise mode (KL 0.0033), whose prompts ran at
+about 60 % of that speed then (74.8 tok/s at 3.5K); later speedups of that mode are not measured on this laptop.
 
 </details>
 
