@@ -9,8 +9,10 @@
 // 256 keeps each scale local to a small, naturally aligned chunk of the sum buffer.
 constexpr size_t kTpSum8BlockSize = 256;
 
-inline void tp_sum8_quantize(const float* input, size_t count, std::vector<int8_t>& values,
-                             std::vector<float>& scales) {
+inline bool tp_sum8_quantize(const float* input, size_t count, std::vector<int8_t>& values,
+                              std::vector<float>& scales) {
+  for (size_t i = 0; i < count; ++i)
+    if (!std::isfinite(input[i])) return false;
   values.resize(count);
   scales.resize((count + kTpSum8BlockSize - 1) / kTpSum8BlockSize);
   for (size_t block = 0; block < scales.size(); ++block) {
@@ -25,6 +27,7 @@ inline void tp_sum8_quantize(const float* input, size_t count, std::vector<int8_
       values[i] = (int8_t)std::max(-127.0f, std::min(127.0f, rounded));
     }
   }
+  return true;
 }
 
 inline void tp_sum8_dequantize(const std::vector<int8_t>& values, const std::vector<float>& scales,

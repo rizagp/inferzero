@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -15,7 +16,7 @@ void check(bool ok, const char* message) {
 
 void round_trip(const std::vector<float>& input, std::vector<float>& output,
                 std::vector<int8_t>& packed, std::vector<float>& scales) {
-  tp_sum8_quantize(input.data(), input.size(), packed, scales);
+  check(tp_sum8_quantize(input.data(), input.size(), packed, scales), "finite input quantizes");
   tp_sum8_dequantize(packed, scales, input.size(), output.data());
 }
 }  // namespace
@@ -62,6 +63,18 @@ int main() {
     check(packed[i] == -127, "all-equal block maps to full range");
     check(equal_out[i] == equal[i], "all-equal block round trips exactly");
   }
+  std::vector<float> invalid = {1.0f, std::numeric_limits<float>::quiet_NaN()};
+  std::vector<int8_t> preserved_values = {7};
+  std::vector<float> preserved_scales = {2.0f};
+  check(!tp_sum8_quantize(invalid.data(), invalid.size(), preserved_values, preserved_scales),
+        "NaN input is rejected");
+  check(preserved_values.size() == 1 && preserved_values[0] == 7, "rejected input leaves values unchanged");
+  check(preserved_scales.size() == 1 && preserved_scales[0] == 2.0f,
+        "rejected input leaves scales unchanged");
+  invalid[1] = std::numeric_limits<float>::infinity();
+  check(!tp_sum8_quantize(invalid.data(), invalid.size(), preserved_values, preserved_scales),
+        "infinite input is rejected");
+
   std::puts("test_tp_sum8: all passed");
   return 0;
 }
