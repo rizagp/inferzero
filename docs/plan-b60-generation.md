@@ -191,6 +191,27 @@ forms, and none of this is timed there.
 Host waits, without the profile's own: 47 a verification pass, 41 a plain token (734 launches), on a prompt that made
 the model repeat a token; not taken again on real text.
 
+**A verification pass against a plain token** (the code prompt, fast, GPU ms by group; 67 of the 73 passes have 4 rows):
+88.4 ms against 52.5, **1.68 x** (four profiled runs: 88.4-89.2).
+
+| Kernels | A plain token | A pass | More | Share of it |
+|---|---|---|---|---|
+| the experts (gate / up, down) | 10.96 | 27.65 | 16.7 | 47 % |
+| the mixers (`hc_up1`, `hc_down1`, the combines) | 9.06 | 17.26 | 8.2 | 23 % |
+| DeltaNet's q / k / v / z | 7.57 | 11.31 | 3.7 | 10 % |
+| DeltaNet, the rest | 7.74 | 9.58 | 1.8 | 5 % |
+| the output head | 5.94 | 7.55 | 1.6 | 4 % |
+| the router and the shared expert | 3.45 | 4.74 | 1.3 | 4 % |
+| the experts' routing, scan, scatter, quantizing, combine | 1.28 | 2.18 | 0.9 | 3 % |
+| attention and the others | 6.52 | 8.15 | 1.6 | 5 % |
+
+- **The experts' part is bytes, not launches:** a pass reads 2.5 x a token's experts (1,369 MB against 549) at the same
+  GB/s. Only fewer distinct experts or faster reads change it.
+- **The mixers and q / k / v / z are where a pass runs below a token's rate:** q / k / v / z read the same bytes (525
+  against 521 MB) at 54 and 38 GB/s instead of 69, in two launches instead of one.
+- The fusions b and d below touch groups that are together 2.2 ms of the 35.9 here. On a B70, where a launch's fixed
+  cost weighs more, the owner's profile decides.
+
 **The verification pass's launches against a plain token's** (1,201 against 734, the repeating prompt's
 4-row passes):
 
@@ -208,9 +229,13 @@ the model repeat a token; not taken again on real text.
 
 **Sub-groups a launch at 4 rows, against a B70's 2,048 threads** (128 registers):
 
-- `moe_gateup` and `moe_down`: 512 a tile, launched for 40 tiles: 20,480. How many tiles there are is known on the GPU
-  only; the rest start and return. But 40 is more than there can be: a tile holds at least one slot, so there are at
-  most tokens x 8 of them, 32 at 4 rows and 16 (not 24) at 2. What an empty sub-group costs is not known.
+- `moe_gateup` and `moe_down`: 512 a tile, launched for 32 tiles since 2026-12-12 (40 before: more than there can be,
+  as a tile holds at least one slot): 16,384. How many tiles there are is known on the GPU only; the rest start and
+  return.
+- **What the empty ones cost, `bench/tile_probe` (no model needed):** on the laptop nothing that shows. 8 real tiles
+  launched for 8 / 32 / 40: gate / up 187.1 / 189.1 / 187.4 us, down 182.8 / 182.9 / 183.3. 32 empty tiles alone take
+  7.2 us (one: 2.1), but behind real work that disappears. An indirect launch of the exact count is 1-2 us slower than
+  the fixed one. A B70, whose real tiles finish sooner, is to be measured; if it is the same there, no indirect launch.
 - `hc_down1`: 2,176, as one row's form (`ARC_HC_DOWN_WAVE` changes one row only). `hc_up1`: 2,048.
 - The shared gate and up: 512 each.
 
@@ -223,12 +248,13 @@ the model repeat a token; not taken again on real text.
 
 **After the owner's profile, which sets the order:**
 
-- a. The expert launches for the tiles there can be (`max_tiles` at most the slots), then, only if a probe shows that
-  empty sub-groups cost something, for the tiles there are (an indirect launch, whose count needs a barrier first).
+- a. The expert launches for the tiles there can be: done (2026-12-12). For the tiles there are (an indirect launch,
+  whose count needs a barrier first): only if `tile_probe` shows a cost on a B70.
 - b. The router, the shared gate and up in one launch for 2-8 rows.
 - c. The combines in the next mixer for 2-8 rows: `hc_up1` with the fixed shape spilled at 3-8 rows, so check the
   spills at 2, 3, 4 and 8 rows first, as for b and d.
 - d. The routing, scan and scatter in one launch.
+- e. DeltaNet's q / k / v / z in one launch for 2-8 rows, as one token has it: 3.7 ms of a pass on the laptop.
 - `hc_down1`'s 2,176 at 2-8 rows waits for a B70's answer on `ARC_HC_DOWN_WAVE`.
 
 ## Facts for the measurements

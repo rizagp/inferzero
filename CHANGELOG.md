@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-12, after 2026.12.12.02 (unreleased)
+
+- **Mixture-of-experts models, passes of 2-8 rows (`--mtp`, several conversations) and prompt chunks under ~35 tokens:
+  the experts' launches no longer cover more tiles than there can be** (4 rows: 32, not 40). The same output bit for
+  bit; no speed change on a 125H, discrete cards not measured.
+- **For owners of discrete cards: `bin\tile_probe`** times what the work-groups without a tile cost in those launches. No
+  model needed, under a minute.
+
 ## 2026-12-12: released as 2026.12.12.02
 
 - **Mixture-of-experts models that fit in the GPU's cache: fewer waits with `--mtp` and with several conversations.**

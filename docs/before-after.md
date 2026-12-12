@@ -115,6 +115,15 @@ That property is what every speed change is held to:
     32.0.101.9175, Qwen3.5-9B UD-Q4_K_XL, one run each: load 5,613 -> 3,049 ms, tg8 48.84 -> 51.59 tok/s; the logits
     equal (SHA256 18A29644F061F6A7...).
 
+- **2026-12-12, the expert launches of 2-8 rows for the tiles there can be, bit for bit** (`plan_experts`: `max_tiles` at
+  most the slots; 40 -> 32 at 4 rows, 24 -> 16 at 2)
+  - The laptop, `--mtp` on the two fixed prompts, 96 tokens, before = after: Qwen4 UD-IQ4_XS precise 50153746582F2C14 /
+    EBAA5684830A662B (code / story), fast 7BB9FDE5F7A01AA3 / C2E3A87924C0FFDD; the 35B DA7137B32EEC16C8 /
+    B4DAA54DE0C5D9E4. Drafts accepted: 65 of 89, 50 of 111, 66 of 80, 46 of 114, 71 of 115, 52 of 113.
+  - A 20-token prompt, 16 tokens: the 35B 051EDC05B1C2D426, Qwen4 precise 095563F87D44CF7F, Inkling 2 Mini
+    9352AA2F9177542B, before = after. `--slots-check` passes on the 35B (with `--mtp` too) and Qwen4 in both modes.
+  - Launches a token unchanged (399 Qwen4 fast, 500 the 35B's story, 762, 592, 1,387). No spill line.
+  - Speed, Qwen4 fast `--mtp`, 256 tokens, A B B A (A before): 29.00 / 28.72 / 29.17 / 29.16 tok/s: no change.
 - **2026-12-12, `ARC_XALL` for passes of 2-8 rows too, bit for bit** (`zero/engine_moe.h`: verification passes and
   batched slots, where every expert is in the GPU's cache)
   - The laptop's 125H, default settings, `tests/draft_prompt_code.txt`, `ARC_XALL=0` against the default:
