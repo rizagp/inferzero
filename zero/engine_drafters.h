@@ -797,7 +797,7 @@
   // A pass over the context from its end per n (~0.1 ms each at 100K tokens); nothing found: empty
   // (--copy-draft or ARC_COPY_DRAFT=1, either one: no option turns the variable's on off; unset it for that)
   bool copy_on() const {
-    static const bool e = getenv("ARC_COPY_DRAFT") && atoi(getenv("ARC_COPY_DRAFT")) != 0;
+    static const bool e = copydraft::copy_enabled(false, getenv("ARC_COPY_DRAFT"));
     return opt.copy_draft || e;
   }
   // The most copy drafts a step: --copy-drafts N (1..7) or ARC_COPY_DRAFTS=N, the option first; 0 = not set, as many as

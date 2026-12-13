@@ -858,7 +858,8 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
   const uint64_t b0 = read_bytes();
   const auto [w0, n0] = syncs();
   const auto t1 = std::chrono::steady_clock::now();
-  if (copydraft::tp_loop_enabled(eo.mtp, tp.mtp_drafting(), eo.copy_draft, bench_pp > 0)) {
+  if (copydraft::tp_loop_enabled(eo.mtp, tp.mtp_drafting(),
+                                 copydraft::copy_enabled(eo.copy_draft, getenv("ARC_COPY_DRAFT")), bench_pp > 0)) {
     // speculative decoding with GPU 0's MTP block or copy drafting, verified by one pass of every shard, greedy acceptance on the host
     const size_t V = (size_t)tp.vocab();
     auto argmax_row = [&](const std::vector<float>& l, int r) {

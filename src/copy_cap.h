@@ -8,6 +8,9 @@
 
 namespace copydraft {
 
+// --copy-draft and ARC_COPY_DRAFT independently enable copy drafting.
+inline bool copy_enabled(bool opt, const char* env) { return opt || (env && atoi(env) != 0); }
+
 // Whether runz's tensor-parallel generation should use the speculative loop: copy drafting is independent of whether GPU 0
 // loaded an MTP layer; ordinary MTP still requires that layer. Prompt-processing benchmarks never generate drafts.
 inline bool tp_loop_enabled(bool mtp, bool tp_mtp, bool copy, bool bench_pp) {

@@ -40,6 +40,12 @@ int main() {
   check(cap(9, 0) == 7, "an option above the most: the most");
   check(cap(-1, 5) == 5, "not given: the variable");
 
+  // The CLI and the engine must resolve the same effective copy switch.
+  check(tp_loop_enabled(false, false, copy_enabled(false, "1"), false), "TP environment-only copy enters loop");
+  check(!tp_loop_enabled(false, false, copy_enabled(false, "0"), false), "TP environment zero stays plain");
+  check(!tp_loop_enabled(false, false, copy_enabled(false, nullptr), false), "TP unset copy stays plain");
+  check(tp_loop_enabled(false, false, copy_enabled(true, "0"), false), "TP option enables copy despite env zero");
+
   // Tensor-parallel generation must enter the speculative loop for copy-only drafting even when GPU 0 has no MTP layer.
   check(tp_loop_enabled(true, true, false, false), "TP MTP drafting enters the speculative loop");
   check(tp_loop_enabled(false, false, true, false), "TP copy-only drafting enters without an MTP layer");
