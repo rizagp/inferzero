@@ -890,7 +890,7 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
         if (dl) fwrite(lv.data() + acc * V, sizeof(float), V, dl);
       }
       const auto c3 = std::chrono::steady_clock::now();
-      tp.verify_done_all(acc);
+      if (!drafts.empty()) tp.verify_done_all(acc);
       done_ms += ms_since(c3);
       ++steps;
       drafted += (int)drafts.size();

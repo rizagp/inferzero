@@ -1155,25 +1155,26 @@ class TpEngine {
   const std::vector<float>& draft_verify(int tok, int max_drafts, const std::vector<int>* hist, std::vector<int>& drafts,
                                          bool& copied) {
     std::vector<std::vector<int>> d(n_);
-    run_all([&](int r) {
-      Engine& s = *shards_[r];
-      d[r] = s.mtp_draft(tok, max_drafts, hist);
-      s.verify(tok, d[r]);  // (no drafts: the one row of the token itself, as the one-GPU loop)
-    });
+    run_all([&](int r) { d[r] = shards_[r]->mtp_draft(tok, max_drafts, hist); });
     for (int r = 1; r < n_; ++r)
       if (d[r] != d[0]) throw std::runtime_error("--gpus: the shards drafted different tokens");
     drafts = d[0];
     copied = shards_[0]->last_draft_copied();
-    const size_t V = logits_.size(), T = 1 + drafts.size();
-    if (batch_logits_.size() < V * T) batch_logits_.resize(V * T);
-    size_t at = 0;
-    for (int r = 0; r < n_; ++r) {
-      const size_t per = (size_t)shards_[r]->n_logits();
-      const std::vector<float>& l = shards_[r]->spec_rows_host();
-      for (size_t b = 0; b < T; ++b) std::copy(l.begin() + b * per, l.begin() + (b + 1) * per, batch_logits_.begin() + b * V + at);
-      at += per;
-    }
-    return batch_logits_;
+    return copydraft::tp_draft_dispatch(drafts,
+      [&]() -> const std::vector<float>& { return forward(&tok, 1); },
+      [&]() -> const std::vector<float>& {
+        run_all([&](int r) { shards_[r]->verify(tok, d[r]); });
+        const size_t V = logits_.size(), T = 1 + drafts.size();
+        if (batch_logits_.size() < V * T) batch_logits_.resize(V * T);
+        size_t at = 0;
+        for (int r = 0; r < n_; ++r) {
+          const size_t per = (size_t)shards_[r]->n_logits();
+          const std::vector<float>& l = shards_[r]->spec_rows_host();
+          for (size_t b = 0; b < T; ++b) std::copy(l.begin() + b * per, l.begin() + (b + 1) * per, batch_logits_.begin() + b * V + at);
+          at += per;
+        }
+        return batch_logits_;
+      });
   }
   void verify_done_all(int accepted) {
     run_all([&](int r) { shards_[r]->verify_done(accepted); });

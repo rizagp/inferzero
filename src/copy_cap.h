@@ -17,6 +17,12 @@ inline bool tp_loop_enabled(bool mtp, bool tp_mtp, bool copy, bool bench_pp) {
   return !bench_pp && (copy || (mtp && tp_mtp));
 }
 
+// A copy miss has no speculative state to verify: advance the token normally instead.
+template <class Forward, class Verify>
+decltype(auto) tp_draft_dispatch(const std::vector<int>& drafts, Forward forward, Verify verify) {
+  return drafts.empty() ? forward() : verify();
+}
+
 // ARC_COPY_DRAFTS is usable when it is a whole number 0 to `hi`; unset and empty count as unset
 inline bool env_valid(const char* s, int hi = 7) {
   if (!s || !*s) return true;

@@ -52,6 +52,16 @@ int main() {
   check(!tp_loop_enabled(false, false, false, false), "TP plain decoding stays on the original path");
   check(!tp_loop_enabled(false, false, true, true), "prompt processing benchmark excludes speculative generation");
 
+  // A copy-only miss must advance once without verifying or rolling back an empty draft set.
+  int forwards = 0, verifies = 0;
+  std::vector<int> empty, three{1, 2, 3};
+  auto forward = [&]() -> int { ++forwards; return 10; };
+  auto verify = [&]() -> int { ++verifies; return 20; };
+  check(tp_draft_dispatch(empty, forward, verify) == 10 && forwards == 1 && verifies == 0,
+        "TP copy miss forwards once without verify");
+  check(tp_draft_dispatch(three, forward, verify) == 20 && forwards == 1 && verifies == 1,
+        "TP copy hit verifies the drafts");
+
   // the memory plan's key: only where a cap applies
   check(key_part(true, -1, nullptr).empty(), "key: no cap, the key of before");
   check(key_part(true, 0, "5").empty(), "key: an explicit 0 over the variable, the key of before");
