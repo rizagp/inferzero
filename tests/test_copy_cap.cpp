@@ -40,6 +40,12 @@ int main() {
   check(cap(9, 0) == 7, "an option above the most: the most");
   check(cap(-1, 5) == 5, "not given: the variable");
 
+  // Tensor-parallel generation must enter the speculative loop for copy-only drafting even when GPU 0 has no MTP layer.
+  check(tp_loop_enabled(true, true, false, false), "TP MTP drafting enters the speculative loop");
+  check(tp_loop_enabled(false, false, true, false), "TP copy-only drafting enters without an MTP layer");
+  check(!tp_loop_enabled(false, false, false, false), "TP plain decoding stays on the original path");
+  check(!tp_loop_enabled(false, false, true, true), "prompt processing benchmark excludes speculative generation");
+
   // the memory plan's key: only where a cap applies
   check(key_part(true, -1, nullptr).empty(), "key: no cap, the key of before");
   check(key_part(true, 0, "5").empty(), "key: an explicit 0 over the variable, the key of before");

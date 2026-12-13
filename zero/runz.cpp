@@ -858,15 +858,14 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
   const uint64_t b0 = read_bytes();
   const auto [w0, n0] = syncs();
   const auto t1 = std::chrono::steady_clock::now();
-  if (eo.mtp && tp.mtp_drafting() && bench_pp <= 0) {
-    // speculative decoding with GPU 0's MTP block, as the one-GPU loop (run_main): drafts verified by one pass of every
-    // shard, greedy acceptance on the host, the dump's rows the same as the plain loop's
+  if (copydraft::tp_loop_enabled(eo.mtp, tp.mtp_drafting(), eo.copy_draft, bench_pp > 0)) {
+    // speculative decoding with GPU 0's MTP block or copy drafting, verified by one pass of every shard, greedy acceptance on the host
     const size_t V = (size_t)tp.vocab();
     auto argmax_row = [&](const std::vector<float>& l, int r) {
       return (int)(std::max_element(l.begin() + r * V, l.begin() + (r + 1) * V) - (l.begin() + r * V));
     };
     std::vector<int> hist(prompt.begin(), prompt.end());
-    int steps = 0, accepted = 0, drafted = 0;
+    int steps = 0, accepted = 0, drafted = 0, copy_steps = 0, copy_drafted = 0, copy_accepted = 0;
     double draft_ms = 0, done_ms = 0;
     const int nd = std::max(1, e0.draft_ask());  // (--mtp-drafts or the count GPU 0 chose, or the copy cap if more)
     while ((int)gen.size() < n_gen) {
@@ -895,11 +894,15 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
       ++steps;
       drafted += (int)drafts.size();
       accepted += acc;
+      if (copied) ++copy_steps, copy_drafted += (int)drafts.size(), copy_accepted += acc;
       if (stop) break;
       tok = next;
     }
     if (steps) printf("MTP: %d drafts, %d accepted (%.1f %%), %.2f tokens per main-model pass (%d passes)\n", drafted, accepted,
                       drafted ? 100.0 * accepted / drafted : 0.0, (double)(steps + accepted) / steps, steps);
+    if (copy_steps)
+      printf("copy drafting: %d of %d steps, %d drafts, %d accepted (%.1f %%)\n", copy_steps, steps, copy_drafted,
+             copy_accepted, 100.0 * copy_accepted / std::max(copy_drafted, 1));
     if (steps) printf("MTP time: drafting and verification %.1f ms, verify_done %.1f ms\n", draft_ms, done_ms);
   } else
   for (int i = 0; i < n_gen; ++i) {
