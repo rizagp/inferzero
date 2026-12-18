@@ -217,8 +217,55 @@ struct XCache {
     std::vector<char*> addr;   // slot -> device address
     std::vector<int> key, prev, next;  // slot -> layer * NE + expert; LRU list (head = most recent)
     int head = -1, tail = -1;
+    std::vector<uint8_t> prot;  // slot -> protected (used again in generation; ARC_XSLRU)
+    int prot_n = 0, prot_cap = 0;
     std::vector<void*> chunks;
   };
+  // ARC_XSLRU=p (0..1, opt-in): the protected part of the expert cache, a segmented LRU for generation. A slot whose
+  // expert generation uses again becomes protected; when the protected part is full its oldest slot is demoted, and
+  // a miss takes an unprotected victim first. Prompt chunks keep the order they had (their misses go to the back,
+  // unprotected), so a prompt does not displace the generation's hot experts. Simulated on an A750 trace (Qwen4
+  // 35B-A3B, 8 % cached, bench/xtrace_sim): generation hits 50.2 % LRU -> 77.1 % at p = 1.
+  static double xslru_frac() {
+    static const double p = [] {
+      const char* v = getenv("ARC_XSLRU");
+      if (!v || !*v) return 0.0;
+      return std::clamp(atof(v), 0.0, 1.0);
+    }();
+    return p;
+  }
+  static void pool_clear_prot(Pool& P, int s) {
+    if (s >= 0 && s < (int)P.prot.size() && P.prot[s]) P.prot[s] = 0, --P.prot_n;
+  }
+  static void pool_set_prot(Pool& P, int s) {
+    if (P.prot_cap <= 0 || s < 0 || s >= (int)P.prot.size() || P.prot[s]) return;
+    P.prot[s] = 1;
+    ++P.prot_n;
+    if (P.prot_n <= P.prot_cap) return;
+    for (int t = P.tail; t >= 0; t = P.prev[t])
+      if (t != s && P.prot[t] && P.key[t] >= 0) {
+        P.prot[t] = 0;
+        --P.prot_n;
+        return;
+      }
+    P.prot[s] = 0, --P.prot_n;  // (a pool of one slot: nothing else to demote)
+  }
+  static void pool_prot_trim(Pool& P) {
+    while (P.prot_n > P.prot_cap) {
+      bool found = false;
+      for (int t = P.tail; t >= 0; t = P.prev[t])
+        if (P.prot[t]) {
+          P.prot[t] = 0;
+          --P.prot_n;
+          found = true;
+          break;
+        }
+      if (!found) {
+        P.prot_n = 0;
+        break;
+      }
+    }
+  }
   std::vector<Pool> pools;
   std::vector<int> pool_of;   // layer -> pool (-1: not a MoE layer)
   std::vector<int> where;     // layer * NE + expert -> slot, -1 when not cached
@@ -433,6 +480,7 @@ struct XCache {
     std::vector<int> rescue;
     for (int s = s0; s < P->n; ++s) {
       const int k = P->key[s];
+      pool_clear_prot(*P, s);
       // (a slot a failed prefetch freed keeps its place in the list: out of it too, before the arrays shrink)
       if (k < 0) {
         if (P->head == s || P->prev[s] >= 0) unlink(*P, s);
@@ -449,6 +497,7 @@ struct XCache {
       while (t >= 0 && P->key[t] >= 0 && P->key[t] / NE == last_l && last_seen[P->key[t] % NE]) t = P->prev[t];
       if (t < 0) return false;
       unlink(*P, t);
+      pool_clear_prot(*P, t);
       if (P->key[t] >= 0) where[P->key[t]] = -1;
       P->key[t] = k;
       where[k] = t;
@@ -463,6 +512,11 @@ struct XCache {
     P->key.resize(s0);
     P->prev.resize(s0);
     P->next.resize(s0);
+    P->prot.resize(s0);
+    P->prot_n = 0;
+    for (int s = 0; s < s0; ++s) if (P->prot[s]) ++P->prot_n;
+    P->prot_cap = (int)(s0 * xslru_frac());
+    pool_prot_trim(*P);
     P->chunks.pop_back();
     zrt::mem_free(zc, base);
     zrt::D().device_bytes -= bytes;
@@ -572,6 +626,9 @@ struct XCache {
       P.key.assign(P.n, -1);
       P.prev.assign(P.n, -1);
       P.next.assign(P.n, -1);
+      P.prot.assign(P.n, 0);
+      P.prot_n = 0;
+      P.prot_cap = (int)(P.n * xslru_frac());
       cache_bytes += (uint64_t)P.n * P.rec;
     }
     // every table entry points at a slot of the largest record size until ensure() sets it: an expert id the
@@ -656,7 +713,10 @@ struct XCache {
       for (auto [key, s] : F.ent) if (&pools[pool_of[key / NE]] == &P && s < P.n) in[s] = 1;
     int back = 0;
     for (int t = 0; t < P.used; ++t)
-      if (!in[t]) P.prev[t] = P.next[t] = -1, push_back(P, t), ++back;
+      if (!in[t]) {
+        pool_clear_prot(P, t);
+        P.prev[t] = P.next[t] = -1, push_back(P, t), ++back;
+      }
     if ((back || broken) && !relink_said_) {
       relink_said_ = true;
       zlog::eprintf("inferzero: expert cache: %d slots were out of the list (%s; unlink of a slot not in it %d times); put back "
@@ -933,10 +993,19 @@ struct XCache {
       if (P.used < P.n) {
         s = P.used++;
       } else {  // (the least recent slot not holding this layer's experts: this layer's hits are queued)
-        s = P.tail;
-        while (s >= 0 && P.key[s] >= 0 && P.key[s] / NE == l) s = P.prev[s];
+        auto pick = [&](bool allow_prot) {
+          for (int t = P.tail; t >= 0; t = P.prev[t]) {
+            if (P.key[t] >= 0 && P.key[t] / NE == l) continue;
+            if (!allow_prot && P.prot_cap > 0 && P.prot[t]) continue;
+            return t;
+          }
+          return -1;
+        };
+        s = pick(false);
+        if (s < 0) s = pick(true);
         if (s < 0) break;
         unlink(P, s);
+        pool_clear_prot(P, s);
         if (P.key[s] >= 0) old = P.key[s], where[P.key[s]] = -1, fresh_[P.key[s]] = 0;
         // (ARC_XHOST: kernels queued from here read the old expert from its tier record, not the slot being written)
         if (old >= 0 && xhost())
@@ -974,6 +1043,7 @@ struct XCache {
       for (auto [key, s] : F.ent) {
         fill_pend_[key] = 0;
         P.key[s] = -1;
+        pool_clear_prot(P, s);
         push_back(P, s);
       }
       throw;
@@ -1034,6 +1104,7 @@ struct XCache {
       for (auto [key, s] : F.ent) {
         Pool& P = pools[pool_of[key / NE]];
         fill_pend_[key] = 0;
+        pool_clear_prot(P, s);
         if (where[key] >= 0) {  // (cached meanwhile by ensure, a prompt's miss: this slot goes back free)
           P.key[s] = -1;
           push_back(P, s);
@@ -1253,7 +1324,8 @@ struct XCache {
     if (X >= 0 && pool_of[X] >= 0) {
       Pool& P = pools[pool_of[X]];
       for (int s = 0; s < P.used; ++s)
-        if (P.key[s] >= 0 && P.key[s] / NE == X && fresh_[P.key[s]]) where[P.key[s]] = -1, fresh_[P.key[s]] = 0, P.key[s] = -1;
+        if (P.key[s] >= 0 && P.key[s] / NE == X && fresh_[P.key[s]])
+          where[P.key[s]] = -1, fresh_[P.key[s]] = 0, P.key[s] = -1, pool_clear_prot(P, s);
     }
     if (X < 0) stage_layer[0] = stage_layer[1] = -1;
   }
@@ -1306,10 +1378,19 @@ struct XCache {
       if (P.used < P.n) {
         sl = P.used++;
       } else {
-        sl = P.tail;
-        while (sl >= 0 && P.key[sl] >= 0 && (P.key[sl] / NE == cur || P.key[sl] / NE == X)) sl = P.prev[sl];
+        auto pick = [&](bool allow_prot) {
+          for (int t = P.tail; t >= 0; t = P.prev[t]) {
+            if (P.key[t] >= 0 && (P.key[t] / NE == cur || P.key[t] / NE == X)) continue;
+            if (!allow_prot && P.prot_cap > 0 && P.prot[t]) continue;
+            return t;
+          }
+          return -1;
+        };
+        sl = pick(false);
+        if (sl < 0) sl = pick(true);
         if (sl < 0) break;  // (no slot outside the two layers: the rest is read by ensure)
         unlink(P, sl);
+        pool_clear_prot(P, sl);
         if (P.key[sl] >= 0) {
           if (comp()) victims.push_back({P.key[sl], P.addr[sl]});
           where[P.key[sl]] = -1, fresh_[P.key[sl]] = 0;
@@ -1632,6 +1713,7 @@ struct XCache {
       uint8_t& fr = fresh_[(size_t)l * NE + e];
       unlink(P, s);
       if (seg.back((size_t)l * NE + e, prompt, fr != 0, keep_front)) push_back(P, s); else push_front(P, s);
+      if (!prompt) pool_set_prot(P, s);  // (ARC_XSLRU: generation's hits make the slot protected)
       fr = 0;
       xa[e] = (uint64_t)P.addr[s];
     }
@@ -1675,23 +1757,29 @@ struct XCache {
         s = P.used++;
       } else {
         // (skipping the experts being filled walks toward the front of the list, where this call's hits are: those
-        // stay too; with neither left the deep prefetch is waited for and its experts can go)
+        // stay too; with neither left the deep prefetch is waited for and its experts can go. ARC_XSLRU: an
+        // unprotected slot first, a protected one only when every other slot is this call's or busy)
         auto skip = [&](int t, int b) {
           return t >= 0 && P.key[t] >= 0 &&
                  ((b >= 0 && P.key[t] / NE == b) || (P.key[t] / NE == l && seen[P.key[t] % NE]));
         };
-        s = P.tail;
-        while (skip(s, busy)) s = P.prev[s];
+        auto pick = [&](int b, bool allow_prot) {
+          for (int t = P.tail; t >= 0; t = P.prev[t])
+            if (!skip(t, b) && (allow_prot || P.prot_cap <= 0 || !P.prot[t])) return t;
+          return -1;
+        };
+        s = pick(busy, false);
+        if (s < 0) s = pick(busy, true);
         if (s < 0) {
           join();
-          s = P.tail;
-          while (skip(s, -1)) s = P.prev[s];
+          s = pick(-1, false);
+          if (s < 0) s = pick(-1, true);
           // (issue #134: never seen on the laptop. P.n >= the layer's experts, so a victim always exists unless slots
           //  fell out of the list: those not in it, not taken by this call and not a pending fill's, go back to its
           //  end, and a line says how many; then the walk again)
           if (s < 0 && relink(P, slot.data(), taken)) {
-            s = P.tail;
-            while (skip(s, -1)) s = P.prev[s];
+            s = pick(-1, false);
+            if (s < 0) s = pick(-1, true);
           }
           if (s < 0) {
             int inl = 0, mine_l = 0;
@@ -1706,6 +1794,7 @@ struct XCache {
           }
         }
         unlink(P, s);
+        pool_clear_prot(P, s);
         if (P.key[s] >= 0) {
           if (cm) vkey.push_back({s, P.key[s]});
           where[P.key[s]] = -1, fresh_[P.key[s]] = 0;
@@ -1717,6 +1806,7 @@ struct XCache {
     for (size_t i = 0; i < miss.size(); ++i) {
       const int e = miss[i], s = slot[i];
       const size_t key = (size_t)l * NE + e;
+      pool_clear_prot(P, s);
       P.key[s] = (int)key;
       where[key] = s;
       seg.enter(key);

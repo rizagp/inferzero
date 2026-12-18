@@ -276,6 +276,12 @@ That property is what every speed change is held to:
   The same 256 tokens and 183 of 211 drafts accepted in all six. The rows' forms spilled at 128 registers (128-2,880
   bytes a thread) and ran rebuilt at 256. Stays off everywhere until a B-series card measures it (64-byte registers).
 
+- **2026-12-18, expert cache: protected slots for generation, `ARC_XSLRU=p` (opt-in)** (`zero/xcache.h`)
+  - Before: one LRU list a pool; one-use experts could push out hot ones. After: a protected part of p x slots;
+    generation hits are protected and misses take unprotected slots first.
+  - A750, Qwen4 IQ3 64K precise, pinned 6.5 GiB VRAM, p = 0.5: 39.08 -> 39.06 tok/s (neutral at
+    this cache size; opt-in for small caches). Bit for bit.
+
 - **2026-12-18, expert cache pools chosen by usable slots per layer** (`zero/xcache.h`,
   `tests/test_xcache_pools.cpp`)
   - Before: the grouping with the most total slots won; single-layer pools could starve the many-layer pool. After:

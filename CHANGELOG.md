@@ -64,6 +64,10 @@
   `ARC_ATTN_XEMU=8`): code 0.00444 -> 0.00380, prose 0.00450 -> 0.00474. It becomes Alchemist's default once an A770
   has timed whole prompts with it. Every other GPU: unchanged bit for bit.
 
+- **Expert cache: `ARC_XSLRU=p` (0..1, opt-in) keeps a protected part of each pool's slots for generation.** A750,
+  Qwen4 IQ3 64K precise, pinned 6.5 GiB VRAM (p = 0.5): 39.08 -> 39.06 tok/s. Neutral at 64K;
+  opt-in for small caches. Bit for bit.
+
 - **Expert cache pools are chosen by usable slots per layer, not total slots.** A750, Qwen4 IQ3 64K precise,
   pinned 6.5 GiB VRAM: 29.62 -> 39.08 tok/s. Bit for bit; `tests/test_xcache_pools.cpp` covers it.
 
