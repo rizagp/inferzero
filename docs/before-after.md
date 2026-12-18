@@ -276,6 +276,12 @@ That property is what every speed change is held to:
   The same 256 tokens and 183 of 211 drafts accepted in all six. The rows' forms spilled at 128 registers (128-2,880
   bytes a thread) and ran rebuilt at 256. Stays off everywhere until a B-series card measures it (64-byte registers).
 
+- **2026-12-18, streamed MoE on discrete cards: snapshots and W8 staging in host RAM** (`ARC_SNAPSHOT_HOST`,
+  `ARC_W8_STAGE_HOST`; `zero/engine.h`, `zero/engine_sessions.h`, `zero/engine_alloc.h`)
+  - Before: snapshots and decoded-W8 staging in GPU memory. After: host RAM by default (`=0` keeps either on the
+    card); host W8 staging slows prompts, `=0` keeps it on the card.
+  - A750, Qwen4 IQ3 64K precise, pinned 6.5 GiB VRAM: 0.21 GiB VRAM freed, 26.71 -> 29.62 tok/s. Bit for bit.
+
 - **2026-12-18 (later), Inkling 2's prompt attention on 8-lane XMX, opt-in: `ARC_ATTN_PLAN=tile=3` on Alchemist and
   the Arc 140T** (`zero/xe2/engine_ink_x.h`, `zero/kernels/ink_attn_x8.cl`, `zero/gemm/attn_plan.h` ink_x8). Before:
   tile 3 needed 16-lane XMX; Alchemist ran `ink_attn_pt` (tile 1). After: tile 3 there runs `ink_attn_x8`, the keys

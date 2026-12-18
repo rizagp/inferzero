@@ -237,8 +237,8 @@
     }
     for (int r = 0; r < kRoles; ++r)
       if (stage_need_q_[r]) {
-        stage_q_[r] = buf(stage_have_q_[r] = stage_need_q_[r]);
-        stage_h_[r] = buf(stage_have_h_[r] = stage_need_h_[r]);
+        stage_q_[r] = stage_buf(stage_have_q_[r] = stage_need_q_[r]);
+        stage_h_[r] = stage_buf(stage_have_h_[r] = stage_need_h_[r]);
       }
     if (hp.ds41) alloc_ds41();
     if (hp.inkling) alloc_inkling();

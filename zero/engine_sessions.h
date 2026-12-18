@@ -195,7 +195,16 @@
     std::vector<std::vector<uint8_t>> ds;  // DeepSeek-V4.1: the window rings and pending rows (ds_save)
     std::vector<int> dsh;                  // (and the Engram token history)
     int ink_dcn = 0;                       // Inkling 2: the drafter's context positions (DSpark, dsp_cn_)
+    // (ARC_SNAPSHOT_HOST: the snapshot in host RAM instead of GPU buffers)
+    std::vector<std::vector<uint8_t>> hS, hconv;
+    std::vector<uint8_t> hqtail, hh;
+    bool host_stored = false;
   };
+  bool snapshot_host_env() const {
+    static const int e = getenv("ARC_SNAPSHOT_HOST") ? atoi(getenv("ARC_SNAPSHOT_HOST")) : -1;
+    if (e >= 0) return e != 0;
+    return !zrt::integrated() && stream_;  // (default on: discrete cards with streamed experts)
+  }
   std::vector<Snap> snaps_;
   static constexpr int32_t kStateMagic = 0x53435241;  // "ARCS"
   struct HostSnap {
@@ -388,6 +397,7 @@
     for (size_t i = 0; i < sp.size(); ++i) {
       if (sp[i] < 0) continue;
       const Snap& sn = snaps_[i];
+      if (sn.host_stored) continue;
       for (size_t k = 0; k < sn.S.size(); ++k) {
         v.push_back({sn.S[k], 0, state_bytes()});
         v.push_back({sn.conv[k], 0, conv_bytes()});
@@ -427,7 +437,7 @@
       hdr.insert(hdr.end(), {k.nkv, k.hd, k.sb, b0, b1});
     }
     std::vector<int> sp;
-    for (const Snap& sn : snaps_) sp.push_back(sn.pos);
+    for (const Snap& sn : snaps_) sp.push_back(sn.host_stored ? -1 : sn.pos);
     hdr.push_back((int)sp.size());
     hdr.insert(hdr.end(), sp.begin(), sp.end());
     hdr.push_back(host_snapshot ? hsnap_.pos : -1);
@@ -906,6 +916,31 @@
   // while several chunks go through it (layer-major prefill)
   static constexpr int kRoles = 20;  // (weight_role's 17 named slots and the shared last one; 2026-11-21: 16 -> 20)
   cl_mem stage_q_[kRoles] = {}, stage_h_[kRoles] = {};
+  std::vector<std::pair<cl_mem, void*>> host_stage_;  // (ARC_W8_STAGE_HOST: wrapped host USM staging)
+  bool w8_stage_host_env() const {
+    static const int e = getenv("ARC_W8_STAGE_HOST") ? atoi(getenv("ARC_W8_STAGE_HOST")) : -1;
+    if (e >= 0) return e != 0;
+    return !zrt::integrated() && stream_;  // (default on: discrete cards with streamed experts)
+  }
+  cl_mem stage_buf(size_t bytes) {
+    if (!w8_stage_host_env() || opt.dry) return buf(bytes);
+    void* p = zrt::host_alloc(bytes);
+    cl_mem m = zrt::wrap(p, bytes);
+    host_stage_.push_back({m, p});
+    return m;
+  }
+  void free_stage_buf(cl_mem& m) {
+    if (!m) return;
+    for (auto it = host_stage_.begin(); it != host_stage_.end(); ++it)
+      if (it->first == m) {
+        clReleaseMemObject(m);
+        zrt::mem_free(zrt::C(), it->second);
+        host_stage_.erase(it);
+        m = nullptr;
+        return;
+      }
+    free_buf(m);
+  }
   bool has_rgu_ = false;      // MoE: stacked router + shared-expert gate / up weights (Layer::rgu)
   cl_mem rgu_out_ = nullptr, rgu_gu_ = nullptr;
   cl_mem qz_out_ = nullptr, qz_z_ = nullptr, qz_ab_ = nullptr;  // stacked DeltaNet input projections' output, its views
@@ -921,10 +956,10 @@
       if (stage_need_q_[r] > stage_have_q_[r] || stage_need_h_[r] > stage_have_h_[r]) {
         // (the old pair freed, and the role's "already decoded" mark dropped: the new buffers hold nothing yet, and a
         //  weight decoded into the old ones would otherwise be read from them uninitialized)
-        free_buf(stage_q_[r]);
-        free_buf(stage_h_[r]);
-        stage_q_[r] = buf(stage_have_q_[r] = std::max(stage_need_q_[r], stage_have_q_[r]));
-        stage_h_[r] = buf(stage_have_h_[r] = std::max(stage_need_h_[r], stage_have_h_[r]));
+        free_stage_buf(stage_q_[r]);
+        free_stage_buf(stage_h_[r]);
+        stage_q_[r] = stage_buf(stage_have_q_[r] = std::max(stage_need_q_[r], stage_have_q_[r]));
+        stage_h_[r] = stage_buf(stage_have_h_[r] = std::max(stage_need_h_[r], stage_have_h_[r]));
         stage_owner_[r] = nullptr;
         stage_h8_[r] = false;
         stage_packed_[r] = false;
