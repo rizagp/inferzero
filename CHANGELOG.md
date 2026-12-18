@@ -64,6 +64,9 @@
   `ARC_ATTN_XEMU=8`): code 0.00444 -> 0.00380, prose 0.00450 -> 0.00474. It becomes Alchemist's default once an A770
   has timed whole prompts with it. Every other GPU: unchanged bit for bit.
 
+- **Streamed MoE leaves the in-file MTP block's experts out of the cache when no drafter is loaded.** A750, Qwen4
+  IQ3 64K precise, pinned 6.5 GiB VRAM: 39.06 -> 39.71 tok/s. `tests/test_xcache_pools.cpp` covers the mix.
+
 - **Expert cache: `ARC_XSLRU=p` (0..1, opt-in) keeps a protected part of each pool's slots for generation.** A750,
   Qwen4 IQ3 64K precise, pinned 6.5 GiB VRAM (p = 0.5): 39.08 -> 39.06 tok/s. Neutral at 64K;
   opt-in for small caches. Bit for bit.

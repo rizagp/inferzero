@@ -276,6 +276,12 @@ That property is what every speed change is held to:
   The same 256 tokens and 183 of 211 drafts accepted in all six. The rows' forms spilled at 128 registers (128-2,880
   bytes a thread) and ran rebuilt at 256. Stays off everywhere until a B-series card measures it (64-byte registers).
 
+- **2026-12-18, expert cache: skip the unused MTP block without a drafter** (`zero/engine_stream.h`,
+  `tests/test_xcache_pools.cpp`)
+  - Before: the cache planned all n_layer + 1 layers, including the MTP block when no `--mtp` was loaded. After:
+    `keep[hp.n_layer] = 0` when `!opt.mtp`; its record leaves the pool plan, RAM tier and SSD fill.
+  - A750, Qwen4 IQ3 64K precise, pinned 6.5 GiB VRAM: 39.06 -> 39.71 tok/s.
+
 - **2026-12-18, expert cache: protected slots for generation, `ARC_XSLRU=p` (opt-in)** (`zero/xcache.h`)
   - Before: one LRU list a pool; one-use experts could push out hot ones. After: a protected part of p x slots;
     generation hits are protected and misses take unprotected slots first.
