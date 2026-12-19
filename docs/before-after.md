@@ -276,6 +276,14 @@ That property is what every speed change is held to:
   The same 256 tokens and 183 of 211 drafts accepted in all six. The rows' forms spilled at 128 registers (128-2,880
   bytes a thread) and ran rebuilt at 256. Stays off everywhere until a B-series card measures it (64-byte registers).
 
+- **2026-12-18, Qwen4 precise mode: int8 KV cache option `ARC_KV8_PRECISE=1`** (`zero/engine.h`,
+  `tools/server_load.h`, `tools/server_catalog.h`)
+  - Before: precise mode uses f16 K/V rows (1.25 GiB at 64K). After: int8 KV cache (0.64 GiB) with two-pass precise
+    experts.
+  - A750, Qwen4 IQ3 64K precise, pinned 6.5 GiB VRAM: 0.63 GiB VRAM freed, 39.71 -> 43.81 tok/s. Opt-in: changes
+    the logits.
+
+
 - **2026-12-18 (later), Inkling 2's prompt attention on 8-lane XMX, opt-in: `ARC_ATTN_PLAN=tile=3` on Alchemist and
   the Arc 140T** (`zero/xe2/engine_ink_x.h`, `zero/kernels/ink_attn_x8.cl`, `zero/gemm/attn_plan.h` ink_x8). Before:
   tile 3 needed 16-lane XMX; Alchemist ran `ink_attn_pt` (tile 1). After: tile 3 there runs `ink_attn_x8`, the keys
