@@ -50,14 +50,18 @@
     xc_->st.open_or_build(f_, path_, pre, hp.n_expert);
     // (staging records per half: ARC_XSTAGE, default 64 = 8 verification tokens x 8 experts)
     // (a layer split's stage: the cache for its own layers' experts, and the MTP block's on the last stage)
-    std::vector<char> keep;
+    // (no drafter: the MTP block is not loaded, so its experts take no cache slots. Before, its record stayed in the
+    //  pool plan: Qwen4 (layers 0-23 1.02 MB, 24-39 1.15 MB, MTP 40 1.77 MB) at a 0.84 GiB cache paid a 1.77 MB
+    //  pool for the 16 1.15 MB layers (2.38 GiB padding over all experts), and at 2.08 GiB a 256-slot pool of its own)
+    std::vector<char> keep(hp.n_layer + 1, 1);
     if (opt.pp_size > 1) {
       const int lb = std::max(0, opt.pp_begin), le = opt.pp_end < 0 ? hp.n_layer : std::min(opt.pp_end, hp.n_layer);
-      keep.assign(hp.n_layer + 1, 0);
+      std::fill(keep.begin(), keep.end(), 0);
       for (int il = lb; il < le; ++il) keep[il] = 1;
       keep[hp.n_layer] = pp_last();
     }
-    xc_->init(hp.n_layer + 1, hp.n_expert, getenv("ARC_XSTAGE") ? atoi(getenv("ARC_XSTAGE")) : 64, keep.empty() ? nullptr : &keep);
+    if (!opt.mtp) keep[hp.n_layer] = 0;
+    xc_->init(hp.n_layer + 1, hp.n_expert, getenv("ARC_XSTAGE") ? atoi(getenv("ARC_XSTAGE")) : 64, &keep);
     if (tp_moe()) xc_->set_range((int)tpe_.first, (int)tpe_.second);  // (multi-GPU: this GPU's experts only)
     // (the deep prefetch of a prompt chunk's experts off for Inkling 2 where the kind's default says so,
     //  gemm::GpuDefaults::xdeep_off_ink; ARC_XDEEP_MIN still sets the threshold)
