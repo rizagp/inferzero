@@ -64,6 +64,10 @@
   `ARC_ATTN_XEMU=8`): code 0.00444 -> 0.00380, prose 0.00450 -> 0.00474. It becomes Alchemist's default once an A770
   has timed whole prompts with it. Every other GPU: unchanged bit for bit.
 
+- **Streamed MoE on discrete cards keeps recurrent-state snapshots and decoded-W8 staging in host RAM**
+  (`ARC_SNAPSHOT_HOST`, `ARC_W8_STAGE_HOST`; default on, `=0` keeps either on the card). A750, Qwen4 IQ3 64K
+  precise, pinned 6.5 GiB VRAM: 26.71 -> 29.62 tok/s, 0.21 GiB VRAM freed. Bit for bit.
+
 - **`pp_kit moe`: the experts' work-group tiles, and 8-lane XMX** (testers' kit). Two new forms share their operands
   in local memory, laid out for the DPAS: 64 slots x 64 columns (A) and 16 slots x 128 columns (B), each beside
   today's tile and the lean one. Two measures of A split a card's time into loads, the steps after the DPAS and the

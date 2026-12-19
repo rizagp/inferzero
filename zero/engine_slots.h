@@ -95,6 +95,7 @@
   }
   // GPU bytes of the server's two recurrent-state snapshots
   size_t snapshot_bytes() const {
+    if (snapshot_host_env()) return 0;  // (ARC_SNAPSHOT_HOST: they live in host RAM)
     if (hp.inkling) return 2 * (ink_conv_bytes() + (size_t)hp.n_embd * 4);  // (the conv arena, the drafter's row)
     size_t n = 0;
     for (const Layer& L : layers_)

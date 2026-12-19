@@ -446,6 +446,8 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_XBUILD_TEST_FAULT",
     "ARC_XBUILD_TEST_STOP",
     "ARC_XBUILD_VERIFY",
+    "ARC_SNAPSHOT_HOST",
+    "ARC_W8_STAGE_HOST",
     "ARC_XCACHE_GB",
     "ARC_XCHECK",
     "ARC_XCOPY",

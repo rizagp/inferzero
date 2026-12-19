@@ -726,6 +726,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     for (cl_program p : progs_) clReleaseProgram(p);
     for (auto it = mems_.rbegin(); it != mems_.rend(); ++it)  // sub-buffers (created later) before their parents
       if (*it) clReleaseMemObject(*it);
+    for (auto& [m, p] : host_stage_) {
+      if (m) clReleaseMemObject(m);
+      if (p) zrt::mem_free(zrt::C(), p);
+    }
+    host_stage_.clear();
     // (weights in host memory, plan_tight; the expert lists' and the CPU experts' host buffers: in this GPU's context)
     for (void* p : host_ptrs_) zrt::mem_free(zrt::C(), p);
     host_ptrs_.clear();
@@ -1814,6 +1819,23 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       return;
     }
     const size_t sb = (size_t)hp.ssm_nv * hp.ssm_d_state * hp.ssm_d_state * 4, cb = conv_bytes();
+    if (snapshot_host_env()) {
+      for (cl_mem& m : s.S) free_buf(m);
+      for (cl_mem& m : s.conv) free_buf(m);
+      free_buf(s.qtail);
+      free_buf(s.h);
+      s.host_stored = true;
+      s.S.clear(), s.conv.clear();
+      s.hS.clear(), s.hconv.clear(), s.hqtail.clear(), s.hh.clear();
+      for (auto& L : layers_)
+        if (hp.recurrent(L.il)) { s.hS.push_back(read_buf(L.S, sb)); s.hconv.push_back(read_buf(L.conv_state, cb)); }
+      if (qsa_tail_buf_) s.hqtail = read_buf(qsa_tail_buf_, qsa_tail_buf_->size);
+      if (has_mtp) { flush_mtp_pending(); s.hh = read_buf(hlast_, mtp_hw() * 4); }
+      s.pos = pos;
+      s.ring.clear(), s.ring_ok = false;
+      s.ring_want = hp.swa_rings && slot != 1 && pos > 0 && pos >= rewind_floor();
+      return;
+    }
     if (s.S.empty())
       for (auto& L : layers_)
         if (hp.recurrent(L.il)) { s.S.push_back(buf(sb)); s.conv.push_back(buf(cb)); }
@@ -1883,6 +1905,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (slot < (int)snaps_.size()) {
       snaps_[slot].pos = -1;
       if (hp.inkling) snaps_[slot].ring = {};  // (Inkling 2: its window's host copy, ~168 MB, freed with it)
+      if (snaps_[slot].host_stored) {
+        snaps_[slot].hS.clear(), snaps_[slot].hconv.clear(), snaps_[slot].hqtail.clear(), snaps_[slot].hh.clear();
+        snaps_[slot].host_stored = false;
+      }
     }
   }
   bool restore(int slot) {
@@ -1912,6 +1938,23 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       // rewind to just before pos read those stale keys; audit 2026-10-31)
       swa_lo_ = std::max(swa_lo_, std::max(0, s.pos - hp.n_swa) / 16 * 16);
       last_drafts_.clear();
+    }
+    if (s.host_stored) {
+      size_t k = 0;
+      for (auto& L : layers_)
+        if (hp.recurrent(L.il)) {
+          if (k < s.hS.size()) write_buf(L.S, s.hS[k]);
+          if (k < s.hconv.size()) write_buf(L.conv_state, s.hconv[k]);
+          ++k;
+        }
+      if (qsa_tail_buf_ && !s.hqtail.empty()) write_buf(qsa_tail_buf_, s.hqtail);
+      if (has_mtp) {
+        if (!s.hh.empty()) write_buf(hlast_, s.hh);
+        pend_toks_.clear();
+      }
+      pos = s.pos;
+      if (has_ple()) ple_sync();
+      return true;
     }
     const size_t sb = (size_t)hp.ssm_nv * hp.ssm_d_state * hp.ssm_d_state * 4, cb = conv_bytes();
     size_t k = 0;
