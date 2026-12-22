@@ -430,6 +430,10 @@ static float gelu_tanh(float x) { return 0.5f * x * (1.0f + std::tanh(0.79788456
 // REF_ATTQ: q, k and v rows rounded to int8 with a per-row absmax scale, as inferzero's attention stores them.
 // REF_ATTQB = block size of the scales (default: the whole row).
 // REF_ATTQ_HD = a head size: only the layers with that head size are rounded (Gemma 4: 512 global, 256 sliding).
+// REF_KF16=1 (2026-12-23): the K rows rounded to f16 after the norm and RoPE, where the engine stores them by default
+// (ARC_G4_KF16); against the plain reference, the KL f16 K costs by itself. REF_KF16_HD = a head size: only those
+// layers' K rows rounded (512 global, 256 sliding). REF_KSTATS=1: a line a layer on stderr, its largest |K|, the
+// last token's largest |score| and how far f16 K rows move its scores
 // round to f16 (nearest even at 10 mantissa bits; the values here stay in f16's range)
 static void f16_round(float* v, int n) {
   for (int i = 0; i < n; ++i) {
@@ -539,6 +543,7 @@ static void gemma4_layers(const std::vector<int>& toks, std::vector<float>& x) {
           rmsnorm(kr, hd, kn.data(), eps);
           rope(kr, t);
           fq_row(kr, hd);
+          if (getenv("REF_KF16") && (!getenv("REF_KF16_HD") || atoi(getenv("REF_KF16_HD")) == hd)) f16_round(kr, hd);
           rmsnorm(&v[((size_t)t * nkv + g) * hd], hd, nullptr, eps);
           fq_row(&v[((size_t)t * nkv + g) * hd], hd, true);
         }
@@ -593,6 +598,27 @@ static void gemma4_layers(const std::vector<int>& toks, std::vector<float>& x) {
           att[((size_t)t * nh + hh) * hd + i] = (float)(acc / z);
         }
       }
+    if (getenv("REF_KSTATS")) {  // (this layer's K and the last token's scores, with K as kept and as f16)
+      double kmax = 0, smax = 0, dmax = 0;
+      for (float a : K) kmax = std::max(kmax, (double)std::fabs(a));
+      const int t = T - 1, u0 = swa && n_swa > 0 ? std::max(0, t - n_swa + 1) : 0;
+      std::vector<float> kr(hd);
+      for (int hh = 0; hh < nh; ++hh) {
+        const int g = hh / (nh / nkv_s);
+        const float* qv = &q[((size_t)t * nh + hh) * hd];
+        for (int u = u0; u <= t; ++u) {
+          const float* kp = &K[((size_t)u * nkv_s + g) * hd];
+          std::copy(kp, kp + hd, kr.begin());
+          f16_round(kr.data(), hd);
+          double s = 0, s16 = 0;
+          for (int i = 0; i < hd; ++i) s += (double)qv[i] * kp[i], s16 += (double)qv[i] * kr[i];
+          smax = std::max(smax, std::fabs(s));
+          dmax = std::max(dmax, std::fabs(s - s16));
+        }
+      }
+      zlog::eprintf("REF_KSTATS layer %d (head %d%s): max |K| %.2f, the last token's largest |score| %.1f, f16 K "
+                    "moves a score by up to %.4f\n", il, hd, swa ? ", sliding" : "", kmax, smax, dmax);
+    }
     std::vector<float> o, gg, uu, dd;
     matmul(p + "attn_output.weight", att, T, o);
     auto pa = vecf(p + "post_attention_norm.weight");
