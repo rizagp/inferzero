@@ -432,8 +432,8 @@ static float gelu_tanh(float x) { return 0.5f * x * (1.0f + std::tanh(0.79788456
 // REF_ATTQ_HD = a head size: only the layers with that head size are rounded (Gemma 4: 512 global, 256 sliding).
 // REF_KF16=1 (2026-12-23): the K rows rounded to f16 after the norm and RoPE, where the engine stores them by default
 // (ARC_G4_KF16); against the plain reference, the KL f16 K costs by itself. REF_KF16_HD = a head size: only those
-// layers' K rows rounded (512 global, 256 sliding). REF_KSTATS=1: a line a layer on stderr, its largest |K|, the
-// last token's largest |score| and how far f16 K rows move its scores
+// layers' K rows rounded (512 global, 256 sliding); REF_KBITS = mantissa bits kept (10: f16). REF_KSTATS=1: a line
+// a layer on stderr, its largest |K|, the last token's largest |score| and how far f16 K rows move its scores
 // round to f16 (nearest even at 10 mantissa bits; the values here stay in f16's range)
 static void f16_round(float* v, int n) {
   for (int i = 0; i < n; ++i) {
@@ -543,7 +543,20 @@ static void gemma4_layers(const std::vector<int>& toks, std::vector<float>& x) {
           rmsnorm(kr, hd, kn.data(), eps);
           rope(kr, t);
           fq_row(kr, hd);
-          if (getenv("REF_KF16") && (!getenv("REF_KF16_HD") || atoi(getenv("REF_KF16_HD")) == hd)) f16_round(kr, hd);
+          if (getenv("REF_KF16") && (!getenv("REF_KF16_HD") || atoi(getenv("REF_KF16_HD")) == hd)) {
+            static const int kb = getenv("REF_KBITS") ? std::clamp(atoi(getenv("REF_KBITS")), 1, 22) : 10;
+            if (kb == 10) {
+              f16_round(kr, hd);
+            } else {  // (REF_KBITS=n: n mantissa bits kept instead of f16's 10, nearest even: the cost's scaling)
+              const uint32_t drop = 23 - kb, half = (1u << (drop - 1)) - 1, mask = ~((1u << drop) - 1);
+              for (int i = 0; i < hd; ++i) {
+                uint32_t u;
+                memcpy(&u, &kr[i], 4);
+                u = (u + half + ((u >> drop) & 1)) & mask;
+                memcpy(&kr[i], &u, 4);
+              }
+            }
+          }
           rmsnorm(&v[((size_t)t * nkv + g) * hd], hd, nullptr, eps);
           fq_row(&v[((size_t)t * nkv + g) * hd], hd, true);
         }
