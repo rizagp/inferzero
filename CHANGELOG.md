@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **NemoChonk's Tekken v15 pre-tokenizer and Mistral v15 chat template.** The tokenizer adds Tekken's pre-tokenization
+  (`pre == "tekken-num3"`: right-aligned digit groups of three, case-aware letter runs, whitespace and punctuation),
+  the Unicode case flags it reads, `ignore_merges`, and `[` special-token heads for the model's control tokens. The
+  native Mistral v15 renderer/parser writes the system prompt, tools, `[MODEL_SETTINGS]` (`reasoning_effort` and a
+  `response_format` JSON schema or `json_object`), merged user/assistant turns, canonical tool arguments, and
+  `[THINK]` / `[TOOL_CALLS]` / `[TOOL_RESULTS]`; rendered text and token ids match `mistral_common` 1.13's goldens.
 - **First step of NemoChonk (Mistral 5 Nano) on the GPU: the text path, checked on a small random model only.** The
   shared layers gained what it needs: three linear residual streams, a DeltaNet with three updates a token, latent
   experts without a gate, and the sparse attention without rotation. Not ready to use: the real file has not run, fast
