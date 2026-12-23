@@ -54,7 +54,10 @@
     std::copy(mw.begin(), mw.end(), a.v);
     int E = hp.n_embd;
     set_args(k, 0, x_, hco_, a, E);
-    size_t gws[2] = {(size_t)E / 8, (size_t)T}, lws[2] = {(size_t)std::min(256, E / 8), 1};
+    size_t gws[2] = {(size_t)E / 8, (size_t)T};
+    size_t lws0 = std::min<size_t>(256, gws[0]);
+    while (gws[0] % lws0) lws0 /= 2;
+    size_t lws[2] = {lws0, 1};
     run("stream_write", k, 2, gws, lws);
   }
   void layer_streams(Layer& L, int T, int Mp) {
