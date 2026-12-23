@@ -14,6 +14,11 @@
 // packed per block against its V scale, as PV_TILE's SB > 1 form. Before, that KV form's prompt attention ran on DP4a
 // on every 16-lane card (#124)
 
+// (this file comes before ops_attn.cl, whose default head size is not defined yet here: a build without -DHD (Qwen4)
+//  read HD as 0 below, so SB = 4 failed the check and the XMX form never built)
+#ifndef HD
+#define HD 256
+#endif
 #if (SB != 1 && SB != HD / 64) || HS > 4
 #error "attn_x: one scale per row (SB = 1) or per 64-dim block (SB = HD / 64), at most 4 q heads per sub-group"
 #endif
