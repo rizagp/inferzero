@@ -20,10 +20,11 @@
 //        the old path for that form. Not where ARC_MOE_W8_INLINE is set (that switch decides then)
 //   slab_gu, slab_dn (1-32) the decoding tile's sub-groups a work-group for gate / up and for down (ARC_MOE_W8I_WY,
 //        where set, for both); slab_min (0-4096) its tokens an expert at least, on average over the chunk
-//   f16  (0 / 1) a two-pass model's (Qwen4's precise mode) expert products of a prompt chunk in one f16 pass on XMX
-//        (gemm_x16.cl moe_x16) where they ran as two int8 passes through decode + GEMM, and where moe_rg's XMX form
-//        took them. Not bit for bit with the int8 passes: KL-checked. A layout's first use is compared with the int8
-//        passes on the chunk's first group of experts, and a form that is off keeps them
+//   f16  (0 / 1) Qwen4's expert products of a prompt chunk in one f16 pass on XMX (gemm_x16.cl moe_x16), in its precise
+//        modes (two int8 passes otherwise) and its fast mode (one), where decode + GEMM or moe_rg's XMX form took
+//        them; its rows from the f32 values. Left out where XMX is off. Not bit for bit with the int8 passes:
+//        KL-checked. A layout's first use is compared with the int8 passes on the chunk's first group of experts, and
+//        a form that is off keeps them
 // A value the plan cannot take is left out with a note. The older switch is its alias and keeps working:
 // ARC_MOE_DN_QIN=0 / 1 (qin).
 #pragma once
@@ -51,7 +52,7 @@ struct MoePlan {
   bool wave = false;  // step 2d, above
   bool slab = false;  // the prompt's decoding tile, above, with its sub-groups and its floor
   int slab_gu = 16, slab_dn = 4, slab_min = 96;
-  bool f16 = false;  // the two-pass experts in one f16 pass, above
+  bool f16 = false;  // Qwen4's prompt experts in one f16 pass, above
 };
 
 // Step 2d's R: of 1, 2 and 4 row groups a sub-group, the one whose launch leaves the least of its last wave idle.

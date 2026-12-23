@@ -212,7 +212,9 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   // (ARC_MOE_PLAN f16, 2026-12-23: such a chunk in one f16 pass on XMX (zero/xe2/engine_moe_xw.h), which runs on
   //  decode + GEMM's tiles: with the key on, these chunks come here whatever this switch and the kind say, and where
   //  moe_rg's XMX form took them)
-  const bool f16k = moe_plan().f16;
+  const bool f16k = moe_f16_on();
+  if (moe_plan().f16 && !f16k && T > 8)
+    moe_plan_skip(hp.hc ? "f16 left out: XMX is off on this GPU" : "f16 left out: a Qwen4 path only");
   const bool q2gemm = q2g && gemm_ok && (!rgx || f16k) && tm == 16 && T >= gemm_min && hp.moe_std && !hp.inkling &&
                       !hp.gemma && gemm::moe_q2_gemm_types(L.ex_type[0], L.ex_type[1]) &&
                       (f16k || (q2gm_env >= 0 ? q2gm_env == 1 : gd.moe_q2_gemm));
@@ -232,7 +234,7 @@ gemm::Plan plan_experts(const Layer& L, int T) {
     const int v = atoi(e);
     return v >= 1 && v <= 3 ? v : v != 0 ? 1 : 0;
   }();
-  const int q2dn_mode = q2dn_env >= 0 ? q2dn_env : gd.moe_q2_down;
+  const int q2dn_mode = q2dn_env >= 0 ? q2dn_env : f16k ? 3 : gd.moe_q2_down;  // (f16: every down type it can take)
   const int q2dn_form = q2gemm ? gemm::moe_q2_down_form(L.ex_type[2], q2dn_mode) : 0;
   const bool q2dn = q2dn_form == 2 || (q2dn_form == 1 && msum_);
   x.q2dn = q2dn;
@@ -276,7 +278,10 @@ gemm::Plan plan_experts(const Layer& L, int T) {
                   moe_group_);
   // (ARC_MOE_GEMM_Q8=1: a layer with Q8_0 gate / up at every chunk size, above moe_gemm_part_ok)
   const bool q8_rg = gemm_ok && gemm::moe_q8_rg(L.ex_type[0], L.ex_type[1], moe_gemm_q8());
-  const bool rgx_takes = rgx && !(f16k && q2gemm);  // (ARC_MOE_PLAN f16: such a chunk stays on decode + GEMM's tiles)
+  // (ARC_MOE_PLAN f16 in the fast mode: the chunks decode + GEMM takes, one int8 pass otherwise; and such a chunk of
+  //  either mode stays on its tiles where moe_rg's XMX form would take it)
+  const bool f16_one = f16k && !q2on && gemm_ok && !q8_rg && tm == 16 && T >= gemm_min && T >= rg_max && hp.moe_std;
+  const bool rgx_takes = rgx && !(f16k && q2gemm) && !f16_one;
   const bool use_rg = !ink_g && rg_ok && (rgx_takes || (q2g && !q2gemm) || (gemm_ok && T < rg_max) || q8_rg ||
                                           (g4 && !gemm_ok && g4_rg_gu) || (tp_moe() && tp_rg_gu));
   // (a two-pass chunk whose gate / up stay on moe_rg all the same (gemm_min to rg_max: 1,152-1,279 rows on discrete
@@ -284,7 +289,9 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  without Q2F reads the values' plane only: one pass, silently (q2-down's default, 2026-12-23))
   const bool q2dn_on = q2dn && !use_rg;
   if (use_rg) x.q2gemm = false, x.q2dn = false, x.q2dn_mins = false;
-  x.f16 = f16k && x.q2gemm;
+  x.f16 = (f16k && x.q2gemm) || f16_one;
+  // (fast: a Q4_K / Q5_K down decoded with its mins, as the precise mode's, not requantized without them)
+  if (f16_one && msum_) x.q2dn_mins = gemm::moe_q2_down_form(L.ex_type[2], 1) == 1;
   // (ARC_INK_DOWN_TILE, 2026-11-29: Inkling 2's down projection of prompt chunks per tile (moe_down_q) instead of
   //  moe_rg. NVFP4 experts are then read exactly per 16 in the down projection too (moe_rg folds per 32): another
   //  rounding. The laptop's 125H, UD-IQ4_XS (NVFP4 experts in layers 0-19), 2026-12-01: pp512 67.5 -> 96.4 (+43 %),
@@ -323,7 +330,7 @@ gemm::Plan plan_experts(const Layer& L, int T) {
                   moe_rg_tm_want());
   const bool ink_dn = ink_g && !ink_rgd && ink_gemm_part_ok(L, 2) && Fp % 256 == 0;
   const bool rg_down = ink_rgd || (!ink_dn && !down_tile && rg_ok && !q2dn_on &&
-                                   (rgx || q2g || T < rg_max || !gemm_ok || q8_rg));
+                                   (rgx_takes || q2g || T < rg_max || !gemm_ok || q8_rg));
   const bool use_gemm = !use_rg && gemm_ok && tm == 16 && T >= gemm_min;
   // (ARC_MOE_GEMM_PAD: gate / up alone through decode + GEMM, padded experts; their down stays on moe_rg, rg_down)
   const bool use_gemm_gu = use_gemm || ink_g ||
@@ -1139,7 +1146,9 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
                    ? &mf16_state_[((uint32_t)gqt << 2) | (uint32_t)i]
                    : nullptr;
     if (fst && *fst == 0 && !moe_f16_builds(gqt)) *fst = -1;
-    bool f16 = fst && *fst == 1 && moe_f16_act(i == 2, i == 2 ? slots_ : Mp, K, f16_src);
+    // (the rows it reads: the chunk's tokens, or their slots)
+    const int frows = i == 2 ? x.n : cur_T_, facc = i == 1 ? 2 : 0;
+    bool f16 = fst && *fst == 1 && moe_f16_act(i == 2, frows, K, f16_src);
     const bool fchk = fst && *fst == 0;
     if (f16 || fchk) w8i = false, chk = false;
     cl_kernel kw = w8i ? moe_gemm_w8i_kernel(L, i, gqt, gxmx, lean, dmin, K, wyi, w8_reg ? x.w8i_nt : 0, slab)
@@ -1157,7 +1166,7 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
     for (int gi = fchk ? -1 : 0; gi * G < NE; ++gi) {
       const int e0 = gi < 0 ? 0 : gi * G;
       const bool fcheck = gi < 0;  // (the f16 pass's first use: group 0 on the int8 passes, and compared)
-      if (fchk && gi == 0) f16 = *fst == 1 && moe_f16_act(i == 2, i == 2 ? slots_ : Mp, K, f16_src);
+      if (fchk && gi == 0) f16 = *fst == 1 && moe_f16_act(i == 2, frows, K, f16_src);
       if (only_e0 >= 0 && e0 != only_e0) continue;
       if ((!w8i || chk) && (what & 1)) {  // (the decoding tile has no decode_w8 before it; its check's reference has)
         if (xc_)
@@ -1174,13 +1183,17 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
       //  after both, as moe_rg does)
       if (x.q2gemm && i == 2 && !x.q2dn) throw std::logic_error("moe_gemm: a two-pass model's down projection (moe_rg's)");
       if (f16) {  // (one pass: gate into mh_, then silu(gate) x up into it; down into my_)
-        moe_f16_tile(L, i, gqt, i == 2 ? my_ : mh_, N, K, ldc, i == 1 ? 2 : 0, e0, e1, ny, mwy, x.tm);
+        moe_f16_tile(L, i, gqt, i == 2 ? my_ : mh_, N, K, ldc, facc, e0, e1, ny, mwy, x.tm);
         continue;
       }
       // (the first use's check: the int8 passes' output, as it is before them)
-      cl_mem fint = i == 2 ? my_ : i == 1 ? mh2_ : mh_;
-      const size_t fbytes = (size_t)slots_ * ldc * 4;
+      // (one pass: the up tile writes silu(gate) x up over the gate, put back after the check: group 0 runs again)
+      cl_mem fint = i == 2 ? my_ : i == 1 && x.q2gemm ? mh2_ : mh_;
+      const size_t fbytes = (size_t)x.n * ldc * 4;
       cl_mem fcopy = fcheck ? moe_f16_copy(fint, fbytes) : nullptr;
+      std::vector<uint8_t> fgate(fcheck && i == 1 && !x.q2gemm ? fbytes : 0);
+      if (!fgate.empty())
+        CL_CHECK(clEnqueueReadBuffer(cl_.queue, fint, CL_TRUE, 0, fbytes, fgate.data(), 0, nullptr, nullptr));
       for (int ps = 0; ps < (x.q2gemm ? 2 : 1); ++ps) {
         // (the down's second pass: the residual rows moe_quant wrote at q2m_hq_ / q2m_sc_, and their sums)
         // (ARC_MOE_SEG's second step: a kept chunk's rows, its residual at its set's offsets, moe_b_)
@@ -1241,9 +1254,12 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
           launch(w8i, c);
         }
       }
-      if (fcheck)
-        *fst = moe_f16_check(L, i, gqt, fint, fcopy, fbytes, i == 2 ? slots_ : Mp, N, K, ldc, e0, e1, ny, mwy, x.tm,
-                             f16_src);
+      if (fcheck) {
+        *fst = moe_f16_check(L, i, gqt, fint, fcopy, fbytes, frows, N, K, ldc, x.q2gemm ? 0 : facc, e0, e1, ny, mwy,
+                             x.tm, x.q2gemm, f16_src);
+        if (!fgate.empty())
+          CL_CHECK(clEnqueueWriteBuffer(cl_.queue, fint, CL_TRUE, 0, fbytes, fgate.data(), 0, nullptr, nullptr));
+      }
     }
     if (x.q2gemm && i == 1 && (what & 4) && !f16) {
       cl_kernel g = kernel("moe", "-DNE=" + std::to_string(NE) + " -DNU=" + std::to_string(hp.n_expert_used) +

@@ -256,7 +256,7 @@ struct ExpertParams {
   // slab: 256 registers, its first launch per form checked against decode_w8 + the tile)
   int w8i_wy_dn = 8;
   bool slab = false;
-  // a two-pass chunk's products through moe_gemm in one f16 pass on XMX (ARC_MOE_PLAN f16, zero/xe2/engine_moe_xw.h)
+  // Qwen4's prompt products through moe_gemm in one f16 pass on XMX (ARC_MOE_PLAN f16, zero/xe2/engine_moe_xw.h)
   bool f16 = false;
   // ... into registers, a superblock at a time for w8i_nt tiles (gemm.cl -DW8I_REG, ARC_MOE_XUNPACK, _NT)
   bool w8i_reg = false;

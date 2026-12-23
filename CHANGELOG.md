@@ -2,15 +2,16 @@
 
 ## Unreleased
 
-- **Opt-in, `ARC_MOE_PLAN=f16=1`: a two-pass model's expert products of a prompt chunk in one f16 pass on XMX.**
-  Qwen4's precise mode keeps every activation as two int8 rows (the values and their residual), so its expert tiles
-  ran every product twice, the down projection's types with mins on DP4a. The new kernels (`gemm_x16.cl`:
-  `act_half2`, `moe_x16`, at 16 lanes and at 8) write a chunk's rows as f16 once, decode the weights to f16 with their
-  scales applied, and sum each row in one DPAS accumulator: one pass, and no launch for silu(gate) x up. Not bit for
-  bit with the int8 passes: a layout's first use is compared with them on the chunk's first group of experts (within
-  1 %, every value finite), and a form that is off, a kernel that does not build or a buffer with no room keeps the
-  int8 passes, with a line. Extra GPU memory while it is on: a chunk's rows as f16 (2 bytes a value: the layer's
-  input and the experts' h). Off on every GPU kind: its accuracy and speed are still to be measured on the cards.
+- **Opt-in, `ARC_MOE_PLAN=f16=1`: Qwen4's expert products of a prompt chunk in one f16 pass on XMX, in the precise
+  modes and the fast one.** The precise modes keep every activation as two int8 rows (the values and their residual),
+  so their expert tiles run every product twice, the down projection's types with mins on DP4a; the fast mode runs
+  one int8 pass. The new kernels (`gemm_x16.cl`: `act_rows16`, `moe_x16`, at 16 lanes and at 8) write a chunk's rows
+  as f16 straight from their f32 values, decode the weights to f16 with their scales applied, and sum each row in one
+  DPAS accumulator. Not bit for bit with the int8 passes: a layout's first use is compared with them on the chunk's
+  first group of experts, and a form that is off, a kernel that does not build or a buffer with no room keeps the
+  int8 passes, with a line. Left out, with a line, where XMX is off. Extra GPU memory while it is on: a chunk's rows
+  as f16 (2 bytes a value: the layer's input and the experts' h). Generation is unchanged (prompt chunks only). Off
+  on every GPU kind: its accuracy and speed are still to be measured on the cards.
 - **Every GPU that Linux runs on the i915 kernel driver sends a token's kernels in recorded lists by default
   (`ARC_BATCH=64`), whatever its kind.** Until now: Alchemist, the Arc 140T, and since earlier today Meteor / Arrow
   Lake iGPUs. The cost that batching removes is i915's call for each kernel sent, the same on every GPU. Measured on

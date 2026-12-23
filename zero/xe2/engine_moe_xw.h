@@ -140,17 +140,20 @@
     zlog::eprintf("inferzero: moe_rg on XMX for %s experts%s: %s\n", ggml_type_name(type), key & 1 ? " (situ)" : "",
                   same ? "the same results as DP4a bit for bit" : "DIFFERS from DP4a: DP4a kept for this type (please report)");
   }
-  // ---- A two-pass model's expert products of a prompt chunk in one f16 pass (kernels/gemm_x16.cl: act_half2 and
-  // moe_x16; ARC_MOE_PLAN f16=1, opt-in until a card's A B B A and its KL measure it).
-  // Why: Qwen4's precise mode keeps 15 bits of every activation as two int8 rows (the values and their residual), so
+  // ---- Qwen4's expert products of a prompt chunk in one f16 pass (kernels/gemm_x16.cl: act_rows16 and moe_x16;
+  // ARC_MOE_PLAN f16=1, opt-in until a card's A B B A and its KL measure it). Prompt chunks only: a token's experts
+  // are as before.
+  // Why: the precise mode keeps 15 bits of every activation as two int8 rows (the values and their residual), so
   // its expert tiles run every product twice, and the down projection's types with mins on DP4a. f16 keeps 11 bits in
-  // one number: the rows as f16 (act_half2), the decoded weights as f16 with their scales applied, one DPAS
-  // accumulator per 8 slots over the whole row. One pass, on XMX, and no silu(gate) x up launch (fused, as one-pass
-  // models have it).
+  // one number: the rows as f16, straight from the f32 values (the mixer's block input hco_, the slots' h mh_), the
+  // decoded weights as f16 with their scales applied, one DPAS accumulator per 8 slots over the whole row.
+  // One pass, on XMX, and no silu(gate) x up launch (fused, as one-pass models have it). The fast mode's one int8
+  // pass keeps 7 bits: there f16 is for its accuracy.
   // The results are not the int8 passes' bit for bit. A layout's first use for a matrix runs the chunk's first group
   // of experts on the int8 passes and its f16 pass into a copy of the output, and the two are compared
   // (moe_f16_check): f16 from there on, or the int8 passes kept, with a line. A kernel that does not build and a
-  // buffer with no room keep the int8 passes too. On a GPU without XMX the DPAS is emulated (tests: slow).
+  // buffer with no room keep the int8 passes too. Where XMX is off the key is left out; ARC_MOE_XEMU runs it with the
+  // DPAS emulated (tests: slow).
   cl_mem mf16_ah_[2] = {nullptr, nullptr}, mf16_rs_[2] = {nullptr, nullptr};  // (0: gate / up's rows, 1: down's)
   size_t mf16_ah_bytes_[2] = {0, 0}, mf16_rs_bytes_[2] = {0, 0};
   std::map<uint32_t, int> mf16_state_;  // (per layout and matrix: 0 not checked yet, 1 f16, -1 the int8 passes)
@@ -160,20 +163,25 @@
     MoeF16Throws() { zrt::oom_throws = true; }
     ~MoeF16Throws() { zrt::oom_throws = was; }
   };
+  // whether the key applies here: Qwen4 (its rows' f32 values), XMX on or emulated
+  bool moe_f16_on() const { return moe_plan().f16 && hp.hc && (moe_f16_xmx() || moe_xemu()); }
+  bool moe_f16_xmx() const { return xmx_ && (!cl_.sg8 || moe_x8_ok_); }
   // whether moe_gemm's matrix i of this chunk is one the f16 pass takes (other: a form it has no kernel for)
   bool moe_f16_takes(const gemm::ExpertParams& x, int i, int gqt, bool other, int N, int K, int what,
                      int only_e0) const {
-    return x.f16 && x.q2gemm && (i < 2 || x.q2dn) && gqt >= 100 && gqt <= 103 && !other && N % 16 == 0 &&
+    return x.f16 && (i < 2 || !x.q2gemm || x.q2dn) && gqt >= 100 && gqt <= 103 && !other && N % 16 == 0 &&
            K % 256 == 0 && what == 7 && only_e0 < 0 && !moe_b_;
   }
   cl_kernel moe_f16_kernel(int gqt) {
     return kernel("x16", "-cl-intel-256-GRF-per-thread -DX16_MOE -DX16_TM=16 -DQTYPE=" + std::to_string(gqt) +
-                             (cl_.xmx ? "" : " -DX16_EMU") + (cl_.sg8 ? " -DX16_SG8" : ""),
+                             (moe_f16_xmx() ? "" : " -DX16_EMU") + (cl_.sg8 ? " -DX16_SG8" : ""),
                   "moe_x16");
   }
-  cl_kernel moe_f16_act_kernel() { return kernel("x16", "-DACT_ONLY -DACT_PLANES", "act_half2"); }
+  cl_kernel moe_f16_act_kernel() { return kernel("x16", "-DACT_ONLY -DACT_F32", "act_rows16"); }
   // its two kernels built (a layout's first use): false, with a line, where one does not build
   bool moe_f16_builds(int gqt) {
+    struct Soft { bool& f; bool was; ~Soft() { f = was; } } soft{cl_.soft_fail, cl_.soft_fail};
+    cl_.soft_fail = true;  // (a failed build throws, it does not end the process)
     try {
       return moe_f16_act_kernel() && moe_f16_kernel(gqt);
     } catch (const std::exception& e) {
@@ -181,8 +189,9 @@
       return false;
     }
   }
-  // the chunk's rows as f16: gate / up's (the layer's input, Mp rows) or down's (h, a row per slot). src: which of
-  // them the buffers hold for this moe_gemm call (-1 none yet), so gate and up share one launch. false: no room
+  // the chunk's rows as f16: gate / up's (the layer's input, a row per token) or down's (h, a row per slot).
+  // src: which of them the buffers hold for this moe_gemm call (-1 none yet), so gate and up share one launch.
+  // false: no room
   bool moe_f16_act(bool down, int rows, int K, int& src) {
     const int w = down ? 1 : 0;
     if (src == w) return true;
@@ -214,13 +223,11 @@
       }
     }
     cl_kernel k = moe_f16_act_kernel();
-    cl_mem a = down ? mhq_ : aq_, s = down ? mhsc_ : asc_;
-    cl_mem a2 = down ? from(mhq_, q2m_hq_) : from(aq_, q2_aq_), s2 = down ? from(mhsc_, q2m_sc_) : from(asc_, q2_sc_);
-    int M = rows, KK = K;
-    set_args(k, 0, a, s, a2, s2, M, KK, mf16_ah_[w], mf16_rs_[w]);
+    int KK = K;
+    set_args(k, 0, down ? mh_ : hco_, KK, mf16_ah_[w], mf16_rs_[w]);
     size_t gws[2] = {256, (size_t)rows}, lws[2] = {256, 1};
-    // (--prof's bytes: the two int8 rows and their scales read, the f16 row and its factor written)
-    launch_bytes(2ull * rows * (K + K / 32 * 4) + (uint64_t)rows * K * 2 + (uint64_t)rows * 4);
+    // (--prof's bytes: the f32 row read, the f16 row and its factor written)
+    launch_bytes((uint64_t)rows * K * 6 + (uint64_t)rows * 4);
     run("moe_f16_act", k, 2, gws, lws);
     src = w;
     return true;
@@ -235,11 +242,11 @@
              swt_, us);
     size_t gws[2] = {(size_t)N, ny}, lws[2] = {16, (size_t)wy};
     // (--prof's bytes: the int8 tile's, a slot's row f16 (2 K bytes and its factor) where that one counts K and a
-    //  scale per 32. Its products are f16 on XMX: no operations counted against the int8 peak)
+    //  scale per 32. Its products count against the f16 peak)
     const ProfX p = prof_x(tm, e0, e1);
     if (p.known)
-      launch_bytes(prof_x_bytes(p, N, K, (uint64_t)K + (uint64_t)(K / 256) * w8_hdr_bytes(gqt), acc) +
-                   p.slots * (uint64_t)(K - K / 8));
+      launch_flops(prof_x_bytes(p, N, K, (uint64_t)K + (uint64_t)(K / 256) * w8_hdr_bytes(gqt), acc) +
+                       p.slots * (uint64_t)(K - K / 8), prof_x_ops(p, N, K), moe_f16_xmx());
     launch_tag(L.ex_type[i], i == 2 ? "down" : i == 1 ? "up" : "gate");
     run(i == 2 ? "moe_down" : "moe_gateup", k, 2, gws, lws);
   }
@@ -259,10 +266,11 @@
   }
   // The first use's check, after the int8 passes wrote the first group's rows into C: the f16 pass into sc (C's
   // copy from before them), then both read back. Passed: every f16 value finite, and over the values that differ
-  // the f16 results within 1 % of the int8 passes' (the root of the squared differences' sum against the squares'
-  // sum; two roundings of the same products differ by about 0.01 %, a wrong kernel by about 100 %). 1 passed, -1 not
+  // the f16 results within 1 % of two int8 passes' and 10 % of one's (two: the precise modes; one int8 pass's own
+  // rounding is far larger), as the root of the squared differences' sum against the squares' sum; a wrong kernel
+  // is off by about 100 %. 1 passed, -1 not
   int moe_f16_check(Layer& L, int i, int gqt, cl_mem C, cl_mem sc, size_t cbytes, int rows, int N, int K, int ldc,
-                    int e0, int e1, size_t ny, int wy, int tm, int& src) {
+                    int acc, int e0, int e1, size_t ny, int wy, int tm, bool two, int& src) {
     zrt::LaunchReal real_;  // (run for real under runz --spill-dry: zero/clrt.h)
     const char* what = i == 2 ? "down" : i == 1 ? "up" : "gate";
     struct Release {
@@ -277,7 +285,7 @@
       return -1;
     }
     if (!moe_f16_act(i == 2, rows, K, src)) return -1;
-    moe_f16_tile(L, i, gqt, sc, N, K, ldc, 0, e0, e1, ny, wy, tm);
+    moe_f16_tile(L, i, gqt, sc, N, K, ldc, acc, e0, e1, ny, wy, tm);
     std::vector<float> a(cbytes / 4), b(cbytes / 4);
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, C, CL_TRUE, 0, cbytes, a.data(), 0, nullptr, nullptr));
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, sc, CL_TRUE, 0, cbytes, b.data(), 0, nullptr, nullptr));
@@ -291,8 +299,8 @@
       num += d * d, den += (double)a[j] * a[j], differ++;
     }
     const double rel = den > 0 ? std::sqrt(num / den) : num > 0 ? 1.0 : 0.0;
-    const bool ok = finite && rel < 0.01;
-    const char* form = !cl_.xmx ? ", DPAS emulated" : cl_.sg8 ? ", 8 lanes" : "";
+    const bool ok = finite && rel < (two ? 0.01 : 0.1);
+    const char* form = !moe_f16_xmx() ? ", DPAS emulated" : cl_.sg8 ? ", 8 lanes" : "";
     if (ok)
       LOG_INF("inferzero: the f16 expert pass's %s (layout %d%s): within %.4f %% of the int8 passes (%zu values): f16 "
               "from here on\n", what, gqt, form, rel * 100, differ);

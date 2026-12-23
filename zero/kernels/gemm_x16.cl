@@ -13,7 +13,7 @@
 // (rs[m]) so every value is within +-127: no f16 overflow whatever the activations. The GEMM multiplies rs[m] back.
 // Weights are decoded times 16 (WSCALE): weights down to ~4e-6 stay normal f16 (DPAS may flush subnormals), and up to
 // ~4000 do not overflow (256 before: a weight of 256 or more became inf, and its column NaN).
-// -DACT_ONLY: act_half alone (built without the GEMM); with -DACT_PLANES, act_half2 too.
+// -DACT_ONLY: act_half alone (built without the GEMM); with -DACT_F32, act_rows16 too.
 // -DX16_MOE: moe_x16, the MoE experts' form, in place of gemm_x16 (below).
 // -DX16_EMU: DPAS emulated with shuffles (tests on GPUs without XMX: same products, f32 sums in another order).
 // -DX16_SG8 (GPUs whose DPAS takes 8-lane sub-groups: Arrow Lake H, Arc 140T; ARC_X16=1): the same GEMM at 8 lanes, the
@@ -53,30 +53,26 @@ __kernel void act_half(__global const char* restrict aq, __global const float* r
   }
 }
 
-#ifdef ACT_PLANES
-// act_half2: a two-pass model's activation rows (the values' int8 rows aq with their scales asc, and their residual's,
-// aq2 / asc2: a scale per 32 values, [K / 32][M]) to f16, q s + q2 s2, divided by the row's bound so every value is
-// within +-X16_AMAX: no f16 overflow whatever the activations, and values down to 1e-6 of the row's largest stay
-// normal f16. rs[m]: the row's factor back, which the expert GEMM (moe_x16) multiplies in.
+#ifdef ACT_F32
+// act_rows16: M rows of K f32 values to f16, divided by the row's bound so every value is within +-X16_AMAX: no f16
+// overflow whatever the activations, and values down to 1e-6 of the row's largest stay normal f16. rs[m]: the row's
+// factor back, which the expert GEMM (moe_x16) multiplies in.
 // grid (256, M), local (256, 1): one work-group per row
 #define X16_AMAX 64.0f
-__kernel void act_half2(__global const char* restrict aq, __global const float* restrict asc,
-                        __global const char* restrict aq2, __global const float* restrict asc2, int M, int K,
-                        __global half* restrict ah, __global float* restrict rs) {
-  const int m = get_group_id(1), lid = get_local_id(0), nb = K / 32;
-  float mx = 0.0f;
-  for (int b = lid; b < nb; b += 256) mx = fmax(mx, fabs(asc[(size_t)b * M + m]) + fabs(asc2[(size_t)b * M + m]));
-  mx = work_group_reduce_max(mx);
-  const float inv = mx > 0.0f ? X16_AMAX / (127.0f * mx) : 0.0f;
-  if (lid == 0) rs[m] = mx * (127.0f / X16_AMAX);
-  __global const char* ap = aq + (size_t)m * K;
-  __global const char* ap2 = aq2 + (size_t)m * K;
+__kernel void act_rows16(__global const float* restrict a, int K, __global half* restrict ah,
+                         __global float* restrict rs) {
+  const int m = get_group_id(1), lid = get_local_id(0);
+  __global const float* ap = a + (size_t)m * K;
   __global half* hp = ah + (size_t)m * K;
+  float mx = 0.0f;
   for (int k = lid * 4; k < K; k += 1024) {
-    const float s = asc[(size_t)(k / 32) * M + m] * inv, s2 = asc2[(size_t)(k / 32) * M + m] * inv;
-    const float4 v = fma(convert_float4(vload4(0, ap + k)), (float4)(s), convert_float4(vload4(0, ap2 + k)) * s2);
-    vstore_half4_rte(v, 0, hp + k);
+    const float4 v = fabs(vload4(0, ap + k));
+    mx = fmax(mx, fmax(fmax(v.s0, v.s1), fmax(v.s2, v.s3)));
   }
+  mx = work_group_reduce_max(mx);
+  const float inv = mx > 0.0f ? X16_AMAX / mx : 0.0f;
+  if (lid == 0) rs[m] = mx * (1.0f / X16_AMAX);
+  for (int k = lid * 4; k < K; k += 1024) vstore_half4_rte(vload4(0, ap + k) * inv, 0, hp + k);
 }
 #endif
 
@@ -144,10 +140,10 @@ inline int2 x16_dec(uint w, float s, float mn) {
 
 #ifdef X16_MOE
 // moe_x16: a MoE layer's expert products of a prompt chunk in one f16 pass (zero/xe2/engine_moe_xw.h, ARC_MOE_PLAN
-// f16=1), for the two-pass models (Qwen4's precise mode), whose int8 tiles run every product twice, on the values
-// and on their residual. Here a slot's row is f16 (act_half2: values + residual, 11 bits of each number kept where
-// one int8 pass keeps 7), the decoded weights are f16 with their scales applied, and one DPAS accumulator per 8 slots
-// runs over the whole row: one pass, on XMX.
+// f16=1), for the models whose mixer leaves the layer's input in f32 (Qwen4): the int8 tiles run every product twice
+// in its precise mode, on the values and on their residual, and once in its fast mode. Here a slot's row is f16
+// (act_rows16, from the f32 values: 11 bits of each number where an int8 pass keeps 7), the decoded weights
+// are f16 with their scales applied, and one DPAS accumulator per 8 slots runs over the whole row: one pass, on XMX.
 // The tiles and the launch are the int8 expert tile's (gemm.cl -DMOE_TILES): tile t = (expert, first slot, slots <=
 // 16) in tiles, the experts' tiles from tstart; a slot's activation row is rowmap[slot] (gate / up: its token) or the
 // slot itself (down); rowscale: the slot's routing weight (down). accumulate 2: C holds the gate projection, the

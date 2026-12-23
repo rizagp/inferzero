@@ -44,8 +44,8 @@ its row's status column changes (old default, both, new default, old deleted), w
 | `gemm.cl` | `gemm` | Phase 1 wraps; Phase 2 (27B pilot) | dense GEMM strategies (`tile_dp4a`, `tile_xmx16`), the W8 / H8 GEMM forms | golden (laptop: DP4a, H8 on the 4B / 9B), gemm_check; XMX: contributors | old default |
 | `gemm_x16.cl` | `act_half` | Phase 2 | `tile_f16` (or deleted if it never beats int8); `act_half` its prologue | contributors (140T) | old default |
 | `gemm_x16.cl` | `gemm_x16` | Phase 2 | `tile_f16` (or deleted if it never beats int8); `act_half` its prologue | contributors (140T) | old default |
-| `gemm_x16.cl` | `act_half2` | Phase 2 | a two-pass chunk's activation rows as f16 in front of `moe_x16` (`ARC_MOE_PLAN=f16=1`) | owners of XMX cards (KL, A B B A) | opt-in |
-| `gemm_x16.cl` | `moe_x16` | Phase 2 | a two-pass model's expert products of a prompt chunk in one f16 pass on XMX, 16 and 8 lanes (`zero/xe2/engine_moe_xw.h`, `ARC_MOE_PLAN=f16=1`) | owners of XMX cards (KL, A B B A) | opt-in |
+| `gemm_x16.cl` | `act_rows16` | Phase 2 | a chunk's f32 activation rows as f16 in front of `moe_x16` (`ARC_MOE_PLAN=f16=1`) | owners of XMX cards (KL, A B B A) | opt-in |
+| `gemm_x16.cl` | `moe_x16` | Phase 2 | Qwen4's expert products of a prompt chunk in one f16 pass on XMX, precise and fast, 16 and 8 lanes (`zero/xe2/engine_moe_xw.h`, `ARC_MOE_PLAN=f16=1`) | owners of XMX cards (KL, A B B A) | opt-in |
 | `gemm_x8.cl` | `gemm_x8` | Phase 2 (8-lane XMX: the 140T, Alchemist) | `tile_xmx8` strategy | contributors (140T, A770), gemm_check | old default |
 | `gemm_xw.cl` | `gemm_xw` | Phase 2 (discrete / 140T) | `wide_h8r` strategy | contributors (B-series, 140T, A770), xw_peak | old default |
 | `gemm_xw8.cl` | `gemm_xw8` | Phase 2 (discrete / 140T) | `wide_h8r` strategy | contributors (B-series, 140T, A770), xw_peak | old default |
