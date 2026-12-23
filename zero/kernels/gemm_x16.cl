@@ -28,6 +28,9 @@
 #define X16_TM 32  // tokens per sub-group: X16_TM / 8 accumulators
 #endif
 #define NRG (X16_TM / 8)
+// (a weight of 4,094 or more would overflow, one under 3.8e-6 is subnormal. Qwen4 UD-IQ4_XS, all 123 expert matrices:
+//  the largest 2.69, 0.003 % of the non-zero ones under 3.8e-6, 0.009 % in the worst matrix; 2026-12-23. Nothing checks
+//  this at load: a file far outside it would need that before the f16 pass is a default)
 #define WSCALE 16.0f
 
 #define SC32 (QTYPE & 1)
