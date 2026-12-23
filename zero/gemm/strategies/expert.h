@@ -290,6 +290,15 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   const bool q2dn_on = q2dn && !use_rg;
   if (use_rg) x.q2gemm = false, x.q2dn = false, x.q2dn_mins = false;
   x.f16 = (f16k && x.q2gemm) || f16_one;
+  // (said once each: a chunk or matrix that stays on int8 with the key on, so a timing is not taken for f16's)
+  if (f16k && T > 8 && T < std::max(gemm_min, q2on ? 0 : rg_max))
+    moe_plan_skip("f16: chunks under " + std::to_string(std::max(gemm_min, q2on ? 0 : rg_max)) +
+                  " tokens stay on the int8 route");
+  else if (f16k && T > 8 && !x.f16)
+    moe_plan_skip("f16 not taken: a layer's gate / up types or tile (" + std::string(ggml_type_name(L.ex_type[0])) +
+                  " / " + ggml_type_name(L.ex_type[1]) + "): int8");
+  else if (x.f16 && x.q2gemm && !x.q2dn)
+    moe_plan_skip("f16 not taken: a " + std::string(ggml_type_name(L.ex_type[2])) + " down projection: int8");
   // (fast: a Q4_K / Q5_K down decoded with its mins, as the precise mode's, not requantized without them)
   if (f16_one && msum_) x.q2dn_mins = gemm::moe_q2_down_form(L.ex_type[2], 1) == 1;
   // (ARC_INK_DOWN_TILE, 2026-11-29: Inkling 2's down projection of prompt chunks per tile (moe_down_q) instead of
@@ -1145,6 +1154,9 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
     int* fst = moe_f16_takes(x, i, gqt, ink_up || xw8 || Fp != F, N, K, what, only_e0)
                    ? &mf16_state_[((uint32_t)gqt << 2) | (uint32_t)i]
                    : nullptr;
+    if (x.f16 && !fst)
+      moe_plan_skip("f16 not taken: the " + std::string(i == 2 ? "down" : i == 1 ? "up" : "gate") + " of layout " +
+                    std::to_string(gqt) + (what != 7 || moe_b_ ? " (ARC_MOE_SEG)" : "") + ": int8");
     if (fst && *fst == 0 && !moe_f16_builds(gqt)) *fst = -1;
     // (the rows it reads: the chunk's tokens, or their slots)
     const int frows = i == 2 ? x.n : cur_T_, facc = i == 1 ? 2 : 0;

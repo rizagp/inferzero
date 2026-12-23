@@ -55,8 +55,8 @@ __kernel void act_half(__global const char* restrict aq, __global const float* r
 
 #ifdef ACT_F32
 // act_rows16: M rows of K f32 values to f16, divided by the row's bound so every value is within +-X16_AMAX: no f16
-// overflow whatever the activations, and values down to 1e-6 of the row's largest stay normal f16. rs[m]: the row's
-// factor back, which the expert GEMM (moe_x16) multiplies in.
+// overflow whatever the activations, and values down to 1e-6 of the row's largest stay normal f16 (6.1e-5 and up).
+// rs[m]: the row's factor back, which the expert GEMM (moe_x16) multiplies in.
 // grid (256, M), local (256, 1): one work-group per row
 #define X16_AMAX 64.0f
 __kernel void act_rows16(__global const float* restrict a, int K, __global half* restrict ah,
@@ -70,8 +70,9 @@ __kernel void act_rows16(__global const float* restrict a, int K, __global half*
     mx = fmax(mx, fmax(fmax(v.s0, v.s1), fmax(v.s2, v.s3)));
   }
   mx = work_group_reduce_max(mx);
-  const float inv = mx > 0.0f ? X16_AMAX / mx : 0.0f;
-  if (lid == 0) rs[m] = mx * (1.0f / X16_AMAX);
+  // (a row under 1e-30 throughout counts as zeros: X16_AMAX / mx would leave f32's range)
+  const float inv = mx > 1e-30f ? X16_AMAX / mx : 0.0f;
+  if (lid == 0) rs[m] = mx > 1e-30f ? mx * (1.0f / X16_AMAX) : 0.0f;
   for (int k = lid * 4; k < K; k += 1024) vstore_half4_rte(vload4(0, ap + k) * inv, 0, hp + k);
 }
 #endif
