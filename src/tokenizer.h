@@ -12,7 +12,8 @@
 #include <vector>
 
 namespace uni {
-enum : uint16_t { NUMBER = 0x02, LETTER = 0x04, MARK = 0x10, PUNCT = 0x20, SYMBOL = 0x40 };
+enum : uint16_t { NUMBER = 0x02, LETTER = 0x04, MARK = 0x10, PUNCT = 0x20, SYMBOL = 0x40,
+                  LOWERCASE = 0x0200, UPPERCASE = 0x0400, TITLECASE = 0x1000 };
 
 inline uint16_t flags(uint32_t cp) {
   const size_t n = sizeof(kUniRangeStart) / sizeof(kUniRangeStart[0]);
@@ -86,8 +87,12 @@ class Tokenizer {
     // Inkling 2 (llama.cpp: pre "inkling2" = GPT-4o's split, ignore_merges, no BOS): pretokenize_gpt4o, and a word
     // that is a token as a whole is that token, before any merge
     gpt4o_ = pre == "inkling2";
+    // NemoChonk / Mistral 5 Nano (llama.cpp pre "tekken-num3"): Tekken v15 split with right-aligned digit groups of
+    // three; "tekken" / "pixtral" are the original Tekken split, one digit per word. llama.cpp sets ignore_merges on.
+    tekken_num3_ = pre == "tekken-num3";
+    tekken_ = tekken_num3_ || pre == "tekken" || pre == "pixtral";
     // (Qwen4, llama.cpp's pre "qwen4": Qwen3.5's split (pretokenize, the default) with ignore_merges, as Inkling's)
-    ignore_merges_ = gpt4o_ || pre == "qwen4";
+    ignore_merges_ = gpt4o_ || pre == "qwen4" || tekken_;
     // (Muse Glimmer has the same split with a BOS, tokenizer.ggml.add_bos_token true: llama.cpp takes the file's key;
     //  Inkling 2's files say false)
     if (gpt4o_ && f.get_int("tokenizer.ggml.add_bos_token", 0) == 0) bos = -1;
@@ -110,6 +115,17 @@ class Tokenizer {
     uni::utf8_decode(text, cps, offs);
     std::vector<std::pair<size_t, size_t>> words;
     pretokenize_gpt4o(cps, words);
+    std::vector<std::string> out;
+    for (auto& [a, b] : words) out.push_back(text.substr(offs[a], offs[b] - offs[a]));
+    return out;
+  }
+  // Tekken's pre-tokenizer split of text (Mistral 5 Nano / NemoChonk), the words as text: for tests
+  static std::vector<std::string> split_tekken(const std::string& text, bool num3 = true) {
+    std::vector<uint32_t> cps;
+    std::vector<size_t> offs;
+    uni::utf8_decode(text, cps, offs);
+    std::vector<std::pair<size_t, size_t>> words;
+    pretokenize_tekken(cps, words, num3);
     std::vector<std::string> out;
     for (auto& [a, b] : words) out.push_back(text.substr(offs[a], offs[b] - offs[a]));
     return out;
@@ -235,6 +251,7 @@ class Tokenizer {
 
  private:
   bool spm_ = false, gpt2_ = false, ds3_ = false, gpt4o_ = false, ignore_merges_ = false;
+  bool tekken_ = false, tekken_num3_ = false;
 
   // GPT-4o's pre-tokenizer (Inkling 2), as llama.cpp runs it (LLAMA_VOCAB_PRE_TYPE_GPT4O: no custom splitter, std::regex
   // on its "collapsed" text, src/unicode.cpp), the regex
@@ -484,10 +501,10 @@ class Tokenizer {
   };
   std::unordered_map<std::string, int, SvHash, std::equal_to<>> sp_text_;
   std::vector<size_t> sp_lens_;
-  // how many bytes the sign at text[i] has when a special token can start with it, else 0: '<', and U+FF5C, the bar of
-  // DeepSeek's tool marker (the one token of its format with no '<' of its own)
+  // how many bytes the sign at text[i] has when a special token can start with it, else 0: '<', '[', and U+FF5C,
+  // the bar of DeepSeek's tool marker (the one token of its format with no '<' of its own)
   static size_t special_head(const std::string& text, size_t i) {
-    if (text[i] == '<') return 1;
+    if (text[i] == '<' || text[i] == '[') return 1;
     return text[i] == '\xEF' && text.compare(i, 3, "\xEF\xBD\x9C") == 0 ? 3 : 0;
   }
   // the id of the longest special token written at text[i] (its length in len), -1 when none
@@ -498,6 +515,122 @@ class Tokenizer {
       if (it != sp_text_.end()) { len = l; return it->second; }
     }
     return -1;
+  }
+
+  // Tekken v15 pre-tokenizer (NemoChonk / Mistral 5 Nano, llama.cpp pre "tekken-num3"), equivalent to the regex
+  //   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+
+  //   |[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*
+  //   |\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}
+  //   | ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+
+  // (the original "tekken" / "pixtral" pattern is the same with one \p{N} per digit). Alternation is leftmost-first
+  // with greedy quantifiers and backtracking; a gap between matches is a word too.
+  static void pretokenize_tekken(const std::vector<uint32_t>& c, std::vector<std::pair<size_t, size_t>>& words,
+                                 bool num3) {
+    const size_t n = c.size();
+    auto F = [&](size_t i) -> uint16_t { return i < n ? uni::flags(c[i]) : 0; };
+    auto N_ = [&](size_t i) { return i < n && (F(i) & uni::NUMBER); };
+    auto NL = [&](size_t i) { return i < n && (c[i] == '\r' || c[i] == '\n'); };
+    auto WS = [&](size_t i) { return i < n && uni::is_ws(c[i]); };
+    auto case_bits = [&](size_t i) -> uint16_t {
+      return F(i) & (uni::LOWERCASE | uni::UPPERCASE | uni::TITLECASE);
+    };
+    // [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]: uppercase / titlecase, other letters (Lm/Lo), marks
+    auto UPP = [&](size_t i) {
+      if (i >= n) return false;
+      const uint16_t f = F(i);
+      if (f & uni::MARK) return true;
+      if (!(f & uni::LETTER)) return false;
+      const uint16_t cf = case_bits(i);
+      return (cf & (uni::UPPERCASE | uni::TITLECASE)) || cf == 0;
+    };
+    // [\p{Ll}\p{Lm}\p{Lo}\p{M}]: lowercase, other letters (Lm/Lo), marks
+    auto LOW = [&](size_t i) {
+      if (i >= n) return false;
+      const uint16_t f = F(i);
+      if (f & uni::MARK) return true;
+      if (!(f & uni::LETTER)) return false;
+      return (case_bits(i) & uni::LOWERCASE) || case_bits(i) == 0;
+    };
+    // [^\r\n\p{L}\p{N}]
+    auto pre = [&](size_t i) { return i < n && !NL(i) && !(F(i) & (uni::LETTER | uni::NUMBER)); };
+    // [^\s\p{L}\p{N}]
+    auto pd = [&](size_t i) { return i < n && !WS(i) && !(F(i) & (uni::LETTER | uni::NUMBER)); };
+    // Branch 1: UPP* LOW+ (greedy UPP* gives back characters until LOW+ can start)
+    auto alt_a = [&](size_t s) -> size_t {
+      size_t u = s;
+      while (UPP(u)) ++u;
+      for (size_t p = u + 1; p-- > s;) {
+        if (LOW(p)) {
+          size_t e = p;
+          while (LOW(e)) ++e;
+          return e;
+        }
+      }
+      return 0;
+    };
+    // Branch 2: UPP+ LOW*
+    auto alt_b = [&](size_t s) -> size_t {
+      size_t u = s;
+      while (UPP(u)) ++u;
+      if (u == s) return 0;
+      size_t e = u;
+      while (LOW(e)) ++e;
+      return e;
+    };
+    size_t gap = 0, i = 0;
+    while (i < n) {
+      if (N_(i)) {  // branches 3/4: a number run, right-aligned groups of 3 for tekken-num3
+        size_t j = i;
+        while (j < n && N_(j)) ++j;
+        if (gap < i) words.push_back({gap, i});
+        if (num3) {
+          size_t first = (j - i) % 3;
+          if (!first) first = 3;
+          size_t p = i;
+          words.push_back({p, p + first});
+          p += first;
+          while (p < j) { words.push_back({p, p + 3}); p += 3; }
+        } else {
+          for (size_t p = i; p < j; ++p) words.push_back({p, p + 1});
+        }
+        i = gap = j;
+        continue;
+      }
+      size_t m = 0;
+      for (auto alt : {+0, +1}) {  // branch 1, then branch 2; each with the optional leading character first
+        if (m) break;
+        for (int with = 1; with >= 0 && !m; --with) {
+          if (with && !pre(i)) continue;
+          const size_t e = alt == 0 ? alt_a(i + with) : alt_b(i + with);
+          if (e) m = e;
+        }
+      }
+      if (!m) {  // branch 5: ' '? [^\s\p{L}\p{N}]+ [\r\n/]*
+        size_t p = c[i] == ' ' && pd(i + 1) ? i + 1 : pd(i) ? i : n + 1;
+        if (p <= n) {
+          while (pd(p)) ++p;
+          while (p < n && (c[p] == '\r' || c[p] == '\n' || c[p] == '/')) ++p;
+          m = p;
+        }
+      }
+      if (!m && WS(i)) {  // branches 6, 7, 8
+        size_t j = i;
+        while (WS(j)) ++j;
+        size_t last_nl = 0;
+        bool has_nl = false;
+        for (size_t q = i; q < j; ++q)
+          if (NL(q)) { last_nl = q; has_nl = true; }
+        if (has_nl) m = last_nl + 1;      // \s*[\r\n]+
+        else if (j == n) m = j;            // \s+(?!\S) at the end
+        else if (j - i >= 2) m = j - 1;    // \s+(?!\S)
+        else m = j;                        // \s+
+      }
+      if (!m) { ++i; continue; }
+      if (gap < i) words.push_back({gap, i});
+      words.push_back({i, m});
+      i = gap = m;
+    }
+    if (gap < n) words.push_back({gap, n});
   }
 
   // Qwen3.5 pre-tokenizer, equivalent to the regex
@@ -676,6 +809,7 @@ class Tokenizer {
     if (gpt2_) pretokenize_gpt2(cps, words);
     else if (ds3_) pretokenize_ds3(cps, words);
     else if (gpt4o_) pretokenize_gpt4o(cps, words);
+    else if (tekken_) pretokenize_tekken(cps, words, tekken_num3_);
     else pretokenize(cps, words);
     for (auto& [a, b] : words) bpe_word(text.substr(offs[a], offs[b] - offs[a]), out);
   }

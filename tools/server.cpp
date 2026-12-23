@@ -24,6 +24,7 @@
 #include "../src/chat_glimmer.h"  // (Muse Glimmer)
 #include "../src/chat_inkling.h"  // (Inkling 2)
 #include "../src/chat_deepseek.h"  // (DeepSeek-V4.1)
+#include "../src/chat_nemochonk.h"  // (Mistral 5 Nano)
 #include "../src/chat_jinja.h"
 #include "../src/image.h"
 #include "../src/audio.h"
@@ -312,7 +313,8 @@ class Server {
     //  false drops it)
     q4_ = e.hp.qwen4;
     glim_ = e.hp.arch == "muse-glimmer";
-    q38_ = !q4_ && !glim_ && g.get_str("tokenizer.chat_template").find("reasoning_effort") != std::string::npos;
+    nemo_ = e.hp.arch == "nemochonk";
+    q38_ = !q4_ && !glim_ && !nemo_ && g.get_str("tokenizer.chat_template").find("reasoning_effort") != std::string::npos;
     can_preserve_ = q4_ || (!q38_ && g.get_str("tokenizer.chat_template").find("preserve_thinking") != std::string::npos);
     defaults_.temperature = (float)g.get_float("general.sampling.temp", 1.0);
     defaults_.top_p = (float)g.get_float("general.sampling.top_p", 0.95);
@@ -354,6 +356,10 @@ class Server {
       user_tok_ = tok_.token(deepseek::kUser);
       const int tid = tok_.token(deepseek::kEos);
       if (tid >= 0) stop_ids_.push_back(tid);
+    } else if (nemo_) {
+      // NemoChonk / Mistral 5 Nano: its own format (src/chat_nemochonk.h); no ChatML turn marker, reasoning ends
+      // with [/THINK] and the answer ends with </s> (the EOS token added below)
+      think_close_ = "[/THINK]";
     } else {
       im_start_ = tok_.token("<|im_start|>");
       for (const char* s : {"<|im_end|>", "<|endoftext|>"}) {
@@ -412,6 +418,7 @@ class Server {
     //  sends its images as files)
     if (ocr_) body = ocr_request(body);
     return chatinput::render(body, tok_, {.gemma = jinja_.get(), .inkling = ink_, .ds41 = ds41_, .glimmer = glim_,
+                                          .nemochonk = nemo_,
                                           .bos = glim_ && tok_.bos >= 0 ? tok_.piece(tok_.bos) : std::string(),
                                           .qwen38 = q38_, .qwen4 = q4_,
                                           .can_preserve = can_preserve_, .default_preserve = default_preserve_});
@@ -529,6 +536,8 @@ class Server {
           for (const char* e : {"low", "high", "xhigh"}) eff.push(e);
         if (glim_)
           for (const char* e : {"low", "medium", "high", "xhigh"}) eff.push(e);
+        if (nemo_)
+          for (const char* e : {"low", "high", "max"}) eff.push(e);
         r.set("reasoning_effort", eff);
         Json smp = Json::object();
         smp.set("temperature", (double)defaults_.temperature);
@@ -589,6 +598,7 @@ class Server {
   bool q38_ = false, gemma_ = false, ink_ = false;  // (ink_: Inkling 2, src/chat_inkling.h)
   bool ds41_ = false;  // (DeepSeek-V4.1, src/chat_deepseek.h)
   bool glim_ = false;  // (Muse Glimmer, src/chat_glimmer.h)
+  bool nemo_ = false;  // (NemoChonk / Mistral 5 Nano, src/chat_nemochonk.h)
   // The reasoning's presence penalty when a request sends none, by model family (one table, 2026-12-22); the answer
   // and its tool calls keep the request's value (0 by default). -1: the request's value in the reasoning too.
   // - Qwen's recommendation for thinking, against endless reasoning: the 35B once circled "Let's run." for 7,000
@@ -601,8 +611,10 @@ class Server {
   // - Gemma 4 and DeepSeek-V4.1: none (nothing measured there that asks for it).
   struct ThinkPenalty { const char* family; float pp; };
   static constexpr ThinkPenalty kThinkPenalty[] = {
-      {"gemma", -1.0f}, {"deepseek-v4.1", -1.0f}, {"muse-glimmer", 0.0f}, {"other", 1.5f}};
-  const char* family() const { return gemma_ ? "gemma" : ds41_ ? "deepseek-v4.1" : glim_ ? "muse-glimmer" : "other"; }
+      {"gemma", -1.0f}, {"deepseek-v4.1", -1.0f}, {"muse-glimmer", 0.0f}, {"nemochonk", -1.0f}, {"other", 1.5f}};
+  const char* family() const {
+    return gemma_ ? "gemma" : ds41_ ? "deepseek-v4.1" : glim_ ? "muse-glimmer" : nemo_ ? "nemochonk" : "other";
+  }
   float think_penalty_default() const {
     for (const ThinkPenalty& t : kThinkPenalty)
       if (std::string(t.family) == family()) return t.pp;

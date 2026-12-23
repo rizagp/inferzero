@@ -3,6 +3,7 @@
 #include "../src/chat_deepseek.h"
 #include "../src/chat_glimmer.h"
 #include "../src/chat_inkling.h"
+#include "../src/chat_nemochonk.h"
 #include "../src/chat_jinja.h"
 #include "../src/tokenizer.h"
 
@@ -88,6 +89,7 @@ namespace chatinput {
     const JinjaChat* gemma = nullptr;
     bool inkling = false, ds41 = false;
     bool glimmer = false;  // (Muse Glimmer, src/chat_glimmer.h)
+    bool nemochonk = false;  // (Mistral 5 Nano, src/chat_nemochonk.h)
     std::string bos;       // (Muse Glimmer: its BOS token's text, which its template writes first)
     bool qwen38 = false, qwen4 = false;
     bool can_preserve = false, default_preserve = false;
@@ -107,7 +109,7 @@ namespace chatinput {
     if (no_calls && tools.is_array() && tools.size()) {
       const auto o = tokenizer.encode(model.gemma ? "<|tool_call>" : model.inkling ? "<|content_invoke_tool_json|>"
                                       : model.ds41 ? deepseek::kDsml : model.glimmer ? "<atem:function_calls>"
-                                      : "<tool_call>", true);
+                                      : model.nemochonk ? "[TOOL_CALLS]" : "<tool_call>", true);
       if (o.size() == 1) p.no_call_tok = o[0];
       else p.offer_tools = false;  // (not one token: the tools left out, as before)
       if (model.inkling) {
@@ -124,7 +126,13 @@ namespace chatinput {
     if (body["enable_thinking"].is_bool()) co.enable_thinking = body["enable_thinking"].as_bool();
     if (kw["enable_thinking"].is_bool()) co.enable_thinking = kw["enable_thinking"].as_bool();
     const std::string effort = body["reasoning_effort"].str(kw["reasoning_effort"].str());
-    if (effort == "none" || effort == "minimal" || effort == "off") co.enable_thinking = false;
+    if (model.nemochonk) {
+      if (effort == "none" || effort == "off" || effort == "disabled" || effort == "false" || effort == "0" || effort == "no")
+        co.enable_thinking = false;
+      else if (effort == "low" || effort == "minimal") co.reasoning_effort = "low";
+      else if (effort == "max" || effort == "xhigh" || effort == "maximum") co.reasoning_effort = "max";
+      else if (!effort.empty()) co.reasoning_effort = "high";
+    } else if (effort == "none" || effort == "minimal" || effort == "off") co.enable_thinking = false;
     else if (model.qwen4 || model.glimmer) co.reasoning_effort = effort;  // (their renderers map the word)
     else if (effort == "low") co.reasoning_effort = "low";
     else if (effort == "medium") co.reasoning_effort = "medium";
@@ -159,6 +167,7 @@ namespace chatinput {
         return glimmer::render(msgs, rendered_tools, body["response_format"], go);
       }
       if (model.gemma) return model.gemma->render(gemma_msgs, rendered_tools, true, co.enable_thinking);
+      if (model.nemochonk) return nemochonk::render(msgs, rendered_tools, co);
       if (model.qwen4) return chat::render_qwen4(msgs, rendered_tools, co);
       return chat::render(msgs, rendered_tools, co, model.qwen38);
     };
