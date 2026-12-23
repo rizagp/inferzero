@@ -192,6 +192,11 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
         if (!rsn.empty()) {
           body += "[THINK]" + rsn + "[/THINK]";
           last_was_content = false;
+        } else if (!opt.enable_thinking) {
+          // (no-thinking mode: the prompt ended with an empty [THINK][/THINK]; put the same block before the
+          //  assistant's history turn so a following request shares the whole previous prompt with the prefix cache)
+          body += "[THINK][/THINK]";
+          last_was_content = false;
         }
         const Json& c = m["content"];
         if (c.is_string()) {
