@@ -71,7 +71,8 @@ inline Json canonical_tool(const Json& t) {
   return wrapped;
 }
 
-inline std::string render(const Json& messages, const Json& tools, const ChatOptions& opt) {
+inline std::string render(const Json& messages, const Json& tools, const ChatOptions& opt,
+                          const Json& response_format = Json()) {
   if (!messages.is_array() || messages.size() == 0) throw std::runtime_error("No messages provided.");
   const size_t n = messages.size();
   auto role = [&](size_t i) { return messages[i]["role"].str(); };
@@ -97,8 +98,22 @@ inline std::string render(const Json& messages, const Json& tools, const ChatOpt
       }
       out += "][/AVAILABLE_TOOLS]";
     }
-    if (opt.enable_thinking)
-      out += "[MODEL_SETTINGS]{\"reasoning_effort\": \"" + effort + "\"}[/MODEL_SETTINGS]";
+    Json settings = Json::object();
+    const std::string fmt = response_format["type"].str();
+    if (fmt == "json_schema") {
+      const Json& sch = response_format["json_schema"]["schema"];
+      settings.set("json_schema", sch.is_object() ? sch : Json::object());
+    } else if (fmt == "json_object") {
+      Json any = Json::array(), obj = Json::object(), arr = Json::object(), sch = Json::object();
+      obj.set("type", "object");
+      arr.set("type", "array");
+      any.push(obj);
+      any.push(arr);
+      sch.set("anyOf", any);
+      settings.set("json_schema", sch);
+    }
+    if (opt.enable_thinking) settings.set("reasoning_effort", effort);
+    if (settings.size() > 0) out += "[MODEL_SETTINGS]" + settings.dump(true) + "[/MODEL_SETTINGS]";
   };
   for (size_t i = 0; i < n;) {
     const std::string r = role(i);

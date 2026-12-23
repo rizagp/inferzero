@@ -167,7 +167,7 @@ namespace chatinput {
         return glimmer::render(msgs, rendered_tools, body["response_format"], go);
       }
       if (model.gemma) return model.gemma->render(gemma_msgs, rendered_tools, true, co.enable_thinking);
-      if (model.nemochonk) return nemochonk::render(msgs, rendered_tools, co);
+      if (model.nemochonk) return nemochonk::render(msgs, rendered_tools, co, body["response_format"]);
       if (model.qwen4) return chat::render_qwen4(msgs, rendered_tools, co);
       return chat::render(msgs, rendered_tools, co, model.qwen38);
     };
