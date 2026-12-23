@@ -34,7 +34,7 @@
 #if XW_NC != 1 && XW_NC != 2
 #error "XW_NC must be 1 or 2"
 #endif
-#if XW_NC == 2 && QTYPE == 100
+#if XW_NC == 2 && QTYPE == 100 && !defined(X8_SEQ)
 #error "moe_xw8: layout 100 (per-16 scales) at XW_NC 1 only (2 spills)"
 #endif
 #ifndef XW_WGX
@@ -132,7 +132,11 @@ __kernel void moe_xw8(__global const uint* restrict wq, __global const uint* res
         for (int m = 0; m < TM; ++m) tq[h][m] = 0.0f;
 
       // (the chunks not unrolled: one chunk's operands live at a time; XW_NC 2 spilled with them unrolled)
+#ifdef X8_UJ
+#pragma unroll
+#else
 #pragma unroll 1
+#endif
       for (int j = 0; j < 4; ++j) {
         float avl[TMV], avh[TMV];
 #pragma unroll
@@ -143,6 +147,17 @@ __kernel void moe_xw8(__global const uint* restrict wq, __global const uint* res
         // this chunk's values 0..31 and 32..63 of the tile's 16 slot rows: a lane's word is 4 values of a row, read once
         // for every column of the sub-group
         int8 al[TMV], ah[TMV];
+#ifdef X8_A64  // (a slot row's 64 values in one block read)
+#pragma unroll
+        for (int v = 0; v < TMV; ++v) {
+#define XROW2(p) intel_sub_group_block_read2((__global const uint*)(aq + (size_t)BCAST(tokl[v], (p)) * K + s * 256 + j * 64))
+          const uint2 w0 = XROW2(0), w1 = XROW2(1), w2 = XROW2(2), w3 = XROW2(3), w4 = XROW2(4), w5 = XROW2(5),
+                      w6 = XROW2(6), w7 = XROW2(7);
+#undef XROW2
+          al[v] = as_int8((uint8)(w0.x, w1.x, w2.x, w3.x, w4.x, w5.x, w6.x, w7.x));
+          ah[v] = as_int8((uint8)(w0.y, w1.y, w2.y, w3.y, w4.y, w5.y, w6.y, w7.y));
+        }
+#else
 #pragma unroll
         for (int v = 0; v < TMV; ++v) {
 #define XROW(p, o) intel_sub_group_block_read((__global const uint*)(aq + (size_t)BCAST(tokl[v], (p)) * K + s * 256 + j * 64 + (o)))
@@ -150,6 +165,7 @@ __kernel void moe_xw8(__global const uint* restrict wq, __global const uint* res
           ah[v] = as_int8((uint8)(XROW(0, 32), XROW(1, 32), XROW(2, 32), XROW(3, 32), XROW(4, 32), XROW(5, 32), XROW(6, 32), XROW(7, 32)));
 #undef XROW
         }
+#endif
         // one column group at a time: its chunk of weights (values 0..31 lo, 32..63 hi of its two column blocks)
 #pragma unroll
         for (int c = 0; c < XW_NC; ++c) {
@@ -177,6 +193,32 @@ __kernel void moe_xw8(__global const uint* restrict wq, __global const uint* res
         for (int mg = 0; mg < TM; mg += 8) {
           {
             const int8 A0 = al[mg / SG], A1 = ah[mg / SG], L = lo[hh], H = hi[hh];
+#ifdef X8_SEQ  // (values 32..63 to their floats, then 0..31: the same fmas in the same order, half the sums live)
+#pragma unroll
+            for (int q = 1; q >= 0; --q) {
+              const int8 A = q ? A1 : A0, B = q ? H : L;
+              int c0[8];
+#if SC32
+              vstore8(xm_mad(A, B, (int8)(0)), 0, c0);
+              const int s0 = q ? sc2 : sc0;
+#else
+              int c1[8];
+              vstore8(xm_mad(A, (int8)(B.lo, (int4)(0)), (int8)(0)), 0, c0);
+              vstore8(xm_mad(A, (int8)((int4)(0), B.hi), (int8)(0)), 0, c1);
+              const int s0 = q ? sc2 : sc0, s1 = q ? sc3 : sc1;
+#endif
+#pragma unroll
+              for (int p = 0; p < 8; ++p) {
+                const int m = mg + p;
+#if SC32
+                const int v = MULS(c0[p], s0);
+#else
+                const int v = MULS(c0[p], s0) + MULS(c1[p], s1);
+#endif
+                tq[h][m] = fma(BCAST(q ? avh[m / SG] : avl[m / SG], m % SG), (float)v, tq[h][m]);
+              }
+            }
+#else
             int c0[8], c1[8];
 #if SC32
             {
@@ -208,6 +250,7 @@ __kernel void moe_xw8(__global const uint* restrict wq, __global const uint* res
 #endif
               tq[h][m] = fma(BCAST(avl[m / SG], m % SG), (float)plo, fma(BCAST(avh[m / SG], m % SG), (float)phi, tq[h][m]));
             }
+#endif
           }
         }  // (token groups)
         }  // (column blocks)

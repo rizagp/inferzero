@@ -1252,7 +1252,10 @@ bool moe_xw8_shape(int qtype, int N, int& nc, int& wgx, int xmx = -1) const {
   if (!cl_.sg8 || !moe_xw8_env() || (qtype != 100 && qtype != 101) || N % 16) return false;
   if (!(xmx < 0 ? (xmx_ || moe_xw8_solo_) && moe_xw8_ok_ : xmx != 0)) return false;
   nc = qtype == 101 && N % 32 == 0 && moe_xw8_cols() != 16 ? 2 : 1;  // (=16: NC 1 for both)
-  wgx = N % (16 * nc * 2) == 0 ? 2 : 1;
+  static const int xnc = getenv("ARC_X_M8_NC") ? atoi(getenv("ARC_X_M8_NC")) : 0,  // (experiment)
+                   xwg = getenv("ARC_X_M8_WGX") ? atoi(getenv("ARC_X_M8_WGX")) : 2;
+  if (xnc) nc = N % (16 * xnc) == 0 ? xnc : 1;
+  for (wgx = xwg; wgx > 1 && N % (16 * nc * wgx); wgx /= 2) {}
   return true;
 }
 // (256 registers whatever the kind's entry says: its forms are spill-free there only; the weights' next chunk
@@ -1260,8 +1263,11 @@ bool moe_xw8_shape(int qtype, int N, int& nc, int& wgx, int xmx = -1) const {
 //  moe_gemm_kernel's)
 cl_kernel moe_xw8_kernel(int qtype, int nc, int wgx) {
   static const int t = moe_xw8_test() ? moe_xw8_test() : getenv("ARC_XMX_TRY") ? atoi(getenv("ARC_XMX_TRY")) : 0;
-  return kernel("mxw8", std::string(kGrf256) + "-DACT32 -DQTYPE=" + std::to_string(qtype) + " -DXW_NC=" +
-                            std::to_string(nc) + " -DXW_WGX=" + std::to_string(wgx) + " -DXW_PF=1" +
+  static const std::string xd = getenv("ARC_X_M8") ? getenv("ARC_X_M8") : "";  // (experiment)
+  static const bool g128 = getenv("ARC_X_M8_GRF") && atoi(getenv("ARC_X_M8_GRF")) == 128;
+  static const int pf = getenv("ARC_X_M8_PF") ? atoi(getenv("ARC_X_M8_PF")) : 1;
+  return kernel("mxw8", (g128 ? std::string() : std::string(kGrf256)) + xd + " -DACT32 -DQTYPE=" + std::to_string(qtype) + " -DXW_NC=" +
+                            std::to_string(nc) + " -DXW_WGX=" + std::to_string(wgx) + " -DXW_PF=" + std::to_string(pf) +
                             (t == 2 ? " -DXW_EMU" : t == 3 ? " -DXW_EMU -DDBG_NOBCAST" : ""),
                 "moe_xw8");
 }
