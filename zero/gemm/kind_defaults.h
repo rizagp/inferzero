@@ -163,6 +163,9 @@ struct KindMoe {
   //  sub-groups, down -18 / -21 % at 128 with 4; +22 % (slower) at 64 tokens, hence the floor of 96)
   bool slab = false;
   int slab_gu = 16, slab_dn = 4, slab_min = 96;
+  // (a two-pass chunk's expert products in one f16 pass on XMX, ARC_MOE_PLAN=f16=1 (zero/xe2/engine_moe_xw.h): off on
+  //  every kind until a card's A B B A and its KL measure it)
+  bool f16 = false;
 };
 // (Xe-LPG, the 125H: qin on in both modes since 2026-12-11, gpu_sweep -MoeDec on the laptop's Qwen4 35B-A3B: precise
 //  tg +0.9 % / +1.4 % after 512 / 4K past its drift, the fast mode even; the MoE kernels 2-4 % shorter, 40 launches

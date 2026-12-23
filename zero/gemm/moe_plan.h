@@ -20,6 +20,10 @@
 //        the old path for that form. Not where ARC_MOE_W8_INLINE is set (that switch decides then)
 //   slab_gu, slab_dn (1-32) the decoding tile's sub-groups a work-group for gate / up and for down (ARC_MOE_W8I_WY,
 //        where set, for both); slab_min (0-4096) its tokens an expert at least, on average over the chunk
+//   f16  (0 / 1) a two-pass model's (Qwen4's precise mode) expert products of a prompt chunk in one f16 pass on XMX
+//        (gemm_x16.cl moe_x16) where they ran as two int8 passes through decode + GEMM, and where moe_rg's XMX form
+//        took them. Not bit for bit with the int8 passes: KL-checked. A layout's first use is compared with the int8
+//        passes on the chunk's first group of experts, and a form that is off keeps them
 // A value the plan cannot take is left out with a note. The older switch is its alias and keeps working:
 // ARC_MOE_DN_QIN=0 / 1 (qin).
 #pragma once
@@ -47,6 +51,7 @@ struct MoePlan {
   bool wave = false;  // step 2d, above
   bool slab = false;  // the prompt's decoding tile, above, with its sub-groups and its floor
   int slab_gu = 16, slab_dn = 4, slab_min = 96;
+  bool f16 = false;  // the two-pass experts in one f16 pass, above
 };
 
 // Step 2d's R: of 1, 2 and 4 row groups a sub-group, the one whose launch leaves the least of its last wave idle.
@@ -79,6 +84,7 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
   p.wave = k.wave;
   p.slab = k.slab;
   p.slab_gu = k.slab_gu, p.slab_dn = k.slab_dn, p.slab_min = k.slab_min;
+  p.f16 = k.f16;
   if (env.dn_qin >= 0) p.qin = env.dn_qin != 0;
   size_t i = 0;
   const std::string& s = env.plan;
@@ -92,13 +98,13 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
     if (t.empty()) continue;
     const size_t eq = t.find('=');
     const std::string key = t.substr(0, eq), val = eq == std::string::npos ? "" : t.substr(eq + 1);
-    const bool flag = key == "qin" || key == "wave" || key == "slab";
+    const bool flag = key == "qin" || key == "wave" || key == "slab" || key == "f16";
     int* num = key == "slab_gu"    ? &p.slab_gu
                : key == "slab_dn"  ? &p.slab_dn
                : key == "slab_min" ? &p.slab_min
                                    : nullptr;
     if (!flag && !num) {
-      note("key '" + key + "' not known (qin, wave, slab, slab_gu, slab_dn, slab_min)");
+      note("key '" + key + "' not known (qin, wave, slab, slab_gu, slab_dn, slab_min, f16)");
       continue;
     }
     char* end = nullptr;
@@ -109,7 +115,7 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
     else if (num)
       *num = (int)v;
     else
-      (key == "qin" ? p.qin : key == "wave" ? p.wave : p.slab) = v != 0;
+      (key == "qin" ? p.qin : key == "wave" ? p.wave : key == "f16" ? p.f16 : p.slab) = v != 0;
   }
   return p;
 }
@@ -118,7 +124,7 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
 inline std::string moe_plan_text(const MoePlan& p) {
   return std::string("qin ") + (p.qin ? "1" : "0") + " wave " + (p.wave ? "1" : "0") + " slab " + (p.slab ? "1" : "0") +
          " slab_gu " + std::to_string(p.slab_gu) + " slab_dn " + std::to_string(p.slab_dn) + " slab_min " +
-         std::to_string(p.slab_min);
+         std::to_string(p.slab_min) + " f16 " + (p.f16 ? "1" : "0");
 }
 
 }  // namespace gemm

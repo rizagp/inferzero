@@ -34,7 +34,7 @@ int main() {
     const gemm::MoePlan d = gemm::plan_moe(kind, env_of(nullptr), &notes);
     const bool q0 = kind == gemm::Kind::XeLPG;
     check(d.qin == gemm::kind_entry(kind).moe.qin && d.qin == q0 && notes.empty(), kn + ": qin's default");
-    const std::string tail = " slab 0 slab_gu 16 slab_dn 4 slab_min 96";
+    const std::string tail = " slab 0 slab_gu 16 slab_dn 4 slab_min 96 f16 0";
     check(gemm::moe_plan_text(d) == (q0 ? "qin 1 wave 0" : "qin 0 wave 0") + tail, kn + ": the plan's line");
     // (the slab keys: off everywhere, the B580's shape by default; each by hand, the numbers in their ranges)
     check(!d.slab && d.slab_gu == 16 && d.slab_dn == 4 && d.slab_min == 96, kn + ": the slab keys' defaults");
@@ -50,6 +50,14 @@ int main() {
                 notes.find("left out") != std::string::npos,
             kn + ": " + bad + " left out");
     }
+    // (the f16 key: off everywhere; by hand; a value past 1 left out)
+    notes.clear();
+    const gemm::MoePlan fh = gemm::plan_moe(kind, env_of("f16=1"), &notes);
+    check(!d.f16 && fh.f16 && notes.empty() && gemm::moe_plan_text(fh).find(" f16 1") != std::string::npos,
+          kn + ": the f16 key by hand");
+    notes.clear();
+    check(!gemm::plan_moe(kind, env_of("f16=2"), &notes).f16 && notes.find("left out") != std::string::npos,
+          kn + ": f16=2 left out");
     notes.clear();
     check(gemm::plan_moe(kind, env_of("slab_min=4096"), &notes).slab_min == 4096 && notes.empty(),
           kn + ": slab_min=4096, its top");

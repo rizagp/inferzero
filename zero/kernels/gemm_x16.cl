@@ -13,7 +13,8 @@
 // (rs[m]) so every value is within +-127: no f16 overflow whatever the activations. The GEMM multiplies rs[m] back.
 // Weights are decoded times 16 (WSCALE): weights down to ~4e-6 stay normal f16 (DPAS may flush subnormals), and up to
 // ~4000 do not overflow (256 before: a weight of 256 or more became inf, and its column NaN).
-// -DACT_ONLY: act_half alone (built without the GEMM).
+// -DACT_ONLY: act_half alone (built without the GEMM); with -DACT_PLANES, act_half2 too.
+// -DX16_MOE: moe_x16, the MoE experts' form, in place of gemm_x16 (below).
 // -DX16_EMU: DPAS emulated with shuffles (tests on GPUs without XMX: same products, f32 sums in another order).
 // -DX16_SG8 (GPUs whose DPAS takes 8-lane sub-groups: Arrow Lake H, Arc 140T; ARC_X16=1): the same GEMM at 8 lanes, the
 // extension's form there (a: int8, lane l holding values 2l, 2l + 1 of each row; b: lane n = column n). A 16-column
@@ -51,6 +52,33 @@ __kernel void act_half(__global const char* restrict aq, __global const float* r
     vstore_half4_rte(convert_float4(vload4(0, ap + k)) * s, 0, hp + k);
   }
 }
+
+#ifdef ACT_PLANES
+// act_half2: a two-pass model's activation rows (the values' int8 rows aq with their scales asc, and their residual's,
+// aq2 / asc2: a scale per 32 values, [K / 32][M]) to f16, q s + q2 s2, divided by the row's bound so every value is
+// within +-X16_AMAX: no f16 overflow whatever the activations, and values down to 1e-6 of the row's largest stay
+// normal f16. rs[m]: the row's factor back, which the expert GEMM (moe_x16) multiplies in.
+// grid (256, M), local (256, 1): one work-group per row
+#define X16_AMAX 64.0f
+__kernel void act_half2(__global const char* restrict aq, __global const float* restrict asc,
+                        __global const char* restrict aq2, __global const float* restrict asc2, int M, int K,
+                        __global half* restrict ah, __global float* restrict rs) {
+  const int m = get_group_id(1), lid = get_local_id(0), nb = K / 32;
+  float mx = 0.0f;
+  for (int b = lid; b < nb; b += 256) mx = fmax(mx, fabs(asc[(size_t)b * M + m]) + fabs(asc2[(size_t)b * M + m]));
+  mx = work_group_reduce_max(mx);
+  const float inv = mx > 0.0f ? X16_AMAX / (127.0f * mx) : 0.0f;
+  if (lid == 0) rs[m] = mx * (127.0f / X16_AMAX);
+  __global const char* ap = aq + (size_t)m * K;
+  __global const char* ap2 = aq2 + (size_t)m * K;
+  __global half* hp = ah + (size_t)m * K;
+  for (int k = lid * 4; k < K; k += 1024) {
+    const float s = asc[(size_t)(k / 32) * M + m] * inv, s2 = asc2[(size_t)(k / 32) * M + m] * inv;
+    const float4 v = fma(convert_float4(vload4(0, ap + k)), (float4)(s), convert_float4(vload4(0, ap2 + k)) * s2);
+    vstore_half4_rte(v, 0, hp + k);
+  }
+}
+#endif
 
 #ifndef ACT_ONLY
 #if defined(X16_EMU) && defined(X16_SG8)
@@ -114,6 +142,122 @@ inline int2 x16_dec(uint w, float s, float mn) {
 #define X16_CG 1  // 16-column groups per sub-group: their weights decoded once per k-step, each 8-token A read used X16_CG times
 #endif
 
+#ifdef X16_MOE
+// moe_x16: a MoE layer's expert products of a prompt chunk in one f16 pass (zero/xe2/engine_moe_xw.h, ARC_MOE_PLAN
+// f16=1), for the two-pass models (Qwen4's precise mode), whose int8 tiles run every product twice, on the values
+// and on their residual. Here a slot's row is f16 (act_half2: values + residual, 11 bits of each number kept where
+// one int8 pass keeps 7), the decoded weights are f16 with their scales applied, and one DPAS accumulator per 8 slots
+// runs over the whole row: one pass, on XMX.
+// The tiles and the launch are the int8 expert tile's (gemm.cl -DMOE_TILES): tile t = (expert, first slot, slots <=
+// 16) in tiles, the experts' tiles from tstart; a slot's activation row is rowmap[slot] (gate / up: its token) or the
+// slot itself (down); rowscale: the slot's routing weight (down). accumulate 2: C holds the gate projection, the
+// result is silu(gate) x up. Built with -DX16_TM=16.
+// grid (N, ny), local (16, wy): a sub-group per 16 columns (two at 8 lanes, -DX16_SG8), each its tiles in turn
+#if X16_TM != 16
+#error "X16_MOE: -DX16_TM=16 (a tile's 16 slots)"
+#endif
+#ifdef X16_SG8
+#define MX_L 8
+#else
+#define MX_L SG
+#endif
+__attribute__((intel_reqd_sub_group_size(MX_L)))
+__kernel void moe_x16(__global const uint* restrict wq, __global const uint* restrict wh,
+                      __global const half* restrict ah, __global const float* restrict rs, __global float* restrict C,
+                      int N, int K, int ldc, int accumulate, __global const int* restrict tiles,
+                      __global const int* restrict tstart, int e0, int e1, __global const int* restrict rowmap,
+                      int use_map, __global const float* restrict rowscale, int use_scale) {
+  const int nsb = K / 256, gc = (int)get_global_id(0) / 16, t_end = tstart[e1];
+#ifdef X16_SG8
+  const int hg = ((int)get_local_id(0) / 8) & 1;  // (which half of the group's 16 columns)
+#else
+  const int hg = 0;
+#endif
+  __global const ushort* ap = (__global const ushort*)ah;
+  for (int t = tstart[e0] + (int)get_global_id(1); t < t_end; t += (int)get_global_size(1)) {
+    const int e = tiles[1 + 3 * t], r0 = tiles[2 + 3 * t], nr = tiles[3 + 3 * t];
+    const int g0 = (e - e0) * (N / 16) + gc;  // (the column group in the stacked decoded experts)
+    // (the tile's 16 rows; past its last slot that slot again, its results not written)
+    int row[16];
+#pragma unroll
+    for (int r = 0; r < 16; ++r) {
+      const int slot = r0 + min(r, nr - 1);
+      row[r] = use_map ? rowmap[slot] : slot;
+    }
+    float8 acc[NRG];
+#pragma unroll
+    for (int i = 0; i < NRG; ++i) acc[i] = (float8)(0.0f);
+
+    for (int s = 0; s < nsb; ++s) {
+      __global const uint* hp = wh + ((size_t)g0 * nsb + s) * (HDR * 16) + hg * 8;
+      float d[1];
+      uint hsc[1][4];
+      d[0] = as_float(intel_sub_group_block_read(hp)) * WSCALE;
+#pragma unroll
+      for (int q = 0; q < 4; ++q) hsc[0][q] = intel_sub_group_block_read(hp + (2 + q) * 16);
+#if HAS_MIN
+      float dmin[1];
+      uint hmn[1][4];
+      dmin[0] = as_float(intel_sub_group_block_read(hp + 16)) * WSCALE;
+#pragma unroll
+      for (int q = 0; q < 4; ++q) hmn[0][q] = intel_sub_group_block_read(hp + (6 + q) * 16);
+#endif
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        const int k0 = s * 256 + j * 64;
+        __global const uint* dp = wq + ((size_t)g0 * nsb * 4 + s * 4 + j) * DPJ * 16 + hg * 8;
+#pragma unroll
+        for (int c = 0; c < 4; ++c) {
+          // (this lane's column, its 16 values of block c: 4 words of int8 as 16 f16)
+          const float sc = X16_SC(0, j, c), mn = X16_MN(0, j, c);
+          const int2 p0 = x16_dec(intel_sub_group_block_read(dp + (4 * c + 0) * 16), sc, mn);
+          const int2 p1 = x16_dec(intel_sub_group_block_read(dp + (4 * c + 1) * 16), sc, mn);
+          const int2 p2 = x16_dec(intel_sub_group_block_read(dp + (4 * c + 2) * 16), sc, mn);
+          const int2 p3 = x16_dec(intel_sub_group_block_read(dp + (4 * c + 3) * 16), sc, mn);
+          const int8 B = (int8)(p0.s0, p0.s1, p1.s0, p1.s1, p2.s0, p2.s1, p3.s0, p3.s1);
+#pragma unroll
+          for (int i = 0; i < NRG; ++i) {
+#define MX_AP(r) (ap + (size_t)row[8 * i + (r)] * K + k0 + 16 * c)
+#ifdef X16_SG8
+            // (8 slots, their 16 values of this block: lane l the pair 2l, 2l + 1 of each row, one word)
+#define MX_AROW(r) (int)intel_sub_group_block_read((__global const uint*)MX_AP(r))
+            const int8 A = (int8)(MX_AROW(0), MX_AROW(1), MX_AROW(2), MX_AROW(3), MX_AROW(4), MX_AROW(5), MX_AROW(6),
+                                  MX_AROW(7));
+#else
+            // (8 slots, their 16 values of this block: lane l the value l of each row)
+#define MX_AROW(r) intel_sub_group_block_read_us(MX_AP(r))
+            const short8 A = as_short8((ushort8)(MX_AROW(0), MX_AROW(1), MX_AROW(2), MX_AROW(3), MX_AROW(4), MX_AROW(5),
+                                                 MX_AROW(6), MX_AROW(7)));
+#endif
+#undef MX_AROW
+#undef MX_AP
+            acc[i] = x16_mad(A, B, acc[i]);
+          }
+        }
+      }
+    }
+
+    // ---- C: a slot's result times its row's factor (rs), 1 / WSCALE and its routing weight
+#pragma unroll
+    for (int i = 0; i < NRG; ++i) {
+      const float res[8] = {acc[i].s0, acc[i].s1, acc[i].s2, acc[i].s3, acc[i].s4, acc[i].s5, acc[i].s6, acc[i].s7};
+#pragma unroll
+      for (int r = 0; r < 8; ++r) {
+        const int rr = 8 * i + r;
+        if (rr < nr) {
+          __global uint* cp = (__global uint*)(C + (size_t)(r0 + rr) * ldc + gc * 16 + hg * 8);
+          float v = res[r] * (rs[row[rr]] * (1.0f / WSCALE)) * (use_scale ? rowscale[r0 + rr] : 1.0f);
+          if (accumulate == 2) {  // fused SwiGLU: C holds the gate projection, v the up projection
+            const float gt = as_float(intel_sub_group_block_read(cp));
+            v *= gt / (1.0f + exp(-gt));
+          }
+          intel_sub_group_block_write(cp, as_uint(v));
+        }
+      }
+    }
+  }
+}
+#else  // X16_MOE
 #ifdef X16_SG8
 #if X16_CG != 1
 #error "X16_SG8: one column group per sub-group"
@@ -316,4 +460,5 @@ __kernel void gemm_x16(__global const uint* restrict wq, __global const uint* re
   }
 }
 #endif  // X16_SG8
+#endif  // X16_MOE
 #endif  // ACT_ONLY
