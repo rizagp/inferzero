@@ -475,7 +475,10 @@
     for (auto& v : qi) v = rnd();
     for (auto& v : kq) v = rnd();
     for (auto& v : vq) v = rnd();
-    std::vector<float> qsc((size_t)M * nh), ksc((size_t)nbc * 16), vsc((size_t)nbc * 16), out((size_t)M * nh * hd);
+    // (the scales as the cache holds them: SB a row, kv8_sb, Qwen4 precise mode's four blocks of 64 dims)
+    const size_t sb = (size_t)kv8_sb(hd);
+    std::vector<float> qsc((size_t)M * nh * sb), ksc((size_t)nbc * sb * 16), vsc((size_t)nbc * sb * 16),
+        out((size_t)M * nh * hd);
     // (scores of a few log2 units, so P takes mid-range bytes too: random int8 rows of 256 dims sum to ~1e5, so q scales
     //  of ~1e-5 with k scales of ~5e-2; 10x larger made P nearly 0 or 255 everywhere)
     for (auto& v : qsc) v = 1e-5f * (1 + rnd() % 100);
@@ -579,7 +582,10 @@
   const char* attnfx_which() const { return "attnfx"; }
   const char* attnfx_name() const { return "attn_fx"; }
   void attnfx_init() {
-    if (!attnfx_wanted()) return;
+    // (Qwen4's int8 KV with four scale blocks a row (precise mode, kv8_sb): attn_fx reads one scale a row and is never
+    //  taken there (engine_qwen.h, the route), so neither built nor checked: its check against that attn_q8 differed
+    //  by design and printed "please report", #124)
+    if (!attnfx_wanted() || kv8_sb(hp.head_dim) > 1) return;
     // (32 sub-groups, every thread slot of an Xe-core with 256 registers; two q heads where the GQA ratio is even: a
     //  B70's 27B 16K prompt, attention 965 ms at 4 x 6, 772 at 5 x 6, 707 at 16 x 2, 710 at 32 x 1. The attention
     //  plan's nt / nh since 2026-12-05 (zero/gemm/attn_plan.h: the kind's entry, ARC_ATTN_PLAN's nt= / nh=, or their
