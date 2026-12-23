@@ -13,7 +13,8 @@
 #                              kernel forms timed without a model, bench/pp_kit.cpp; vision_testz: an image
 #                              encoder on a picture, zero/vision_testz.cpp; hc_up1_check: the HC mixers' up kernels
 #                              bit for bit, two sources and the weight forms, bench/hc_up1_check.cpp;
-#                              make_tiny_gemma4: a small random Gemma 4, tools/make_tiny_gemma4.cpp)
+#                              make_tiny_gemma4: a small random Gemma 4, tools/make_tiny_gemma4.cpp;
+#                              make_tiny_nemochonk: a small random NemoChonk of any weight types, for its checks)
 #   ./build.sh test_hc         a test: test_<name> builds tests/test_<name>.cpp (the ones the docs ask owners to run,
 #                              test_hc / test_fa / test_attn_plan ...; none in the default set)
 # (ref_forward is built without -ffast-math, as the Windows build keeps it off /fp:fast: it is the reference)
