@@ -868,8 +868,13 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
     W8RQ_UNROLL
     for (int hh = 0; hh < 2; ++hh) {
       const int h = 2 * ib + hh;
+#ifdef W8_G256  // (a scale per 256 values: every 16-block on the superblock's largest step, its sub-scale written as 1)
+      const int sq = 127;
+      scw[h / 4] |= 1u << (8 * (h % 4));
+#else
       const int sq = D > 0.0f ? clamp((int)ceil(am[h] / (127.0f * D) - 1e-4f), 1, 127) : 1;
       scw[h / 4] |= (uint)sq << (8 * (h % 4));
+#endif
       step[hh] = D * sq;
     }
     W8_AS uint* dst = W8_DST(ib);
@@ -886,7 +891,11 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
       dst[k * GL] = o;
     }
   }
+#ifdef W8_G256
+  hd[0 * GL + lane] = as_uint(D * 127.0f);
+#else
   hd[0 * GL + lane] = as_uint(D);
+#endif
   hd[1 * GL + lane] = 0u;
   for (int f = 0; f < 4; ++f) {
     hd[(2 + f) * GL + lane] = scw[f];

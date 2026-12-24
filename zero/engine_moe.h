@@ -271,7 +271,7 @@
                                                     : std::string()) +
                                       // (ARC_MOE_PLAN scg: a row's scale per 256 values, in all 8 places, so every
                                       //  reader of these rows stays right and the XMX tile's -DSCG may read one)
-                                      (ex.scg ? " -DAG256" : ""),
+                                      (ex.scg && !ex.q2dn_mins && !is_per32_type(L.ex_type[2]) ? " -DAG256" : ""),
                        "moe_quant");
       int FF = Fp;
       set_args(k, 0, mh_, FF, slots_, mhq_, mhsc_);

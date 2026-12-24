@@ -1137,12 +1137,12 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
     cl_kernel kw = w8i ? moe_gemm_w8i_kernel(L, i, gqt, gxmx, lean, dmin, K, wyi, w8_reg ? x.w8i_nt : 0, slab)
                        : nullptr;
     // (x.scg: this matrix on a scale per 256 values, where the plain tile (XMX or DP4a) or gemm_x8's runs it from
-    //  decode_w8's words of a
-    //  type with a float scale a superblock and int8 sub-scales (not the per-32 types, nor the requantized K types).
+    //  decode_w8's words of a type with a float scale a superblock and int8 sub-scales (the K types that
+    //  decode_w8 requantizes included; not the per-32 types).
     //  Its three parts go together: decode_w8 -DW8_G256, the rows' scales per 256 (moe_quant -DAG256 for the down,
     //  as engine_moe.h asks from the same x.scg), and the tile's -DSCG. Gate / up (scg 2): not wired yet)
     const bool scg = x.scg >= 1 && i == 2 && (gqt == 100 || gqt == 101) && !w8i && !xw8 &&
-                     !xgl && !dmin && !ink_up && !is_per32_type(L.ex_type[i]) && !w8_requant(L.ex_type[i]);
+                     !xgl && !dmin && !ink_up && !is_per32_type(L.ex_type[i]);
     cl_kernel kp = !w8i || chk ? xw8   ? moe_xw8_kernel(gqt, xnc, xwg)
                                  : xgl ? moe_gemm_kernel(gqt, gxmx, false, i < 2, 0, x.xgroup, x.w8i_wy)
                                        : moe_gemm_kernel(gqt, gxmx, ink_up, i < 2, lean, 0, 8, scg)
