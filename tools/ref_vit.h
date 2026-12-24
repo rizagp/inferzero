@@ -1,6 +1,7 @@
 // What the f32 CPU references of the image encoders share (tools/gemma4v_ref.cpp, inkling2v_ref.cpp,
 // deepseek41v_ref.cpp): reading a tensor as f32, the matrix product and the attention in AVX2 + OpenMP,
-// simulations of the GPU's number formats, the resized picture that vision_testz writes, and the comparison with the GPU encoder's output.
+// simulations of the GPU's number formats, the resized picture that vision_testz writes, and the comparison with the
+// GPU encoder's output.
 #pragma once
 #include "../src/gguf.h"
 #include "../src/quants.h"
@@ -183,7 +184,19 @@ inline float gelu_tanh(float x) { return 0.5f * x * (1.0f + std::tanh(0.79788456
 
 // unscaled softmax attention of one head: q / k / v [N][hd] -> o [N][hd], QB query rows at a time, as two small
 // matrix products with 4 x 3 register tiles (12 accumulators: per step 3 loads and 4 broadcasts for 12 FMAs). Scores
-// S = Q K^T with K transposed to [hd][N] (tiles of 4 rows x 24 keys); softmax per row (SVML exp, a sum in double);
+// e^x of 8 floats: MSVC's vector library, elsewhere one by one
+inline __m256 exp8(__m256 v) {
+#ifdef _MSC_VER
+  return _mm256_exp_ps(v);
+#else
+  alignas(32) float a[8];
+  _mm256_store_ps(a, v);
+  for (float& x : a) x = std::exp(x);
+  return _mm256_load_ps(a);
+#endif
+}
+
+// S = Q K^T with K transposed to [hd][N] (tiles of 4 rows x 24 keys); softmax per row (exp8, a sum in double);
 // P.V by blocks of KB keys whose V rows stay in L1 (tiles of 4 rows x 24 dims).
 inline void attention(const float* q, const float* k, const float* v, int N, int hd, float* o, bool p8) {
   Timer tm{t_att};
@@ -227,7 +240,7 @@ inline void attention(const float* q, const float* k, const float* v, int N, int
         __m256d zd = _mm256_setzero_pd();
         int j = 0;
         for (; j + 8 <= N; j += 8) {
-          __m256 p = _mm256_exp_ps(_mm256_sub_ps(_mm256_loadu_ps(sr + j), mv));
+          __m256 p = exp8(_mm256_sub_ps(_mm256_loadu_ps(sr + j), mv));
           if (p8) p = _mm256_div_ps(_mm256_round_ps(_mm256_mul_ps(p, _mm256_set1_ps(255.0f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), _mm256_set1_ps(255.0f));
           _mm256_storeu_ps(sr + j, p);
           zd = _mm256_add_pd(zd, _mm256_add_pd(_mm256_cvtps_pd(_mm256_castps256_ps128(p)), _mm256_cvtps_pd(_mm256_extractf128_ps(p, 1))));

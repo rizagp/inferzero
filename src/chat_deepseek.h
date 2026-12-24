@@ -12,6 +12,7 @@
 #include "json.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,6 +27,7 @@ inline constexpr const char* kEos = "<" DS_BAR "end" DS_SPC "of" DS_SPC "sentenc
 inline constexpr const char* kSystem = "<" DS_BAR "System" DS_BAR ">";
 inline constexpr const char* kUser = "<" DS_BAR "User" DS_BAR ">";
 inline constexpr const char* kAssistant = "<" DS_BAR "Assistant" DS_BAR ">";
+inline constexpr const char* kImageToken = "<" DS_BAR "deepseek_image" DS_BAR ">";  // (a picture: its rows go there)
 inline constexpr const char* kDsml = DS_DSML;  // (one token: tool_choice "none" never draws it)
 inline constexpr const char* kCalls = "<" DS_DSML " calls>";
 inline constexpr const char* kCallsEnd = "</" DS_DSML " calls>";
@@ -97,20 +99,33 @@ inline std::string render_tools(const Json& tools) {
   return out + "\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n";
 }
 
-// The text blocks of a content, joined by blank lines. Another kind is refused in a message; in a tool's result it is
-// named, as the format does
-inline std::string joined_text(const Json& c, bool tool_result = false) {
-  if (!c.is_array()) return c.str();
+// Text without the picture token's name as such (its bars written as "|"): only a picture's own block writes the token,
+// or the pictures after it would land in the wrong places. The format's own code refuses such a message
+inline std::string no_image_token(std::string s) {
+  for (size_t p = 0; (p = s.find(kImageToken, p)) != std::string::npos;)
+    s.replace(p, strlen(kImageToken), "<|deepseek_image|>");
+  return s;
+}
+
+inline bool is_image(const Json& b) {
+  const std::string ty = b.is_object() ? b["type"].str() : "";
+  return ty == "image" || ty == "image_url";
+}
+
+// The text blocks of a content, joined by blank lines, a picture as its token (images: a user's message or a tool's
+// result). Another kind is refused in a message; in a tool's result it is named, as the format does
+inline std::string joined_text(const Json& c, bool tool_result = false, bool images = false) {
+  if (!c.is_array()) return no_image_token(c.str());
   std::string out;
   bool first = true;
   for (const Json& b : c.items()) {
     const std::string ty = b.is_object() ? b["type"].str() : "";
     std::string t;
-    if (b.is_string()) t = b.as_string();
-    else if (ty == "text" || ty == "input_text" || (ty.empty() && b.has("text"))) t = b["text"].str();
+    if (b.is_string()) t = no_image_token(b.as_string());
+    else if (ty == "text" || ty == "input_text" || (ty.empty() && b.has("text"))) t = no_image_token(b["text"].str());
+    else if (images && is_image(b)) t = kImageToken;
     else if (tool_result) t = "[Unsupported " + ty + "]";
-    else if (ty == "image" || ty == "image_url" || ty == "input_image")
-      throw std::runtime_error("DeepSeek-V4.1: images are not supported yet");
+    else if (is_image(b)) throw std::runtime_error("DeepSeek-V4.1: images only in a user's message or a tool's result");
     else throw std::runtime_error("Unsupported content part type: " + ty);
     out += (first ? "" : "\n\n") + t;
     first = false;
@@ -143,7 +158,7 @@ inline std::string render_arguments(const Json& fn) {
 // (null: high). Earlier turns' reasoning goes in only when there are tools, as the format does it
 inline std::string render(const Json& messages, const Json& tools, bool thinking, const Json& effort = Json()) {
   struct Block {
-    bool result;
+    bool result, image;
     std::string id, text;
   };
   struct Turn {
@@ -160,7 +175,10 @@ inline std::string render(const Json& messages, const Json& tools, bool thinking
     if (role == "user" || role == "tool") {
       if (turns.empty() || turns.back().role != "user") turns.push_back({"user", nullptr, {}});
       const bool res = role == "tool";
-      turns.back().blocks.push_back({res, res ? m["tool_call_id"].str() : "", joined_text(m["content"], res)});
+      bool image = false;
+      for (const Json& b : m["content"].items()) image = image || is_image(b);
+      turns.back().blocks.push_back({res, image, res ? m["tool_call_id"].str() : "",
+                                     joined_text(m["content"], res, true)});
     } else if (role == "system" || role == "assistant") {
       turns.push_back({role, &m, {}});
     } else {
@@ -182,14 +200,17 @@ inline std::string render(const Json& messages, const Json& tools, bool thinking
       for (const Json& tc : (*t.m)["tool_calls"].items()) ids.push_back(tc["id"].str(tc["function"]["id"].str()));
     } else if (t.role == "user") {
       std::vector<Block> res;
+      bool pictures = false;
       for (const Block& b : t.blocks)
-        if (b.result) res.push_back(b);
+        if (b.result) res.push_back(b), pictures = pictures || b.image;
       auto order = [&](const Block& b) {  // (an id no call has: with the first)
         for (size_t k = ids.size(); k-- > 0;)
           if (!ids[k].empty() && ids[k] == b.id) return k;
         return (size_t)0;
       };
-      std::stable_sort(res.begin(), res.end(), [&](const Block& a, const Block& b) { return order(a) < order(b); });
+      // (results with pictures stay as they were sent: the server gives the pictures out in the messages' order)
+      if (!pictures)
+        std::stable_sort(res.begin(), res.end(), [&](const Block& a, const Block& b) { return order(a) < order(b); });
       size_t k = 0;
       for (Block& b : t.blocks)
         if (b.result) b = res[k++];
@@ -218,7 +239,8 @@ inline std::string render(const Json& messages, const Json& tools, bool thinking
     } else {
       const Json& m = *t.m;
       if (thinking && (has_tools || (int)i > last_user))
-        out += (m["reasoning_content"].is_string() ? m["reasoning_content"] : m["reasoning"]).str() + "</think>";
+        out += no_image_token((m["reasoning_content"].is_string() ? m["reasoning_content"] : m["reasoning"]).str()) +
+               "</think>";
       out += joined_text(m["content"]);
       if (m["tool_calls"].size() > 0) {
         out += std::string(kNlCalls) + "\n";

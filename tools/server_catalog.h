@@ -317,7 +317,7 @@ static const char* glimmer_note() {
 
 // DeepSeek-V4.1's, in the same places
 static const char* ds41_note() {
-  return "DeepSeek-V4.1: experimental (its chat format has only run on a tiny test model so far)";
+  return "DeepSeek-V4.1: experimental (its chat format and its images have only run on a tiny test model so far)";
 }
 
 // (Qwen4-35B-A3B: qwen4exp at 40 layers of 2048 without the MTP block, hp.qwen4's test)
@@ -516,6 +516,7 @@ static std::vector<ModelInfo> scan_models() {
           mmproj = m.arch == "gemma4" ? pt == "gemma4uv" || (pt == "gemma4v" && g4v_ok)
                    : m.arch == "inkling2" || m.arch == "inkling2_loop" ? VisionInkling2::usable(g)
                    : m.arch == "muse-glimmer"                          ? VisionGlimmer::usable(g)
+                   : m.arch == "deepseek41"                            ? VisionDeepSeek41::usable(g)
                                                                          : qwen && VisionQwen3VL::usable(g);
           if (mmproj) m.projector = mp.string();
           // (audio: the encoders load_model loads, AudioGemma4A for gemma4a, AudioGemma4 for gemma4ua)

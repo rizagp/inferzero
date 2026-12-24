@@ -1695,9 +1695,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       pp_load(0, n, Mp, x_);
       if (has_ple()) ple_embed(std::vector<int>(n, hp.ple_img >= 0 ? hp.ple_img : (int)hp.ple_eos).data(), n);
     } else if (hp.hc || hp.ds41) {
-      // Flash Next, DeepSeek-V4.1: each row as hc_n copies, its residual streams (as embed lays out a token's), and the PLE n-gram
-      // rows of <|image_pad|> (ple.image_token_id) for its id; a row of n_embd laid out as one stream put four image
-      // rows into one row's streams, and the PLE block read the last text chunk's rows
+      // Flash Next, DeepSeek-V4.1: each row as hc_n copies, its residual streams (as embed lays out a token's); Flash
+      // Next also the PLE n-gram rows of <|image_pad|> (ple.image_token_id) for its id; a row of n_embd laid out as
+      // one stream put four image rows into one row's streams, and the PLE block read the last text chunk's rows
       std::copy(embd, embd + (size_t)n * hp.n_embd, x_host_.begin());
       write_streams(n, Mp);
       if (has_ple()) {

@@ -52,13 +52,14 @@ class VisionDeepSeek41 : public ImageGridEncoder {
 
   // GPU memory the encoder takes for pictures of up to max_tokens (weights + the buffers of reserve())
   static size_t gpu_bytes(const GgufFile& g, int max_tokens) {
+    return weight_bytes(g) + ((size_t)max_tokens * kMerge * kMerge + 127) / 128 * 128 * row_bytes(g);
+  }
+  static size_t weight_bytes(const GgufFile& g) { return enc_weight_bytes(g, {"v.", "mm."}, {}); }
+  static size_t row_bytes(const GgufFile& g) {  // (reserve()'s buffers, a patch row)
     const size_t E = g.get_int("clip.vision.embedding_length", 0), F = g.get_int("clip.vision.feed_forward_length", 0);
     const size_t P = g.get_int("clip.vision.patch_size", 0), mm1 = g.get("mm.1.weight").dims.back();
     const size_t out = g.get("mm.2.weight").dims.back(), K0 = (3 * P * P + 15) / 16 * 16;
-    const size_t Mp = ((size_t)max_tokens * kMerge * kMerge + 127) / 128 * 128;
-    const size_t per = K0 * 4 + 12 + 2 * E * 4 + std::max({3 * E, 2 * F, mm1}) * 4 + std::max(E, out) * 4 + 3 * E * 2 +
-                       F * 4;
-    return enc_weight_bytes(g, {"v.", "mm."}, {}) + Mp * per;
+    return K0 * 4 + 12 + 2 * E * 4 + std::max({3 * E, 2 * F, mm1}) * 4 + std::max(E, out) * 4 + 3 * E * 2 + F * 4;
   }
 
   // the size a picture is drawn at (whole patches) and its tokens' grid; returns the rows
@@ -87,6 +88,10 @@ class VisionDeepSeek41 : public ImageGridEncoder {
     }
     return (int)rows();
   }
+  int plan(int w, int h, int& W, int& H) const override {
+    int gw, gh;
+    return plan(w, h, W, H, gw, gh);
+  }
 
   // the picture at W x H: scaled to fit, grey on both sides of the shorter way
   static ImageRGB fit(const ImageRGB& im, int W, int H) {
@@ -107,13 +112,18 @@ class VisionDeepSeek41 : public ImageGridEncoder {
 
   // Image -> n_tok x n_out embeddings (row-major): START, the rows of the gw x gh grid each with its NEWLINE, END
   std::vector<float> encode(const ImageRGB& im, int& n_tok, int& gw, int& gh) override {
-    load();
     int W, H;
     n_tok = plan(im.w, im.h, W, H, gw, gh);
-    const ImageRGB r = fit(im, W, H);
     const int px = W / patch, py = H / patch, N = px * py, E = n_embd, n9 = kMerge * kMerge, cells = gw * gh;
-    const int K0 = patch_w_.K, Mp = (N + 127) / 128 * 128, Mq = (cells + 15) / 16 * 16;
-    reserve(std::max(Mp, (Mq * n9 + 127) / 128 * 128));
+    const int Mp = (N + 127) / 128 * 128, Mq = (cells + 15) / 16 * 16;
+    const int rows = std::max(Mp, (Mq * n9 + 127) / 128 * 128);  // (the last groups' empty patches counted)
+    e_.encoder_room((loaded_ ? 0 : weight_bytes(f_)) + (rows > cap_ ? (size_t)(rows - cap_) * row_bytes(f_) : 0),
+                    "image", !loaded_);
+    const zrt::OomThrows oom;  // (no GPU memory: this request's error)
+    load_whole([&] { load(); });
+    const ImageRGB r = fit(im, W, H);
+    reserve(rows);
+    const int K0 = patch_w_.K;
     // the patches row by row, each as (channel, row, column); the pixels rounded to BF16 as the model's own code does
     float val[256];
     for (int i = 0; i < 256; ++i) val[i] = bf16((i / 255.0f - 0.5f) / 0.5f);
@@ -166,6 +176,8 @@ class VisionDeepSeek41 : public ImageGridEncoder {
   }
 
  private:
+  // (the XMX forms of the products and the attention only where their switches ask: not compared on a card yet)
+  bool kind_xmx() const override { return false; }
   bool loaded_ = false;
   int64_t min_pixels_ = 0;
   FW patch_w_, mm1_, mm2_;
@@ -190,6 +202,10 @@ class VisionDeepSeek41 : public ImageGridEncoder {
     set_args(k, 0, h_, l.qkv_b, bpos_, nh, log2_base, mp, q_, k_, v_);
     size_t g[2] = {(size_t)n_embd / 2, (size_t)N};
     e_.run("vit_qkv_rope", k, 2, g, nullptr);
+  }
+  void drop_load() override {
+    drop_layers();
+    drop({&patch_w_, &mm1_, &mm2_}, {&patch_b_, &post_w_, &mm1_b_, &mm2_b_});
   }
   void load() {
     if (loaded_) return;
@@ -229,6 +245,7 @@ class VisionDeepSeek41 : public ImageGridEncoder {
   void reserve(int Mp) {
     if (Mp <= cap_) return;
     const size_t E = n_embd, F = std::max<size_t>({3 * E, 2 * (size_t)n_ff, (size_t)mm1_.N});
+    cap_ = 0;  // (none held until all are made: a smaller picture after a failed one would take freed buffers)
     for (cl_mem* m : {&bin_, &bpos_, &bsrc_, &x_, &hn_, &h_, &o_, &g_, &q_, &k_, &v_}) e_.free_buf(*m);
     bin_ = e_.buf((size_t)Mp * patch_w_.K * 4);
     bpos_ = e_.buf((size_t)Mp * 8);

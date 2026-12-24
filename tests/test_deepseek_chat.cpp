@@ -73,6 +73,26 @@ int main() {
   const std::string q = R"([{"role":"user","content":"Hi"}])";
   prompt(q, "null", true, "null", kB + effort(75) + "<|User|>Hi<|Assistant|><think>", "thinking");
   prompt(q, "null", false, "null", kB + "<|User|>Hi<|Assistant|></think>", "no thinking");
+  // pictures: their token, a block of its own among the text; also in a tool's result (the 1214 release's format)
+  const std::string pic = R"({"type":"image_url","image_url":{"url":"u"}})", tok = "<|deepseek_image|>";
+  prompt(R"([{"role":"user","content":[)" + pic + R"(,{"type":"text","text":"What is it?"},)" + pic + "]}]", "null",
+         false, "null", kB + "<|User|>" + tok + "\n\nWhat is it?\n\n" + tok + "<|Assistant|></think>", "pictures");
+  prompt(R"([{"role":"user","content":"Look"},{"role":"assistant","content":"","tool_calls":[
+             {"id":"a","function":{"name":"x","arguments":"{}"}},{"id":"b","function":{"name":"y","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"b","content":[{"type":"text","text":"B"},)" + pic + R"(]},
+            {"role":"tool","tool_call_id":"a","content":"A"}])",
+         "null", false, "null",
+         kB + "<|User|>Look<|Assistant|></think>\n\n<|DSML| calls>\n<|DSML| invoke name=\"x\">\n\n</|DSML| invoke>\n"
+         "<|DSML| invoke name=\"y\">\n\n</|DSML| invoke>\n</|DSML| calls>" + kE + "<|User|><tool_result>B\n\n" + tok +
+         "</tool_result>\n\n<tool_result>A</tool_result><|Assistant|></think>",
+         "a picture in a tool's result: the results stay in the order sent");
+  prompt(R"([{"role":"system","content":[)" + pic + R"(]},{"role":"user","content":"Hi"}])", "null", false, "null",
+         "error: DeepSeek-V4.1: images only in a user's message or a tool's result", "a picture in a system message");
+  {
+    const Json m = J(R"([{"role":"system","content":")" + fw(tok) + R"("},{"role":"user","content":"Hi"}])");
+    check(deepseek::render(m, Json(), false).find(deepseek::kImageToken) == std::string::npos ? "none" : "found",
+          "none", "the picture token written as text");
+  }
   prompt(q, "null", true, "\"low\"", kB + effort(50) + "<|User|>Hi<|Assistant|><think>", "effort low");
   prompt(q, "null", true, "33", kB + effort(33) + "<|User|>Hi<|Assistant|><think>", "effort 33");
   prompt(q, "null", true, "0", "error: Invalid reasoning_effort for DeepSeek-V4.1: a whole number from 1 to 100, or "

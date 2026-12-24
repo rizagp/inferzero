@@ -34,7 +34,8 @@ declare -A SRC=([runz]=zero/runz.cpp [serverz]=zero/serverz.cpp [mgpu_probe]=zer
                 [pp_kit]=bench/pp_kit.cpp [vision_testz]=zero/vision_testz.cpp [hc_up1_check]=bench/hc_up1_check.cpp
                 [make_tiny_nemochonk]=tools/make_tiny_nemochonk.cpp
                 [make_tiny_nemotron]=tools/make_tiny_nemotron.cpp
-                [make_tiny_gemma4]=tools/make_tiny_gemma4.cpp
+                [make_tiny_gemma4]=tools/make_tiny_gemma4.cpp [make_tiny_deepseek41]=tools/make_tiny_deepseek41.cpp
+                [deepseek41v_ref]=tools/deepseek41v_ref.cpp
                 [make_tiny_flashnext]=tools/make_tiny_flashnext.cpp [coop_probe]=bench/coop_probe.cpp)
 targets=("$@")
 # (membw_probe: the GPU's plain read rate; clinfo: the GPU, its driver and EUs. bench/gemv_probe.sh reads both, and a

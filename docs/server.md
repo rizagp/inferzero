@@ -343,7 +343,7 @@
   ([USAGE.md](../USAGE.md)).
 - Images (`image_url` content parts, data URLs) and audio (`input_audio`, `/v1/audio/transcriptions`) when the
   model's `mmproj-*.gguf` is next to it (or given with `--mmproj`): images on Gemma 4 12B / E4B / 26B, Qwen3.5 4B /
-  9B, Qwen3.8 27B, Qwen3.6 35B, Qwen4, Flash Next and Inkling 2 Mini (one GPU), audio on Gemma 4 12B / E4B; the
+  9B, Qwen3.8 27B, Qwen3.6 35B, Qwen4, Flash Next, Inkling 2 Mini (one GPU) and DeepSeek-V4.1 (not run on a card yet), audio on Gemma 4 12B / E4B; the
   encoders run on the GPU.
 - Constrained tool calls (Gemma 4 and Qwen): while the model writes a tool call, only tokens that keep the call
   valid for the tool's JSON schema are allowed (required arguments such as `path` cannot be left out, only known

@@ -48,6 +48,11 @@
 - **The expert file and packages (`serverz --pack`) take experts without a gate matrix** (NemoChonk's: up and down
   only). A record is then the up rows and the down rows; other models' files keep their layout, so none is written
   again.
+- **DeepSeek-V4.1 reads images, 1017 and 1214 alike (not run on a card yet).** Its encoder runs on the GPU on the
+  shared encoder layers, from the `mmproj` file next to the model: up to 1,024 rows a picture, in user messages and tool
+  results. A picture's rows skip the Engram table and take the router's own bias for them, as the official code does.
+  The XMX forms stay behind `ARC_VIT_XMX` and `ARC_VIT_ATTN_XMX` until a card has compared them. `runz --embd` feeds
+  a picture's rows for tests.
 
 ## 2026-12-24: released as 2026.12.24.01
 

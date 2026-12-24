@@ -645,10 +645,12 @@ class Server {
   // Qwen3-VL (Qwen3.5 / 3.6 / 3.8 mmproj): the template already writes <|vision_start|> ... <|vision_end|> around
   // each <|image_pad|>, which becomes the image's embedding rows (causal, M-RoPE positions). Inkling 2: its own
   // placeholder, its rows causal at plain positions. Muse Glimmer: its template's <|patch|> becomes
-  // <|image_start|>, the rows (causal, plain positions), <|image_end|>, as llama.cpp's mtmd writes them
+  // <|image_start|>, the rows (causal, plain positions), <|image_end|>, as llama.cpp's mtmd writes them.
+  // DeepSeek-V4.1: its placeholder becomes the encoder's rows, the start, line and end rows among them (causal, plain)
   void set_qvision(std::unique_ptr<ImageGridEncoder> v) {
     qvision_ = std::move(v);
-    img_tok_ = tok_.token(ink_ ? inkling::kImageToken : glim_ ? glimmer::kImageToken : "<|image_pad|>");
+    img_tok_ = tok_.token(ink_ ? inkling::kImageToken : glim_ ? glimmer::kImageToken
+                          : ds41_ ? deepseek::kImageToken : "<|image_pad|>");
     img_beg_ = glim_ ? tok_.token("<|image_start|>") : -1;
     img_end_ = glim_ ? tok_.token("<|image_end|>") : -1;
   }

@@ -364,8 +364,8 @@ std::vector<int64_t> primes_from(int64_t start, int n, std::set<int64_t>& used) 
 int main(int argc, char** argv) {
   if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
     printf("usage: make_tiny_deepseek41 OUT.gguf [--seed N] [--nu N] [--heads N] [--real] [--unsloth] [--vl]\n"
-           "       [--q5_1-down] [--exps-type q4_1|q5_0|q8_1|q5_1]  (every expert matrix in that type: the GPU decode's\n"
-           "       tests, #88)\n");
+           "       [--q5_1-down] [--exps-type q4_1|q5_0|q8_1|q5_1]  (every expert matrix in that type: the GPU\n"
+           "       decode's tests, #88)\n");
     return argc < 2 ? 1 : 0;
   }
   const std::string out = argv[1];
