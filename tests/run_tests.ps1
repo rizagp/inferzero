@@ -262,6 +262,9 @@ if (Test-Path .\bin\test_logits_scan.exe) { Unit "logits rows in AVX2" .\bin\tes
 if (Test-Path .\bin\test_mtp_generation.exe) {
   Unit "runz's MTP generation loop" .\bin\test_mtp_generation.exe @() "test_mtp_generation: all passed"
 }
+if (Test-Path .\bin\test_q1_0.exe) {
+  Unit "Q1_0 matrices read as Q2_0" .\bin\test_q1_0.exe @() "test_q1_0: all passed"
+}
 if (Test-Path .\bin\test_nanbeige.exe) {
   Unit "Nanbeige4.3 SPM tokenizer and chat template" .\bin\test_nanbeige.exe @() "test_nanbeige: all passed"
 }

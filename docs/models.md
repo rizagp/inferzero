@@ -39,7 +39,8 @@ model's experts must be in a quantized type: a BF16 MoE GGUF is refused before i
 the GPU in their own form since 2026-11-23 (before: decoded on the CPU to Q8_0; a Q4_1 copy of the Qwen3.5 4B on the
 laptop: GPU memory 7.95 -> 6.60 GiB, generation 15.2 -> 22.2 tok/s). `NVFP4` (Unsloth's Inkling 2 Mini experts) is
 read exactly per 16 values since 2026-11-24. A file holding `Q8_K`, `TQ1_0` or `TQ2_0` opens, but a weight in those
-types stops the load with a message naming the type. AutoRound's INT4 experts (AR4_128) were removed on 2026-12-10.
+types stops the load with a message naming the type. `Q1_0` matrices (1 bit a value) are read as `Q2_0`, the same
+values: they take twice their size in the file on the GPU, and as much RAM. A MoE's experts in `Q1_0` are refused. AutoRound's INT4 experts (AR4_128) were removed on 2026-12-10.
 
 
 ## Gemma 4 31B on a 32 GB laptop (2026-11-02)

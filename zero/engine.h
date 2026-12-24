@@ -733,6 +733,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // (a constructor that throws runs no destructor: what init() made on the GPU so far is freed here, or a failed
     //  model switch in the server would keep it until the process ends)
     try {
+      if (const uint64_t wide = f_.widen_q1_0(!o.dry))
+        LOG_INF("inferzero: Q1_0 matrices read as Q2_0, the same values: %.2f GiB of RAM\n", wide / 1073741824.0);
       init(o);
     } catch (...) {
       try {

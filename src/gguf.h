@@ -27,6 +27,7 @@ enum GgmlType : uint32_t {
   // Unsloth's llama.cpp fork for DeepSeek-V4.1 (its Engram table): 32 E4M3 (fn) values sharing one E8M0 scale, 33
   // bytes. Upstream ggml gives 43 to plain F8_E4M3 (1 byte a value, no scale), which no model this engine runs uses.
   GGML_MXFP8 = 43,
+  GGML_Q1_0 = 41,  // blocks of 128: f16 scale + 1 bit a value, +d or -d (read as Q2_0: GgufFile::widen_q1_0)
   GGML_Q2_0 = 42,  // blocks of 64: f16 scale + 2-bit codes, value (q - 1) * d (Qwen3.8 Flash Next down projections)
 };
 
@@ -50,6 +51,7 @@ inline const char* ggml_type_name(uint32_t t) {
     case GGML_IQ2_XXS: return "IQ2_XXS"; case GGML_IQ2_XS: return "IQ2_XS"; case GGML_IQ3_XXS: return "IQ3_XXS";
     case GGML_IQ1_S: return "IQ1_S"; case GGML_IQ3_S: return "IQ3_S"; case GGML_IQ2_S: return "IQ2_S"; case GGML_IQ1_M: return "IQ1_M";
     case GGML_MXFP4: return "MXFP4"; case GGML_MXFP8: return "MXFP8"; case GGML_Q2_0: return "Q2_0";
+    case GGML_Q1_0: return "Q1_0";
     case GGML_NVFP4: return "NVFP4";
     case GGML_Q8_1: return "Q8_1"; case GGML_Q8_K: return "Q8_K"; case GGML_TQ1_0: return "TQ1_0"; case GGML_TQ2_0: return "TQ2_0";
     default: return "?";
@@ -85,6 +87,7 @@ inline void ggml_block_info(uint32_t t, int& blk, int& bytes) {
     case GGML_MXFP4: blk = 32; bytes = 17; return;
     case GGML_NVFP4: blk = 64; bytes = 36; return;
     case GGML_MXFP8: blk = 32; bytes = 33; return;
+    case GGML_Q1_0: blk = 128; bytes = 18; return;
     case GGML_Q2_0: blk = 64; bytes = 18; return;
     // (known so a file holding them opens; Q8_1 decodes on the CPU at load, Q8_K / TQ1_0 / TQ2_0 are named in the error
     //  when a weight of theirs is used: QUEUE Q2 / Q4, 2026-11-21)
@@ -226,6 +229,34 @@ class GgufFile {
     return it == kv.end() ? nullptr : std::get_if<std::vector<double>>(&it->second);
   }
 
+  // Q1_0 matrices as Q2_0 in RAM, the same values: a block of 128 signs with a scale d is two Q2_0 blocks with that d
+  // and the codes 0 (-d) and 2 (+d). No kernel reads Q1_0, and every one that reads Q2_0 then does. Called once, before
+  // any pointer to a tensor is kept; the views of a fused matrix move with it. fill false (a memory plan, which reads
+  // no weights): the sizes only. A MoE's experts stay as they are (they are read from the file: refused by name there).
+  // Returns the bytes of RAM taken, twice the tensors' size in the file
+  uint64_t widen_q1_0(bool fill = true) {
+    uint64_t total = 0;
+    for (GgufTensor& t : tensors) {
+      if (t.type != GGML_Q1_0 || !t.data || t.name.find("_exps.") != std::string::npos) continue;
+      const uint8_t* src = t.data;
+      const uint64_t n = t.nbytes;
+      widened_.push_back(std::make_unique_for_overwrite<uint8_t[]>(n * 2));
+      uint8_t* dst = widened_.back().get();
+      for (uint64_t b = 0; fill && b < n / 18; ++b) q1_0_as_q2_0(src + b * 18, dst + b * 36);
+      for (GgufTensor& v : views_)
+        if (v.type == GGML_Q1_0 && v.data >= src && v.data < src + n) {
+          v.type = GGML_Q2_0;
+          v.data = dst + (v.data - src) * 2;
+          v.nbytes *= 2;
+        }
+      t.type = GGML_Q2_0;
+      t.data = dst;
+      t.nbytes = n * 2;
+      total += n * 2;
+    }
+    return total;
+  }
+
   // (whether [p, p + n) lies in this file's mapping or one of its parts': zero/cpu/engine_hostcpu.h reads such rows
   //  for as long as the file is open)
   bool maps(const void* p, size_t n) const {
@@ -254,6 +285,21 @@ class GgufFile {
   plat::FileMap fm_;  // (the file and its read-only mapping, src/platform.h)
   const uint8_t* base_ = nullptr;
   uint64_t size_ = 0, pos_ = 0;
+  std::vector<std::unique_ptr<uint8_t[]>> widened_;  // (widen_q1_0's rows)
+
+  // one Q1_0 block (18 bytes, 128 values) as two Q2_0 blocks (36 bytes): bit i becomes the code at bits 2i, 2i + 1
+  static void q1_0_as_q2_0(const uint8_t* src, uint8_t* dst) {
+    for (int h = 0; h < 2; ++h, dst += 18) {
+      memcpy(dst, src, 2);
+      for (int i = 0; i < 8; ++i) {
+        const uint8_t s = src[2 + h * 8 + i];
+        for (int half = 0; half < 2; ++half) {
+          const int b = (s >> (4 * half)) & 15;
+          dst[2 + 2 * i + half] = (uint8_t)((b & 1) << 1 | (b & 2) << 2 | (b & 4) << 3 | (b & 8) << 4);
+        }
+      }
+    }
+  }
 
   std::vector<std::unique_ptr<GgufFile>> parts_;  // the other parts of a split model
   // (split_fused's views: found by find / get like the file's tensors, but not in `tensors`, so whatever walks the

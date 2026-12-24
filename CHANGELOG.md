@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Files in Q1_0 load.** This type keeps 1 bit a value; one Nanbeige4.3 file uses it (0.9 GB). The values are read
+  exactly. They take twice their file size on the GPU, and as much RAM. Expect weak answers from so few bits.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only; its DFlash2 drafter is not supported yet. The launchers offer the Q6_K file (`nb3b`,

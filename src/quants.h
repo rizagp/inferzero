@@ -732,6 +732,16 @@ inline void dequant_row(uint32_t type, const uint8_t* row, int K, float* out) {
     }
     return;
   }
+  if (type == GGML_Q1_0) {  // blocks of 128: f16 scale, element j = bit j % 8 of byte j / 8, value +d (1) or -d (0)
+    for (int b = 0; b < K / 128; ++b) {
+      const uint8_t* p = row + (size_t)b * 18;
+      uint16_t h;
+      memcpy(&h, p, 2);
+      const float d = fp16_to_f32(h);
+      for (int j = 0; j < 128; ++j) out[b * 128 + j] = (p[2 + j / 8] >> (j % 8)) & 1 ? d : -d;
+    }
+    return;
+  }
   if (type == GGML_Q2_0) {  // blocks of 64: f16 scale, element j = bits 2*(j%4) of byte j/4, value (q - 1) * d
     for (int b = 0; b < K / 64; ++b) {
       const uint8_t* p = row + (size_t)b * 18;
