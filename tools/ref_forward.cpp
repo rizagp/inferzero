@@ -1161,6 +1161,7 @@ static void qwen4exp_layers(const std::vector<int>& toks, std::vector<float>& x)
 // head (K = V) over a sliding window plus up to top_k compressed rows picked by an indexer, sinks, grouped output
 // LoRA, a sqrt(softplus) MoE with clamped SwiGLU. Leaves in x [T][E] the final collapsed hidden state (main applies
 // the output norm and head). REF_DUMP=file: the 4 streams of the last token after each half of a layer.
+static int emb_first = 0, emb_rows = 0;  // (the rows REF_EMB set: a picture's, or a clip's)
 static void deepseek41_layers(const std::vector<int>& toks, std::vector<float>& x) {
   const int T = (int)toks.size();
   const int nl = hp("block_count"), E = hp("embedding_length"), H = hp("attention.head_count"), D = hp("attention.key_length");
@@ -1252,7 +1253,8 @@ static void deepseek41_layers(const std::vector<int>& toks, std::vector<float>& 
     bool blocked = false;  // (llama.cpp's engram_hash: a blocked shift blocks every longer one too; audit 2026-11-18)
     for (int k = 0; k < ngram; ++k) {
       const int q = p - k;
-      const int64_t c = q >= 0 && toks[q] >= 0 && toks[q] < (int)tmap.size() ? tmap[toks[q]] : -1;
+      const bool pic = q >= emb_first && q < emb_first + emb_rows;  // (dead in the hash)
+      const int64_t c = !pic && q >= 0 && toks[q] >= 0 && toks[q] < (int)tmap.size() ? tmap[toks[q]] : -1;
       blocked = blocked || c < 0;
       tk[k] = (uint64_t)(blocked ? pad_c : c);
     }
@@ -1358,6 +1360,7 @@ static void deepseek41_layers(const std::vector<int>& toks, std::vector<float>& 
       matmul(p + "engram_kv.weight", rowsv, T, kv);
       const std::vector<float> gate = vecf(p + "engram_gate.weight");
       for (int t = 0; t < T; ++t) {
+        if (t >= emb_first && t < emb_first + emb_rows) continue;  // (a picture's rows: no Engram)
         const float* kt = &kv[(size_t)t * (HC + 1) * E];
         const float* val = kt + (size_t)HC * E;
         for (int s = 0; s < HC; ++s) {
@@ -1523,6 +1526,8 @@ static void deepseek41_layers(const std::vector<int>& toks, std::vector<float>& 
     std::vector<float> z, f((size_t)T * E, 0.0f), sg, su, sd;
     matmul(p + "ffn_gate_inp.weight", h, T, z);
     const std::vector<float> eb = vecf(p + "exp_probs_b.bias");
+    const bool vl = emb_rows && F->find(p + "exp_probs_b_vl.bias");  // (the router's bias for a picture's rows)
+    const std::vector<float> ev = vl ? vecf(p + "exp_probs_b_vl.bias") : eb;
     const double lim = clamp_e[il], lim_s = clamp_s0[il] >= 0 ? clamp_s0[il] : lim;
     auto swiglu = [](float g, float u, double l) {
       if (l > 0) u = (float)std::clamp((double)u, -l, l), g = (float)std::min((double)g, l);
@@ -1534,7 +1539,7 @@ static void deepseek41_layers(const std::vector<int>& toks, std::vector<float>& 
       for (int e = 0; e < NE; ++e) {
         const double v = z[(size_t)t * NE + e];
         s[e] = std::sqrt(v > 20 ? v + std::log1p(std::exp(-v)) : std::log1p(std::exp(v)));
-        sb[e] = s[e] + eb[e];
+        sb[e] = s[e] + (t >= emb_first && t < emb_first + emb_rows ? ev : eb)[e];
       }
       std::vector<int> id(NE);
       for (int e = 0; e < NE; ++e) id[e] = e;
@@ -1581,7 +1586,6 @@ static void softcap(std::vector<float>& l) {
     for (auto& v : l) v = c * std::tanh(v / c);
 }
 
-static int emb_first = 0, emb_rows = 0;  // (the rows REF_EMB set)
 #include "ref_inkling2.h"  // (Inkling 2: inkling2_layers)
 #include "ref_glimmer.h"   // (Muse Glimmer: glimmer_layers)
 #include "ref_nemochonk.h"  // (NemoChonk: nemochonk_layers)

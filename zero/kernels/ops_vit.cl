@@ -392,12 +392,23 @@ __kernel void g4v_std(__global float* x, int E, __global const float* bias, __gl
 }
 
 // FFN: out[m][n] = clamp(gelu_tanh(clamp(g, cl.s0, cl.s1)) * clamp(u, cl.s2, cl.s3), cl.s4, cl.s5) with
-// h[m] = [gate | up] (2F); the last clamp is the down projection's input range. grid (F, M_valid).
+// h[m] = [gate | up] (2F); the last clamp is the down projection's input range. -DGLU_SILU: SiLU for the GELU
+// (DeepSeek-V4.1). grid (F, M_valid).
 __kernel void g4v_geglu(__global const float* h, int F, float8 cl, __global float* out) {
   const int n = get_global_id(0), m = get_global_id(1);
   const float g = clamp(h[(size_t)m * 2 * F + n], cl.s0, cl.s1), u = clamp(h[(size_t)m * 2 * F + F + n], cl.s2, cl.s3);
+#ifdef GLU_SILU
+  const float ge = g / (1.0f + exp(-g));
+#else
   const float ge = 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g)));
+#endif
   out[(size_t)m * F + n] = clamp(ge * u, cl.s4, cl.s5);
+}
+
+// out[m] = x[src[m]], or zeros where src[m] < 0: patches into the projector's groups. grid (E, rows).
+__kernel void vit_gather(__global const float* x, int E, __global const int* src, __global float* out) {
+  const int i = get_global_id(0), m = get_global_id(1), s = src[m];
+  out[(size_t)m * E + i] = s < 0 ? 0.0f : x[(size_t)s * E + i];
 }
 
 // 3x3 (K x K) average pooling over the px x py patch grid (row-major patches), times sqrt(E):

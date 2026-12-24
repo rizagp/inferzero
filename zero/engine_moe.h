@@ -159,7 +159,7 @@
       cl_kernel k = kernel("moe", defs, "moe_route1");
       set_args(k, 0, rl, sgate_, mtiles_, stok_, swt_, minv_);
       if (g4) set_args(k, 6, L.escale);
-      if (hp.ds41) set_args(k, 6, dsl_[L.il].ebias);
+      if (hp.ds41) set_args(k, 6, ds_ebias(L.il));
       if (ink) set_args(k, 6, ink_esc_dn(L.il), ink_ebias(L.il));  // (-DESCALE then -DROUTE_SIG's bias)
       if (lat) set_args(k, 6, L.ebias);
       size_t g1 = 16, l1 = 16;
@@ -170,7 +170,7 @@
         cl_kernel k = kernel("moe", defs, "moe_route");
         set_args(k, 0, ink ? ink_rl_ : rl_, ldl, T, mids_, mwts_, sgate_, mcount_);
         if (g4) set_args(k, 7, L.escale);
-        if (hp.ds41) set_args(k, 7, dsl_[L.il].ebias);
+        if (hp.ds41) set_args(k, 7, ds_ebias(L.il));
         if (ink) set_args(k, 7, ink_esc_dn(L.il), ink_ebias(L.il));
         if (lat) set_args(k, 7, L.ebias);
         size_t gws[2] = {16, (size_t)T}, lws[2] = {16, 1};

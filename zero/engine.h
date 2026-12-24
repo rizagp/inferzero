@@ -288,6 +288,7 @@ class Engine {
   friend class VisionQwen3VL;
   friend class VisionInkling2;
   friend class VisionGlimmer;
+  friend class VisionDeepSeek41;
   friend class VisionGemma4V;
   friend class AudioGemma4A;
   friend class AudioQwen3A;
@@ -1672,7 +1673,6 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     deferred_ = false;
     TP_MIRROR_ROWS(forward_embd(embd, n, non_causal, logits, rpos), logits ? TpMirror::kLogits : TpMirror::kNone, 0);
     if (n <= 0 || n > max_chunk) throw std::runtime_error("forward_embd: 1..max_chunk rows");
-    if (hp.ds41) throw std::runtime_error("DeepSeek-V4.1: image / audio rows are not supported yet");
     if (!pp_end()) pp_out_->assign((size_t)n * pp_w_out(), 0.0f);  // (a layer split's earlier stage, as forward)
     if (rpos) {
       if (!rpos_) rpos_ = buf((size_t)max_chunk * 3 * 4);
@@ -1680,6 +1680,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       use_rpos_ = 1;
     }
     struct NoRpos { int& u; ~NoRpos() { u = 0; } } no_rpos{use_rpos_};
+    struct NoImg { bool& b; ~NoImg() { b = false; } } no_img{ds_img_};
+    ds_img_ = hp.ds41;
     if (pos + n > ctx) throw std::runtime_error("context overflow");
     // (as forward)
     struct SegPos { Engine& e; int p0; ~SegPos() { if (!e.pp_seg_final_) e.pos = p0; } } seg_pos{*this, pos};
@@ -1692,8 +1694,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (!own && !hp.n_ple) {  // (the PLE layer's ids when it is here)
       pp_load(0, n, Mp, x_);
       if (has_ple()) ple_embed(std::vector<int>(n, hp.ple_img >= 0 ? hp.ple_img : (int)hp.ple_eos).data(), n);
-    } else if (hp.hc) {
-      // Flash Next: each row as hc_n copies, its residual streams (as embed lays out a token's), and the PLE n-gram
+    } else if (hp.hc || hp.ds41) {
+      // Flash Next, DeepSeek-V4.1: each row as hc_n copies, its residual streams (as embed lays out a token's), and the PLE n-gram
       // rows of <|image_pad|> (ple.image_token_id) for its id; a row of n_embd laid out as one stream put four image
       // rows into one row's streams, and the PLE block read the last text chunk's rows
       std::copy(embd, embd + (size_t)n * hp.n_embd, x_host_.begin());
@@ -1711,6 +1713,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * hp.n_embd * 4, x_host_.data(), 0, nullptr,
                                     nullptr));
     }
+    // (no token ids: -1, dead in the Engram hash, for the text after them too)
+    if (hp.ds41) ds_prepare(std::vector<int>(n, -1).data(), n);
     if (hp.n_ple) {
       // E2B / E4B: every embedding row takes the per-layer token embedding of token 0 (padding), combined as usual
       // with the projection of the row itself (llama.cpp models/gemma4.cpp, TAG_GEMMA4_IMG_PADDING)

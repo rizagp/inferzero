@@ -11,6 +11,7 @@
 // Gemma 4's (Desc::clamped): RMS norms for LayerNorm, no biases, every matrix's input and output clamped to the ranges
 // in its mmproj, a gated FFN (gate's GELU times up), and each block's output normed before it joins x:
 //   x += rms(clamp(y)) * post
+// DeepSeek-V4.1's (Desc::rms, Desc::gated): RMS norms, h = silu(hn . gate) * (hn . up), no biases in the FFN
 #pragma once
 #include "engine.h"
 #include "../src/gguf.h"
@@ -36,6 +37,8 @@ class Encoder {
     int act;                                            // the FFN's GELU: 1 tanh, 2 erf
     bool clamped = false;                               // Gemma 4's layer
     bool pairs = false;  // the file's rotary pairs are neighbouring dims (0, 1), not a half head apart (0, hd / 2)
+    bool rms = false;    // RMS norms for LayerNorm (the plain layer: no second norm)
+    bool gated = false;  // the FFN: silu(hn . gate) * (hn . up)
   };
   Encoder(const std::string& path, Engine& eng, const Desc& d) : f_(path), e_(eng), d_(d) {}
 
@@ -87,7 +90,7 @@ class Encoder {
     for (size_t il = 0; il < L_.size(); ++il) {
       const Layer& l = L_[il];
       const std::vector<Span>& spans = spans_of((int)il);
-      if (d_.clamped) rms(x_, l.ln1w, l.q.in_lo, l.q.in_hi, hn_, N);
+      if (d_.clamped || d_.rms) rms(x_, l.ln1w, l.q.in_lo, l.q.in_hi, hn_, N);
       else ln(x_, l.ln1w, l.ln1b, N, hn_);
       if (l.qkv.N) {
         gemm(hn_, E, l.qkv, h_, 3 * E, 0, false, Mp, N);
@@ -110,7 +113,13 @@ class Encoder {
       }
       gemm(o_, E, l.out, x_, E, 0, true, Mp, N);
       add(x_, E, l.out_b, false, N);
-      ln(x_, l.ln2w, l.ln2b, N, hn_);
+      if (d_.rms) rms(x_, l.ln2w, -FLT_MAX, FLT_MAX, hn_, N);
+      else ln(x_, l.ln2w, l.ln2b, N, hn_);
+      if (d_.gated) {
+        gated_ffn(l, Mp, N);
+        gemm(g_, n_ff, l.down, x_, E, 0, true, Mp, N);
+        continue;
+      }
       gemm(hn_, E, l.up, h_, n_ff, 0, false, Mp, N);
       bias_act(h_, n_ff, l.up_b, d_.act, N);
       gemm(h_, n_ff, l.down, x_, E, 0, true, Mp, N);
@@ -118,6 +127,17 @@ class Encoder {
     }
   }
 
+  // g_ = act(hn_ . gate) * (hn_ . up), act SiLU (Desc::gated) or Gemma 4's GELU; the clamps: Gemma 4's
+  void gated_ffn(const Layer& l, int Mp, int N) {
+    const int F = n_ff;
+    gemm(hn_, n_embd, l.gate, h_, 2 * F, 0, false, Mp, N);
+    gemm(hn_, n_embd, l.up, h_, 2 * F, F, false, Mp, N);
+    cl_kernel k = kern("g4v_geglu", d_.gated ? "-DGLU_SILU" : "");
+    const F8 cl = {{l.gate.out_lo, l.gate.out_hi, l.up.out_lo, l.up.out_hi, l.down.in_lo, l.down.in_hi, 0.0f, 0.0f}};
+    set_args(k, 0, h_, F, cl, g_);
+    size_t g[2] = {(size_t)F, (size_t)N};
+    e_.run("g4v_geglu", k, 2, g, nullptr);
+  }
   // Gemma 4's layer after its attention
   void clamped_rest(const Layer& l, int Mp, int N) {
     const int E = n_embd, F = n_ff;
@@ -125,13 +145,7 @@ class Encoder {
     gemm(o_, E, l.out, t_, E, 0, false, Mp, N);
     rms_add(t_, l.post_attn, l.out.out_lo, l.out.out_hi, N);
     rms(x_, l.ln2w, l.gate.in_lo, l.gate.in_hi, hn_, N);
-    gemm(hn_, E, l.gate, h_, 2 * F, 0, false, Mp, N);
-    gemm(hn_, E, l.up, h_, 2 * F, F, false, Mp, N);
-    cl_kernel k = kern("g4v_geglu");
-    const F8 cl = {{l.gate.out_lo, l.gate.out_hi, l.up.out_lo, l.up.out_hi, l.down.in_lo, l.down.in_hi, 0.0f, 0.0f}};
-    set_args(k, 0, h_, F, cl, g_);
-    size_t g[2] = {(size_t)F, (size_t)N};
-    e_.run("g4v_geglu", k, 2, g, nullptr);
+    gated_ffn(l, Mp, N);
     gemm(g_, F, l.down, t_, E, 0, false, Mp, N);
     rms_add(t_, l.post_ffw, l.down.out_lo, l.down.out_hi, N);
   }
@@ -258,9 +272,8 @@ class Encoder {
       return f16(v, N, (int)(v.size() / N), i8_ && int8_takes(p + n));
     };
     l.ln1w = f32(p + "ln1.weight");
-    l.ln1b = f32(p + "ln1.bias");
+    if (!d_.rms) l.ln1b = f32(p + "ln1.bias"), l.ln2b = f32(p + "ln2.bias");
     l.ln2w = f32(p + "ln2.weight");
-    l.ln2b = f32(p + "ln2.bias");
     if (f_.find(p + "attn_qkv.weight")) {
       l.qkv = f16(p + "attn_qkv.weight");
       l.qkv_b = f32(p + "attn_qkv.bias");
@@ -277,12 +290,12 @@ class Encoder {
     l.out = mat("attn_out.weight");
     l.out_b = f32(layer_rows(p, "attn_out.bias"));
     l.up = mat("ffn_up.weight");
-    l.up_b = f32(p + "ffn_up.bias");
     l.down = mat("ffn_down.weight");
-    l.down_b = f32(layer_rows(p, "ffn_down.bias"));
+    if (d_.gated) l.gate = mat("ffn_gate.weight");
+    else l.up_b = f32(p + "ffn_up.bias"), l.down_b = f32(layer_rows(p, "ffn_down.bias"));
     const FW& q = l.qkv.N ? l.qkv : l.q;
     if (q.N != (l.qkv.N ? 3 : 1) * n_embd || q.K != n_embd || l.up.N != n_ff || l.up.K != n_embd ||
-        l.down.N != n_embd || l.down.K != n_ff)
+        l.down.N != n_embd || l.down.K != n_ff || (d_.gated && (l.gate.N != n_ff || l.gate.K != n_embd)))
       throw std::runtime_error("mmproj: " + std::string(d_.who) + ": layer " + std::to_string(il) +
                                "'s matrices do not have the shapes its header gives");
   }

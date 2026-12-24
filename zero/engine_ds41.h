@@ -25,7 +25,8 @@
     GpuWeight q_a, q_b, kv, out_b, comp_kv, comp_gate, ix_k, ix_qb, ix_proj, eng_kv;
     std::vector<GpuWeight> out_a;  // (one per output group: rows g*OL .. of attn_output_a)
     cl_mem q_a_norm = nullptr, kv_norm = nullptr, sinks = nullptr, hc_fn[2] = {}, hc_base[2] = {}, hc_scale[2] = {},
-           comp_norm = nullptr, ix_knorm = nullptr, eng_gate = nullptr, ebias = nullptr;
+           comp_norm = nullptr, ix_knorm = nullptr, eng_gate = nullptr, ebias = nullptr,
+           ebias_vl = nullptr;                     // (the router's bias for a picture's rows; null: ebias)
     cl_mem ring = nullptr;                         // window keys [W][D] (slot p % W)
     cl_mem cc = nullptr, ic = nullptr, pend = nullptr;  // KV source: compressed rows [cap][D], index keys [cap][ID],
     int cap = 0;                                   // the pending tokens' values / scores [rt - 1][2][D]
@@ -38,6 +39,8 @@
          ds_bsel_ = nullptr, ds_nbsel_ = nullptr, ds_cand_ = nullptr, ds_att_ = nullptr, ds_oa_ = nullptr,
          ds_f_ = nullptr, ds_ekv_ = nullptr, ds_eng_[2] = {}, ds_kvh_ = nullptr;
   int ds_sc_q_ = 1, ds_nbmax_ = 1;  // (indexer scores: queries per pass; blocks of the candidate map)
+  bool ds_img_ = false;             // (forward_embd: this chunk is a picture's rows, no Engram, the router's ebias_vl)
+  cl_mem ds_ebias(int il) const { return ds_img_ && dsl_[il].ebias_vl ? dsl_[il].ebias_vl : dsl_[il].ebias; }
   std::vector<int> ds_hist_;        // (the token ids before the current position, newest first, for the Engram hash)
   std::vector<float> ds_eng_host_;
 
@@ -258,6 +261,7 @@
         S.hc_scale[b] = load_vec(q + "_scale.weight", 3);
       }
       S.ebias = load_vec(p + "exp_probs_b.bias", hp.n_expert);
+      if (f_.find(p + "exp_probs_b_vl.bias")) S.ebias_vl = load_vec(p + "exp_probs_b_vl.bias", hp.n_expert);
       if (S.kv_own) {
         S.comp_kv = load_w(p + "attn_compressor_kv.weight");
         expect(S.comp_kv, D, E, p + "attn_compressor_kv.weight");
@@ -685,8 +689,8 @@
     DsLayer& L = dsl_[L0.il];
     const DsHp& d = ds_;
     const int E = hp.n_embd, D = hp.head_dim, H = hp.n_head, il = L0.il, ty = L.rt ? 1 : 0;
-    // Engram before the block
-    if (L.eng >= 0) {
+    // Engram before the block (a picture's rows have none: the reference's gate is 0 there)
+    if (L.eng >= 0 && !ds_img_) {
       quant_rows(ds_eng_[L.eng], d.ncol * d.PD, Mp, T, 1);
       linear("ds_engram_kv", L.eng_kv, Mp, ds_ekv_, (d.HC + 1) * E, 0, 0, true);
       cl_kernel k = kernel("ops", "", "ds_engram");

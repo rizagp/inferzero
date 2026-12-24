@@ -1075,6 +1075,10 @@ class TpEngine {
   TpComm& comm() { return comm_; }
   int vocab() const { return (int)logits_.size(); }
   // Feeds tokens on every shard; the full vocabulary's logits of the last one (each shard's rows in rank order).
+  // a picture's rows (Engine::forward_embd) on every shard; no logits
+  void forward_embd(const float* rows, int n) {
+    run_all([&](int r) { shards_[r]->forward_embd(rows, n, false, false); });
+  }
   const std::vector<float>& forward(const int* tokens, int n) {
     run_all([&](int r) { shards_[r]->forward(tokens, n); });
     return joined();

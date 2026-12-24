@@ -1,6 +1,6 @@
-// What the f32 CPU references of the image encoders share (tools/gemma4v_ref.cpp, tools/inkling2v_ref.cpp): reading a
-// tensor as f32, the matrix product and the attention in AVX2 + OpenMP, simulations of the GPU's number formats, the
-// resized picture that vision_testz writes, and the comparison with the GPU encoder's output.
+// What the f32 CPU references of the image encoders share (tools/gemma4v_ref.cpp, inkling2v_ref.cpp,
+// deepseek41v_ref.cpp): reading a tensor as f32, the matrix product and the attention in AVX2 + OpenMP,
+// simulations of the GPU's number formats, the resized picture that vision_testz writes, and the comparison with the GPU encoder's output.
 #pragma once
 #include "../src/gguf.h"
 #include "../src/quants.h"
@@ -155,6 +155,18 @@ inline Vec apply(const Lin& l, const Vec& a, int M) {
     for (long long i = 0; i < (long long)y.size(); ++i) y[i] = std::clamp(y[i], l.out_lo, l.out_hi);
   return y;
 }
+// a [M][K] . W^T, plus the bias where the file has one
+inline Vec linear(const std::string& name, const Vec& a, int M, int& N) {
+  const Lin l = load_lin(name);
+  N = l.out;
+  Vec y = apply(l, a, M);
+  if (has(name + ".bias")) {
+    const Vec b = tensor(name + ".bias");
+#pragma omp parallel for schedule(static)
+    for (long long i = 0; i < (long long)y.size(); ++i) y[i] += b[i % N];
+  }
+  return y;
+}
 // RMS norm of rows of n values (weight w, or none)
 inline void rms(float* x, size_t rows, int n, const float* w, float eps) {
 #pragma omp parallel for schedule(static)
@@ -166,6 +178,7 @@ inline void rms(float* x, size_t rows, int n, const float* w, float eps) {
     for (int i = 0; i < n; ++i) v[i] = v[i] * s * (w ? w[i] : 1.0f);
   }
 }
+inline float gelu_erf(float x) { return 0.5f * x * (1.0f + std::erf(x * 0.70710678f)); }
 inline float gelu_tanh(float x) { return 0.5f * x * (1.0f + std::tanh(0.7978845608f * (x + 0.044715f * x * x * x))); }
 
 // unscaled softmax attention of one head: q / k / v [N][hd] -> o [N][hd], QB query rows at a time, as two small

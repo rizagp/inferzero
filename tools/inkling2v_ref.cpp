@@ -15,8 +15,6 @@
 
 namespace {
 
-float gelu_erf(float x) { return 0.5f * x * (1.0f + std::erf(x * 0.70710678f)); }
-
 void layer_norm(const Vec& x, int E, const std::string& name, float eps, Vec& y) {
   const Vec w = tensor(name + ".weight"), b = tensor(name + ".bias");
   y.resize(x.size());
@@ -30,19 +28,6 @@ void layer_norm(const Vec& x, int E, const std::string& name, float eps, Vec& y)
     const double s = 1.0 / std::sqrt(v / E + eps);
     for (int i = 0; i < E; ++i) y[r * E + i] = (float)((a[i] - m) * s) * w[i] + b[i];
   }
-}
-
-// a [M][K] . W^T, plus the bias where the file has one
-Vec linear(const std::string& name, const Vec& a, int M, int& N) {
-  const Lin l = load_lin(name);
-  N = l.out;
-  Vec y = apply(l, a, M);
-  if (has(name + ".bias")) {
-    const Vec b = tensor(name + ".bias");
-#pragma omp parallel for schedule(static)
-    for (long long i = 0; i < (long long)y.size(); ++i) y[i] += b[i % N];
-  }
-  return y;
 }
 
 void add_scaled(Vec& x, const Vec& y, const std::string& scale, int E) {

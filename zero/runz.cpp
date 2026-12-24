@@ -51,6 +51,36 @@ static double kl_tail(const float* l, const float* rr) {
   const double pt = std::exp((double)g_ref_tail[r]), qt = std::max(1.0 - qtop / z, 1e-30);
   return pt * ((double)g_ref_tail[r] - std::log(qt));
 }
+// --embd F: a picture's rows in place of as many of the prompt's tokens (tools/ref_forward's REF_EMB file, as
+// zero/vision_testz writes it: n, width, the first row's position, then the rows in f32)
+static struct {
+  int n = 0, width = 0, first = 0;
+  std::vector<float> rows;
+} g_embd;
+static bool read_embd(const std::string& path) {
+  FILE* f = fopen(path.c_str(), "rb");
+  int hd[3] = {0, 0, 0};
+  bool ok = f && fread(hd, 4, 3, f) == 3 && hd[0] > 0 && hd[1] > 0 && hd[2] >= 0;
+  if (ok) {
+    g_embd.n = hd[0], g_embd.width = hd[1], g_embd.first = hd[2];
+    g_embd.rows.resize((size_t)hd[0] * hd[1]);
+    ok = fread(g_embd.rows.data(), 4, g_embd.rows.size(), f) == g_embd.rows.size();
+  }
+  if (f) fclose(f);
+  return ok;
+}
+// what comes before the prompt's last forward(): the text before the picture and the picture. Returns where the rest
+// starts. eng: an Engine's or TpEngine's forward and forward_embd
+template <class Fwd, class Embd>
+static int feed_embd(const std::vector<int>& toks, int width, int chunk, Fwd fwd, Embd embd) {
+  if (!g_embd.n) return 0;
+  if (g_embd.width != width || g_embd.first + g_embd.n >= (int)toks.size())
+    throw std::runtime_error("--embd: not this model's width, or no token after the rows");
+  if (g_embd.first > 0) fwd(toks.data(), g_embd.first);
+  for (int o = 0; o < g_embd.n; o += chunk)
+    embd(g_embd.rows.data() + (size_t)o * width, std::min(chunk, g_embd.n - o));
+  return g_embd.first + g_embd.n;
+}
 static std::vector<float> read_kl_ref(const std::string& path, size_t V) {
   std::vector<float> ref;
   FILE* fi = fopen(path.c_str(), "rb");
@@ -508,7 +538,10 @@ static int run_pp(const std::string& model, const EngineOptions& eo, int gpus, c
     if (bench_pp > 0) el.reset();
     for (int s = 0; s < pp.stages(); ++s) pp.stage(s).profile = prof && !prof_gen && r == runs - 1;
     const auto t0 = std::chrono::steady_clock::now();
-    lg = el.forward(prompt.data(), (int)prompt.size());
+    const int p0 = bench_pp > 0 ? 0 : feed_embd(prompt, el.hp.n_embd, el.max_chunk,
+                                                [&](const int* t, int n) { el.forward(t, n); },
+                                                [&](const float* e, int n) { el.forward_embd(e, n, false, false); });
+    lg = el.forward(prompt.data() + p0, (int)prompt.size() - p0);
     const double ms = ms_since(t0);
     printf("pp%zu run %d: %.1f ms  ->  %.1f tokens/s%s%s\n", prompt.size(), r, ms, prompt.size() / ms * 1000.0,
            bench_note(bench_pp, toks), prof && !prof_gen && r == runs - 1 ? " (profiled)" : "");
@@ -1282,7 +1315,10 @@ static int run_tp(const std::string& model, const EngineOptions& eo, int gpus, c
     shard_prof(prof && !prof_gen && r == runs - 1);
     const auto [w0, n0] = syncs();
     const auto t0 = std::chrono::steady_clock::now();
-    lg = tp.forward(prompt.data(), (int)prompt.size());
+    const int p0 = bench_pp > 0 ? 0 : feed_embd(prompt, e0.hp.n_embd, e0.max_chunk,
+                                                [&](const int* t, int n) { tp.forward(t, n); },
+                                                [&](const float* e, int n) { tp.forward_embd(e, n); });
+    lg = tp.forward(prompt.data() + p0, (int)prompt.size() - p0);
     const double ms = ms_since(t0);
     const auto [w1, n1] = syncs();
     printf("pp%zu run %d: %.1f ms  ->  %.1f tokens/s%s (sums: %lld, %.1f ms waiting)\n", prompt.size(), r, ms,
@@ -1446,6 +1482,7 @@ static int run_main(int argc, char** argv) {
             "  --dump-logits F       write the prompt logits and every generation step's (f32) to F, to compare runs bitwise\n"
             "                        (plain decoding writes one row more, its last token's: a drafted run's rows are\n"
             "                        the plain run's first N, so compare those)\n"
+            "  --embd F              a picture's rows in place of as many prompt tokens (vision_testz's .bin files)\n"
             "  --ring-snap-test      Gemma 4: a snapshot's ring copy restored after the rings moved on (a 7,600+ token\n"
             "                        prompt), the next tokens' logits against a fresh run, bit for bit\n"
             "  --snap-test           a snapshot (device, then host) restored after other tokens, the next tokens' logits\n"
@@ -1630,6 +1667,10 @@ static int run_main(int argc, char** argv) {
     else if (a == "--kernel-kit") kernel_kit = zrt::kit = true;  // (before the load: every kernel's arguments kept)
     else if (a == "--show") show = true;
     else if (a == "--dump-logits") dump_logits = next();
+    else if (a == "--embd") {
+      const std::string f = next();
+      if (!read_embd(f)) { zlog::eprintf("--embd: cannot read %s\n", f.c_str()); return 1; }
+    }
     else if (a == "--prof-gen") prof_gen = true;
     else if (a == "--driver-reserve-gb" && i + 1 < argc) plat::set_env("ARC_DRIVER_RESERVE_GB", argv[++i]);  // (Engine::driver_slack)
     else if (a == "--act256") eo.act32_all = false;
@@ -3017,7 +3058,12 @@ static int run_main(int argc, char** argv) {
     // --feed-step N: the prompt goes through in pieces of N tokens (N <= 8: the single-token / small-batch kernels)
     if (feed_step > 0)
       for (size_t i = 0; i + feed_step < toks.size(); i += feed_step) eng.forward(toks.data() + i, feed_step);
-    const size_t rest0 = feed_step > 0 ? (toks.size() - 1) / feed_step * feed_step : 0;
+    const size_t rest0 = feed_step > 0 ? (toks.size() - 1) / feed_step * feed_step
+                                       : feed_embd(toks, eng.hp.n_embd, eng.max_chunk,
+                                                   [&](const int* t, int n) { eng.forward(t, n); },
+                                                   [&](const float* e, int n) {
+                                                     eng.forward_embd(e, n, false, false);
+                                                   });
     // (ARC_DUMP_ROWS=file: the residual row of the last prompt token after each block, f32, for tools/ref_forward REF_DUMP)
     const char* dump_rows = getenv("ARC_DUMP_ROWS");
     eng.dbg_rows = dump_rows != nullptr;

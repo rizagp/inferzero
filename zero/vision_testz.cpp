@@ -40,6 +40,7 @@
 #include "audio_gemma4a.h"
 #include "audio_qwen3a.h"
 #include "vision_gemma4v.h"
+#include "vision_deepseek41.h"
 #include "vision_glimmer.h"
 #include "vision_inkling2.h"
 #include "vision_qwen3vl.h"
@@ -520,6 +521,25 @@ static int glimmer_main(Engine& eng, const char* mmproj, const ImageRGB& im, con
   return 0;
 }
 
+// A DeepSeek-V4.1 mmproj: the encoder, timed, its files for tools/deepseek41v_ref (any model that loads will do), and
+// <image>.ds.bin, the rows as runz --embd and tools/ref_forward's REF_EMB take them, after the first token
+static int deepseek_main(Engine& eng, const char* mmproj, const ImageRGB& im, const std::string& image,
+                         int max_tokens) {
+  VisionDeepSeek41 vis(mmproj, eng);
+  if (max_tokens > 0) vis.max_tokens = max_tokens;
+  int n_tok, gw, gh, W, H;
+  std::vector<float> rows = vis.encode(im, n_tok, gw, gh);
+  eng.profile = getenv("ARC_PROF") != nullptr;
+  rows = vis.encode(im, n_tok, gw, gh);  // (the second run: kernels built)
+  vis.plan(im.w, im.h, W, H, gw, gh);
+  printf("image %dx%d -> %dx%d, %d x %d cells, %d rows, GPU encoder %.1f ms\n", im.w, im.h, W, H, gw, gh, n_tok,
+         vis.encode_ms);
+  if (eng.profile) print_profile(eng);
+  write_g4v(image, rows, n_tok, vis.n_out, VisionDeepSeek41::fit(im, W, H));
+  write_ref(image + ".ds", rows, n_tok, 1, {});
+  return 0;
+}
+
 // An Inkling 2 mmproj: the encoder, timed, its files for tools/inkling2v_ref (any model that loads will do). With
 // ARC_VIS_LM and Inkling 2 itself the model run too, its prompt as the server renders it, and <image>.ink.bin / .ids
 // for tools/ref_forward (REF_EMB, REF_ALL_FROM as printed)
@@ -766,6 +786,8 @@ int main(int argc, char** argv) {
       return qwen_main(eng, argv[2], im, argv[3], in_text, no_image, img_max);
     if (VisionInkling2::usable(GgufFile(argv[2]))) return inkling_main(eng, argv[2], im, argv[3], img_max, in_text);
     if (VisionGlimmer::usable(GgufFile(argv[2]))) return glimmer_main(eng, argv[2], im, argv[3], img_max);
+    if (VisionDeepSeek41::usable(GgufFile(argv[2])))
+      return deepseek_main(eng, argv[2], im, argv[3], img_max);
     VisionGemma4V vis(argv[2], eng);
     if (img_max > 0) vis.min_tokens = vis.max_tokens = img_max;
     int n_tok, W, H;
