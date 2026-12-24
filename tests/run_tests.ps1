@@ -219,6 +219,7 @@ Unit "HTTP parser (malformed requests)" .\bin\test_http.exe @() "test_http: all 
 Unit "API compatibility" .\bin\test_api_compat.exe @() "all passed"
 if (Have $Model4B) {
   Unit "Chat input tokens against reference prompts" .\bin\test_chat_input.exe @($Model4B) "all passed"
+  Unit "Prompt tokens taken over from the last request" .\bin\test_prompt_tokens.exe @($Model4B) "ALL OK"
 }
 Unit "web tools (HTML to text, result parsing, address filter)" .\bin\test_web_tools.exe @() "test_web_tools: all passed"
 Unit "web download (names, limits, the file store)" .\bin\test_web_download.exe @() "test_web_download: all passed"

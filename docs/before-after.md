@@ -81,6 +81,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-24, a request's prompt encoded from where it is new** (`src/prompt_tokens.h`, in the server only). The
+  text between two special tokens is encoded on its own, so the tokens up to the last special token shared with an
+  earlier prompt are taken over. The server keeps the text and tokens of its last 8 prompts. Encoding a chat and one
+  more question, on the Core Ultra 5 125H (WSL, Qwen3.5 4B's tokenizer, one run each):
+
+  | Chat | Every token again | Only the new ones |
+  |---|---|---|
+  | 30,635 tokens (a C++ file) | 24.6 ms | 0.06 ms |
+  | 396,386 tokens (this file) | 295 ms | 0.78 ms |
+
+  Checked by `tests/test_prompt_tokens.cpp`: 3,400 prompts that grow, branch, are cut and edited equal a full encode,
+  token for token, also with special tokens that are the start of longer ones and with four requests at once.
 - **2026-12-24, the RAM tier filled while the model loads, now the default** (`ARC_XTIER_FILL=0`: off;
   `zero/xcache.h` tier_fill_on). For a tier too small to hold every expert, which keeps those the GPU's cache lacks
   (`ARC_XTIER_COMP`). Before, it started empty, and the first requests read these experts from the SSD.

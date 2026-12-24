@@ -5,6 +5,7 @@
 #include "../src/chat_inkling.h"
 #include "../src/chat_jinja.h"
 #include "../src/log.h"
+#include "../src/prompt_tokens.h"
 #include "../src/tokenizer.h"
 
 namespace chatinput {
@@ -106,15 +107,14 @@ namespace chatinput {
     // them came early: a 32K-token document resumed 1,850 tokens before its end, 2026-12-20
     size_t sys_chars = 0;
     mutable size_t sys_tokens = 0;
-    // The same tokens as encode(text) in one piece: a special token starts at sys_chars, so the halves split there
+    // encode(text)'s tokens, and sys_tokens: a special token starts at sys_chars, the tokens before it are counted.
+    // The server's memory of its last prompts encodes only what a request adds
+    std::vector<int> tokens(PromptTokens& memory) const {
+      return memory.encode(text, sys_chars && sys_chars < text.size() ? sys_chars : 0, &sys_tokens);
+    }
     std::vector<int> tokens(const Tokenizer& tokenizer) const {
-      if (!sys_chars || sys_chars >= text.size() || !tokenizer.special_len_at(text, sys_chars))
-        return tokenizer.encode(text, true);
-      std::vector<int> ids = tokenizer.encode(text.substr(0, sys_chars), true);
-      sys_tokens = ids.size();
-      const std::vector<int> rest = tokenizer.encode(text.substr(sys_chars), true);
-      ids.insert(ids.end(), rest.begin(), rest.end());
-      return ids;
+      PromptTokens one(tokenizer);
+      return tokens(one);
     }
   };
 

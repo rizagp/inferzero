@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A long chat's next answer starts a little sooner.** The server turned the whole chat into tokens again at every
+  request, also when the GPU still had all of it. It now remembers the last 8 prompts and encodes only what is new. On a
+  laptop's CPU a chat of 30,600 tokens and one more question took 25 ms, now 0.1 ms. The tokens are the same.
 - **The first answers are faster when the RAM cannot hold every expert.** The experts the GPU lacks are now read into the
   RAM while the model loads, not during the first requests. On a B580 with Qwen3.6 35B and 7 GiB of RAM for them, the
   first prompt took 1.2 s instead of 2.7 s. Loading takes a few seconds longer. `ARC_XTIER_FILL=0` turns it off.

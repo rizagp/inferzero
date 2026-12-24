@@ -171,7 +171,7 @@
     //  refused before the tokenizer allocates for it; every prompt that might fit is tokenized as before)
     if (const size_t L = tok_.max_token_bytes(); L && prompt.size() / L > (size_t)eng_.ctx)
       return overflow(rs, prompt.size() / L, "at least ");
-    std::vector<int> P = input.tokens(tok_);
+    std::vector<int> P = input.tokens(prompt_tokens_);
     // media: the template writes one <|image|> per image part and one <|audio|> per input_audio part; each becomes
     // <|image> / <|audio> + n embedding rows + <image|> / <audio|>. Images are read non-causally, audio causally.
     std::vector<ImgSpan> spans;

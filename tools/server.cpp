@@ -428,7 +428,7 @@ class Server {
       }
       Json result = Json::object();
       const auto input = prepare_chat_input(chat_body);
-      auto ids = input.tokens(tok_);
+      auto ids = input.tokens(prompt_tokens_);
       const size_t count = expand_media(chat_media(chat_body["messages"]), ids);
       if (!count) throw std::runtime_error("the prompt is empty (no tokens)");
       // The OCR wrapper reports usage only for pages admitted by its inner chat request.
@@ -585,6 +585,7 @@ class Server {
  private:
   Engine& eng_;
   Tokenizer& tok_;
+  PromptTokens prompt_tokens_{tok_};  // (the last prompts' tokens, src/prompt_tokens.h)
   std::string model_id_, webui_;
   bool q38_ = false, gemma_ = false, ink_ = false;  // (ink_: Inkling 2, src/chat_inkling.h)
   bool ds41_ = false;  // (DeepSeek-V4.1, src/chat_deepseek.h)

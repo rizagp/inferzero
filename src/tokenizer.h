@@ -159,24 +159,33 @@ class Tokenizer {
   // Encodes text; special tokens written literally in the text are recognized when parse_special is set.
   std::vector<int> encode(const std::string& text, bool parse_special = true) const {
     std::vector<int> out;
-    size_t start = 0;
-    if (parse_special) {
-      for (size_t i = 0; i < text.size();) {
-        size_t len = 0;
-        const int id = special_head(text, i) ? special_at(text, i, len) : -1;
-        if (id >= 0) {
-          encode_plain(text.substr(start, i - start), out);
-          out.push_back(id);
-          i += len;
-          start = i;
-        } else {
-          ++i;
-        }
+    if (parse_special) encode_from(text, 0, out, nullptr);
+    else encode_plain(text, out);
+    return out;
+  }
+  // A special token found in a text: text[begin, end), and how many tokens the text up to its end has
+  struct SpecialSpan { size_t begin, end, tokens; };
+  // encode() of text from the byte `from` on (0, or the end of a special token), appended to out; spans: its special
+  // tokens are added (src/prompt_tokens.h). The text between two special tokens is encoded on its own, so what
+  // stands before one never changes the tokens after it
+  void encode_from(const std::string& text, size_t from, std::vector<int>& out, std::vector<SpecialSpan>* spans) const {
+    size_t start = from;
+    for (size_t i = from; i < text.size();) {
+      size_t len = 0;
+      const int id = special_head(text, i) ? special_at(text, i, len) : -1;
+      if (id >= 0) {
+        encode_plain(text.substr(start, i - start), out);
+        out.push_back(id);
+        if (spans) spans->push_back({i, i + len, out.size()});
+        i += len;
+        start = i;
+      } else {
+        ++i;
       }
     }
     encode_plain(text.substr(start), out);
-    return out;
   }
+  size_t max_special_len() const { return sp_lens_.empty() ? 0 : sp_lens_.front(); }  // (bytes, the longest one's)
   // The length of the special token written at text[i] (as encode() reads it), 0 when none starts there
   size_t special_len_at(const std::string& text, size_t i) const {
     size_t len = 0;
