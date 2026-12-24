@@ -1181,6 +1181,11 @@ Everything else is whole on every GPU: the attention (its one kv-head cannot be 
 the mixing, the vocabulary head's rows split as for every model. The Engram table's rows are read on the host by each
 shard (they are a lookup, not a matrix product). One sum per layer, as for the 35B-A3B.
 
+Pictures (`mmproj-*.gguf`, 2026-12-25): the encoder on GPU 0, its rows to every GPU, each leaving out Engram and routing
+them with the picture bias as one GPU does. Not run on a split yet. `--split layer` does not run this model, with or
+without pictures: a layer reads the keys and the index of an earlier one, which another GPU would hold. The server then
+says so and loads it on one GPU.
+
 Memory per GPU: the dense part whole (its BF16 matrices as Q8_0) plus the GPU's expert cache; the experts kept in RAM
 are one pinned pool every GPU copies from, so 4 GPUs do not need 4 copies in RAM.
 

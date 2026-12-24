@@ -46,6 +46,7 @@
 #include "vision_qwen3vl.h"
 #include "encoder_bytes.h"
 #include "../src/audio.h"
+#include "../src/chat_deepseek.h"
 #include "../src/chat_glimmer.h"
 #include "../src/chat_inkling.h"
 #include "../src/tokenizer.h"
@@ -534,9 +535,36 @@ static int deepseek_main(Engine& eng, const char* mmproj, const ImageRGB& im, co
   vis.plan(im.w, im.h, W, H, gw, gh);
   printf("image %dx%d -> %dx%d, %d x %d cells, %d rows, GPU encoder %.1f ms\n", im.w, im.h, W, H, gw, gh, n_tok,
          vis.encode_ms);
+  print_rows_hash(rows);
   if (eng.profile) print_profile(eng);
   write_g4v(image, rows, n_tok, vis.n_out, VisionDeepSeek41::fit(im, W, H));
   write_ref(image + ".ds", rows, n_tok, 1, {});
+  const char* lm = getenv("ARC_VIS_LM");
+  if (!lm) return 0;
+  if (!eng.hp.ds41 || vis.n_out != eng.hp.n_embd) throw std::runtime_error("ARC_VIS_LM: not this projector's model");
+  eng.profile = false;
+  const Tokenizer tok(eng.gguf());
+  const Json msgs = Json::parse(R"([{"role":"user","content":[{"type":"image"},
+                                     {"type":"text","text":"Describe this image in detail."}]}])");
+  const std::vector<int> p = tok.encode(deepseek::render(msgs, Json(), false), true);
+  const int ph = tok.token(deepseek::kImageToken);
+  const auto at = ph < 0 ? p.end() : std::find(p.begin(), p.end(), ph);
+  if (at == p.end() || at == p.begin()) throw std::runtime_error("ARC_VIS_LM: no picture token in this vocabulary");
+  // (as the server feeds it: the text before, the picture's rows in pieces, the text after)
+  const int first = (int)(at - p.begin());
+  eng.reset();
+  g_prompt_t0 = std::chrono::steady_clock::now();
+  eng.forward(p.data(), first);
+  for (int o = 0; o < n_tok; o += eng.max_chunk)
+    eng.forward_embd(&rows[(size_t)o * vis.n_out], std::min(eng.max_chunk, n_tok - o), false, false);
+  const std::vector<float> l = eng.forward(&p[first + 1], (int)p.size() - first - 1);
+  const std::vector<int> steps = lm_steps(eng, tok, l, lm);
+  // (for tools/ref_forward: the prompt with the placeholder at the rows, then the steps' tokens but the last)
+  std::vector<int> ids(p.begin(), at);
+  ids.insert(ids.end(), (size_t)n_tok, ph);
+  ids.insert(ids.end(), at + 1, p.end());
+  ids.insert(ids.end(), steps.begin(), steps.end() - 1);
+  write_ref(image + ".ds", rows, n_tok, first, ids);
   return 0;
 }
 
@@ -724,14 +752,15 @@ static void check_pair(const GgufFile& model, const GgufFile& proj, bool audio) 
   const bool gemma = arch == "gemma4", qwen = arch.rfind("qwen", 0) == 0;
   if (audio ? (gemma && (sound == "gemma4a" || sound == "gemma4ua")) || (qwen && sound == "qwen3a")
             : (gemma && image == "gemma4v") || (qwen && VisionQwen3VL::usable(proj)) ||
-                  VisionInkling2::usable(proj) ||  // (Inkling's and Glimmer's encoders with any model that loads)
-                  VisionGlimmer::usable(proj))
+                  VisionInkling2::usable(proj) ||  // (these three's encoders with any model that loads)
+                  VisionGlimmer::usable(proj) || VisionDeepSeek41::usable(proj))
     return;
   const std::string have = audio ? sound : image;
   throw std::runtime_error("vision_testz has no " + std::string(audio ? "audio" : "image") + " test for this model (" +
                            arch + ") with a projector of type \"" + (have.empty() ? "none" : have) +
                            "\". It takes, for images: Gemma 4 with its gemma4v projector; Qwen3.5, 3.6, 3.8, Qwen4 and "
-                           "Flash Next with their qwen3vl_merger one; an inkling2v one with any model; for audio: "
+                           "Flash Next with their qwen3vl_merger one; an inkling2v, muse-glimmer or "
+                           "DeepSeek-V4.1 one with any model; for audio: "
                            "Gemma 4 with gemma4a or gemma4ua, Qwen3-ASR with qwen3a");
 }
 
