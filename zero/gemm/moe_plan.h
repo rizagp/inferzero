@@ -23,7 +23,7 @@
 //   scg  (0 / 1 / 2, opt-in on every kind) a prompt chunk's expert products with a scale per 256 values where they had
 //        one per 32: decode_w8 -DW8_G256 leaves a superblock's weights on one scale, the activations get one scale per
 //        256 values, and the tile (gemm.cl / gemm_x8.cl -DSCG: 16- and 8-lane XMX, DP4a) keeps a superblock's sums
-//        as integers. 1: the down product. 2: gate / up too (not wired yet), whose rows the shared expert and the
+//        as integers. 1: the down product. 2: gate / up too (moe_scg_rows), whose rows the shared expert and the
 //        int8 router read as well. Moves the logits: KL-checked. Not with slab, the decoding tiles or the layouts
 //        with mins
 // A value the plan cannot take is left out with a note. The older switch is its alias and keeps working:

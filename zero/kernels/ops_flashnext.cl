@@ -7,8 +7,12 @@ inline void quant_res16(float* v, int act32) {
   float amax = 0.0f;
 #pragma unroll
   for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(v[i]));
+#ifdef AG256  // (as quant_store16's)
+  amax = sub_group_reduce_max(amax);
+#else
   if (act32) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1));
   else amax = sub_group_reduce_max(amax);
+#endif
   const float inv = amax > 0.0f ? 127.0f / amax : 0.0f, d = amax / 127.0f;
 #pragma unroll
   for (int i = 0; i < 16; ++i) v[i] = fma(-(float)convert_int_rte(v[i] * inv), d, v[i]);

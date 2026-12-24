@@ -185,6 +185,10 @@
               int cmb_ld = -1) {
     const int E = hp.n_embd, HC = hp.hc_n, W = hp.hce(), LD = down.N, LR = hp.hc_lr, KP = hc_lr_pad();
     float eps = hp.eps;
+    // (ARC_MOE_PLAN scg=2, the FFN mixer before a layer's experts, moe_scg_rows: the block input's int8 rows with
+    //  one scale per 256 values, asked for this mixer alone; gate_mean says what it wrote)
+    const bool g256 = aq_g256_ask_ && act32 == 1 && T > 8;
+    aq_g256_ask_ = false, moe_in_g256_ = false;
     const bool w8 = hc_w8_ok(down, up);
     // (the up projection and the mean in one launch, ARC_HC_UPMIX: zero/gemm/strategies/mixer.h. res: from the streams,
     //  ARC_HC_CNORM, until that form's first-use check says no)
@@ -367,7 +371,9 @@
     };
     // (hco_ = the mean over the streams of xn * sigmoid(gate), and its int8 rows; fused: hco_ holds it, the rows only)
     auto gate_mean = [&](bool fused) {
-      cl_kernel k = kernel("ops", chunk_grf(T) + (fused ? "-DHC_MEAN" : ""), "hc_gate_mean_quant");
+      cl_kernel k = kernel("ops", chunk_grf(T) + (fused ? "-DHC_MEAN" : "") + (g256 ? " -DAG256" : ""),
+                           "hc_gate_mean_quant");
+      moe_in_g256_ = g256;
       int e = E, hc = HC, mm = Mp, tt = T, a32 = act32;
       set_args(k, 0, hc_xn_, hc_gate_, e, hc, mm, tt, hco_, aq_, asc_, absum_, a32);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};

@@ -2464,9 +2464,17 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                      const std::source_location plan_loc = std::source_location::current()) {
     const PlanFrom plan_from(this, plan_loc);  // (ARC_GEMM_PLAN=1: the model file's line, zero/gemm_plan.h)
     h8_pre_live_ = false;  // (aq_ gets new rows: rmsnorm_h8's rotation is no longer theirs; audit 2026-11-14 I3)
+    // (ARC_MOE_PLAN scg=2, the experts' input: one scale per 256 values, asked for this launch alone, moe_scg_rows)
+    const bool g256 = aq_g256_ask_ && act32 == 1;
+    aq_g256_ask_ = false, moe_in_g256_ = g256;
+    cl_kernel k = k_rmsnorm_;
+    if (g256) {
+      k = kernel("ops", rmsnorm_defs_ + " -DAG256", "rmsnorm_quant");
+      if (outch_ >= 0) set_last_arg(k, outch_kept_);
+    }
     float eps = hp.eps;
     int wh = 0;
-    set_args(k_rmsnorm_, 0, x, row_off, w, K, Mp, T, eps, aq_, asc_, absum_, big_, wh, act32);
+    set_args(k, 0, x, row_off, w, K, Mp, T, eps, aq_, asc_, absum_, big_, wh, act32);
     size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
     if (wide_rows(T)) {  // (a work-group per 16 superblocks, each summing the row itself; the valid rows only)
       gws[0] = 256 * (size_t)((K / 256 + 15) / 16);
@@ -2476,7 +2484,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  and per-16 sums written, and H8R's float copy where the engine keeps one, H8F)
     launch_bytes((uint64_t)T * K * 4 + (uint64_t)K * 4 +
                  (uint64_t)T * (K + K / (act32 ? 32 : 256) * 4 + K / 16 * 2 + (h8f_off_ ? (uint64_t)K * 4 : 0)));
-    run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
+    run("rmsnorm_quant", k, 2, gws, lws);
   }
 
   // ---------------------------------------------------------------- forward pieces
@@ -2591,6 +2599,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         const bool cfuse = hc_ctake_ok(T) && !dbg_rows;
         if (!cfuse) hc_combine(L.hc_down[0].N, T, 2 * L.il);
         if (dbg_rows) dbg_row(T - 1);
+        aq_g256_ask_ = moe_scg_rows(L, T);  // (ARC_MOE_PLAN scg=2, zero/gemm/strategies/expert.h)
         hc_mix(L.hc_norm[1], L.hc_down[1], L.hc_up[1], T, Mp, 1, 0, 2 * L.il, cfuse ? L.hc_down[0].N : -1);
         static const int dbg_mix = getenv("ARC_DBG_MOE") ? atoi(getenv("ARC_DBG_MOE")) : -1;
         if (L.il == dbg_mix && T > 1) {  // (debug: the FFN mixer's output and inject logits of the last row)

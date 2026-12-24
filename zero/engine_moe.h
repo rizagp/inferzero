@@ -48,6 +48,8 @@
     // (opened before the f32 router only on the HC models, whose block input (hco_, aq_) the mixer made: no norm
     //  below then. A BF16 router with a plain norm would open after that norm, at rt_open below, #230 review)
     if (L.router_bf16 && hp.hc) rt_open();
+    // (ARC_MOE_PLAN scg=2: the HC models' mixer said how it wrote the rows; here only the plain norm below may)
+    if (!hp.hc) moe_in_g256_ = false;
     if (ink || lat || !pre) {
     } else if (g4) {  // (the router in f32: its input normed into gmoe_, free until the experts' sum)
       {
@@ -85,6 +87,7 @@
       linear_f32("gemm_router", a);
       mroute_.armed = false;  // (taken or not: the shared expert's launches below are not the router's)
     } else if (!hp.hc && !hp.ds41) {  // (DeepSeek-V4.1: ds_collapse wrote the input, f32 in hco_ and int8 in aq_)
+      aq_g256_ask_ = moe_scg_rows(L, T);  // (ARC_MOE_PLAN scg=2, zero/gemm/strategies/expert.h)
       rmsnorm_quant(x_, 0, L.post_norm, E, Mp, T, 1);
     }
     rt_open();  // (the router's group, above: after its input norm)

@@ -45,8 +45,12 @@ inline void quant_store16(const float* v, int s, int m, int M, int K, __global c
   float amax = 0.0f;
 #pragma unroll
   for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(v[i]));
+#ifdef AG256  // (ARC_MOE_PLAN scg=2, the experts' input: one scale per 256 values, with act32 in all 8 places)
+  amax = sub_group_reduce_max(amax);
+#else
   if (act32) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1));
   else amax = sub_group_reduce_max(amax);
+#endif
   const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
   int sum = 0;
   uint pk[4] = {0, 0, 0, 0};
@@ -80,8 +84,12 @@ inline void quant_store16(const float* v, int s, int m, int M, int K, __global c
     float rmax = 0.0f;
 #pragma unroll
     for (int i = 0; i < 16; ++i) rmax = fmax(rmax, fabs(res[i]));
+#ifdef AG256
+    rmax = sub_group_reduce_max(rmax);
+#else
     if (act32) rmax = fmax(rmax, intel_sub_group_shuffle_xor(rmax, 1));
     else rmax = sub_group_reduce_max(rmax);
+#endif
     const float rinv = rmax > 0.0f ? 127.0f / rmax : 0.0f;
     int rsum = 0;
     uint rk[4] = {0, 0, 0, 0};

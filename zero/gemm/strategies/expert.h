@@ -1140,9 +1140,13 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
     //  decode_w8's words of a type with a float scale a superblock and int8 sub-scales (the K types that
     //  decode_w8 requantizes included; not the per-32 types).
     //  Its three parts go together: decode_w8 -DW8_G256, the rows' scales per 256 (moe_quant -DAG256 for the down,
-    //  as engine_moe.h asks from the same x.scg), and the tile's -DSCG. Gate / up (scg 2): not wired yet)
-    const bool scg = x.scg >= 1 && i == 2 && (gqt == 100 || gqt == 101) && !w8i && !xw8 &&
-                     !xgl && !dmin && !ink_up && !is_per32_type(L.ex_type[i]);
+    //  as engine_moe.h asks from the same x.scg; quant_store16 -DAG256 for gate / up's, moe_scg_rows), and the
+    //  tile's -DSCG)
+    // (gate / up, scg 2: only on rows their writer gave one scale per 256 values, moe_in_g256_; the tile's -DSCG on
+    //  rows with a scale per 32 would be wrong)
+    const bool scg = (i == 2 ? x.scg >= 1 : x.scg >= 2 && moe_in_g256_ && !moe_b_ && moe_seg_part_ == 0) &&
+                     (gqt == 100 || gqt == 101) && !w8i && !xw8 && !xgl && !dmin && !ink_up &&
+                     !is_per32_type(L.ex_type[i]);
     cl_kernel kp = !w8i || chk ? xw8   ? moe_xw8_kernel(gqt, xnc, xwg)
                                  : xgl ? moe_gemm_kernel(gqt, gxmx, false, i < 2, 0, x.xgroup, x.w8i_wy)
                                        : moe_gemm_kernel(gqt, gxmx, ink_up, i < 2, lean, 0, 8, scg)
@@ -1241,6 +1245,18 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
     }
   }
 }
+// ARC_MOE_PLAN scg=2: whether this layer's experts take their input rows (gate / up's activations) with one scale per
+// 256 values. The rows' writer asks here (the FFN mixer's gated mean on Qwen4, engine.h; the layer's norm on the
+// others, engine_moe.h), sets aq_g256_ask_ for its launch, and the launch says in moe_in_g256_ what it wrote: moe_gemm
+// gives gate / up the tile's -DSCG only then. Rows on one scale per 256 are right for every other reader (the router,
+// the shared expert, the tiles without -DSCG): the scale stands in all 8 places. Not with ARC_MOE_SEG's kept rows
+bool moe_scg_rows(const Layer& L, int T) {
+  if (moe_plan().scg < 2 || T <= 8 || moe_seg_part_ != 0 || moe_b_) return false;
+  return plan_experts(L, T).ex.scg >= 2 && !is_per32_type(L.ex_type[0]) && !is_per32_type(L.ex_type[1]);
+}
+bool aq_g256_ask_ = false;   // (the next launch that writes the experts' input rows: one scale per 256 values)
+bool moe_in_g256_ = false;   // (the experts' input rows have it)
+std::string rmsnorm_defs_;   // (k_rmsnorm_'s build options, engine_load.h: its -DAG256 form is built from them)
 // moe_gemm's tiles' register file: 128 registers where the kind's entry says so (B-series with DPAS offered:
 // zero/gemm/kind_defaults.h), else 256. ARC_MOE_GRF=128 / 256 decides on any GPU. Moved from zero/xe2/engine_xe2.h
 // (xe2_moe_grf), 2026-12-05. (One test-only change with it: ARC_NO_SG8=1 on an Alchemist card offering DPAS got 128
