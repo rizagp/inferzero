@@ -285,8 +285,9 @@ inline float gemm_situ(float g, float u) {
 //  all 8 places. So a superblock's 8 products of 32 stay in the DPAS accumulators and the float step runs once per
 //  256 values, where it ran per 32. The tiles without -DSCG read the same buffers and give the same sums up to the
 //  floats' order. Moves the logits against the form with a scale per 32: KL-checked)
-#if defined(SCG) && !(defined(MOE_TILES) && defined(XMX) && defined(W8) && !HAS_MIN && !defined(W8I_TG))
-#error "SCG: the XMX expert tile on the W8 layouts 100 / 101"
+// (without -DXMX, the DP4a tile of the iGPUs and of Alchemist: the superblock's sums in int, the same one float step)
+#if defined(SCG) && !(defined(MOE_TILES) && defined(W8) && !HAS_MIN && !defined(W8I_TG) && !defined(W8_INLINE))
+#error "SCG: the expert tile on the W8 layouts 100 / 101, from decode_w8's words"
 #endif
 // (the XMX expert tile with fewer instructions around its DPAS, 2026-12-18, W8 layouts 100 / 101 (and -DTILE_RD64
 //  for the Q8_0 form); timed in bench/pp_kit_moe.h, set by the engine's ARC_MOE_LEAN (zero/gemm/strategies/expert.h
@@ -562,9 +563,15 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
     for (int m = 0; m < TM; ++m) res[m] = resu[u][m];
 #endif
 #ifdef SCG
+#ifdef XMX
     int8 xacc[TM / 8];  // (this superblock's sums, in the DPAS accumulators until its end)
 #pragma unroll
     for (int v = 0; v < TM / 8; ++v) xacc[v] = (int8)(0);
+#else
+    int iacc[TM];  // (this superblock's sums: 256 products of two int8 fit an int)
+#pragma unroll
+    for (int m = 0; m < TM; ++m) iacc[m] = 0;
+#endif
     (void)dmin;
 #elif defined(ACT32) && !F32S
     // activation-scaled partial sums of this superblock; the weight scale d (and dmin) is applied once at the end
@@ -820,6 +827,16 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif
 #endif  // XMX
 #if !((defined(H8R) || defined(SCG)) && defined(XMX))
+#ifdef SCG  // (DP4a: no scale inside a superblock, the chunk's sums added as they are)
+#pragma unroll
+      for (int p = 0; p < TP; ++p) {
+#if SC32
+        iacc[mg + p] += c0[p] + c1[p];
+#else
+        iacc[mg + p] += c0[p] + c1[p] + c2[p] + c3[p];
+#endif
+      }
+#else
 #pragma unroll
       for (int p = 0; p < TP; ++p) {
         const int m = mg + p;
@@ -867,6 +884,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif
 #endif
       }
+#endif  // SCG
 #endif  // !((H8R || SCG) && XMX)
       }
     }
@@ -874,6 +892,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #ifdef SCG
     {  // (the superblock's one float step: its weight scale x each token's scale of these 256 values)
       const float av = d * asc[(size_t)s * 8 * M + tokl];
+#ifdef XMX
 #pragma unroll
       for (int v = 0; v < TM / 8; ++v) {
         int cs[8];
@@ -881,6 +900,10 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #pragma unroll
         for (int p = 0; p < 8; ++p) res[8 * v + p] = fma(BCAST(av, 8 * v + p), (float)cs[p], res[8 * v + p]);
       }
+#else
+#pragma unroll
+      for (int m = 0; m < TM; ++m) res[m] = fma(BCAST(av, m), (float)iacc[m], res[m]);
+#endif
     }
 #elif defined(ACT32) && !F32S
 #pragma unroll

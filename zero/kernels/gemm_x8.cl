@@ -221,7 +221,18 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
     }
 #endif
 
-#ifdef ACT32
+#ifdef SCG
+    // (-DSCG, ARC_MOE_PLAN=scg=1, as gemm.cl's: decode_w8 -DW8_G256's weights, a superblock on one scale, and a row's
+    //  one scale per 256 values; the superblock's sums stay in the DPAS accumulators, one float step at its end)
+#if !defined(MOE_TILES) || HAS_MIN
+#error "SCG: the expert tile on the W8 layouts 100 / 101"
+#endif
+    int8 sacc[NH][TM / 8];
+#pragma unroll
+    for (int h = 0; h < NH; ++h)
+#pragma unroll
+      for (int v = 0; v < TM / 8; ++v) sacc[h][v] = (int8)(0);
+#elif defined(ACT32)
     float tq[NH][TM];
 #pragma unroll
     for (int h = 0; h < NH; ++h)
@@ -256,7 +267,7 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
                        intel_sub_group_block_read(dp + 11 * LS), intel_sub_group_block_read(dp + 12 * LS), intel_sub_group_block_read(dp + 13 * LS),
                        intel_sub_group_block_read(dp + 14 * LS), intel_sub_group_block_read(dp + 15 * LS));
       }
-#ifdef ACT32
+#if defined(ACT32) && !defined(SCG)
       float avl[TMV], avh[TMV];
 #pragma unroll
       for (int v = 0; v < TMV; ++v) {
@@ -305,6 +316,8 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
         for (int h = 0; h < NH; ++h) {
 #ifdef H8R
           xacc[h][mg / 8] = x8_mad(ah, hi[h], x8_mad(al, lo[h], xacc[h][mg / 8]));
+#elif defined(SCG)
+          sacc[h][mg / 8] = X8_AMAD(ah, hi[h], X8_AMAD(al, lo[h], sacc[h][mg / 8]));
 #else
 #if !defined(H8)
           const int sc0 = SBYTE(hsc[h][j], 0), sc1 = SBYTE(hsc[h][j], 1), sc2 = SBYTE(hsc[h][j], 2), sc3 = SBYTE(hsc[h][j], 3);
@@ -359,7 +372,25 @@ __kernel void gemm_x8(__global const uint* restrict wq, __global const uint* res
       }
     }
 
-#ifdef ACT32
+#ifdef SCG
+    {
+      float av[TMV];
+#pragma unroll
+      for (int v = 0; v < TMV; ++v) av[v] = asc[(size_t)s * 8 * M + tokl[v]];
+#pragma unroll
+      for (int h = 0; h < NH; ++h)
+#pragma unroll
+        for (int v = 0; v < TM / 8; ++v) {
+          int cs[8];
+          vstore8(sacc[h][v], 0, cs);
+#pragma unroll
+          for (int p = 0; p < 8; ++p) {
+            const int m = 8 * v + p;
+            res[h][m] = fma(d[h] * BCAST(av[m / SG], m % SG), (float)cs[p], res[h][m]);
+          }
+        }
+    }
+#elif defined(ACT32)
 #pragma unroll
     for (int h = 0; h < NH; ++h)
 #pragma unroll
