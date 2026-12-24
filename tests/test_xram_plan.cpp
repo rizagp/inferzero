@@ -74,8 +74,15 @@ int main() {
   CHECK(room(0, 0, known, 4, true).per_gpu == 0);
   // nothing left: room 0, never an underflow
   CHECK(room(gib(16), gib(30), 0, 4, true).per_gpu == 0);
-  CHECK(room(gib(3), 0, 0, 1, false).per_gpu == 0);  // (under the margin's 4 GiB)
-  CHECK(room(gib(5), 0, 0, 1, false).per_gpu == gib(1));
+  // (one GPU on a small PC: a fifth of the budget, not 4 GiB, and never less than twice the guard's margin)
+  CHECK(room(gib(3), gib(2.5), 0, 1, false).per_gpu == 0);  // (nothing left beside what is mapped)
+  {  // #298: 16 GB of RAM, an A750, budget 6.84 GiB, 0.34 in use: 2.5 GiB before
+    const Room r = room(gib(6.84), gib(0.34), 0, 1, false);
+    CHECK(r.per_gpu > gib(5.0) && r.per_gpu < gib(5.2));
+    CHECK(may_take(gib(6.84), gib(0.34), 1, false, r.per_gpu));  // (the runtime guard lets all of it be taken)
+  }
+  CHECK(margin(gib(20), false) == gib(4) && margin(gib(15), false) == gib(3) && margin(gib(200), false) == gib(5));
+  CHECK(room(gib(5), 0, 0, 1, false).per_gpu == gib(4));
   // the chunk the sums are counted at: a B70's plan may pick 8,192 rows where the option and the old default said
   // 4,096; the larger count errs high (engine_stream.h passes the largest a plan picks)
   CHECK(known_mapped(2, true, staging, 8192, 5120) > known_mapped(2, true, staging, 4096, 5120));

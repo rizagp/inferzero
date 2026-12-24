@@ -22,9 +22,11 @@ inline uint64_t known_mapped(int n_gpus, bool split, uint64_t stage_bytes, uint6
   return N * (stage_bytes + (64ull << 20)) + sums;
 }
 
-// the margin above it: a split max(8 GiB, 5 % of budget / N), one GPU max(4 GiB, 2.5 %), the 4 GiB of before its floor
+// the margin above it: a split max(8 GiB, 5 % of budget / N); one GPU max(4 GiB, 2.5 %), but at most a fifth of the
+// budget: on a PC with 16 GB of RAM (budget 6.84 GiB) the 4 GiB left the tier 2.5 GiB with 5 GiB of RAM unused (#298).
+// A fifth is twice what the runtime guard keeps (guard_margin)
 inline uint64_t margin(uint64_t top, bool split) {
-  return split ? std::max<uint64_t>(8 * kGiB, top / 20) : std::max<uint64_t>(4 * kGiB, top / 40);
+  return split ? std::max<uint64_t>(8 * kGiB, top / 20) : std::min(std::max<uint64_t>(4 * kGiB, top / 40), top / 5);
 }
 
 // The start size: the RAM tier a GPU may take. budget / in_use: Windows' non-local budget and usage as this GPU reads

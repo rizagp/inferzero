@@ -81,6 +81,11 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-24, the RAM tier on Windows PCs with little RAM** (one GPU; `zero/xram_plan.h` margin: at most a fifth of
+  what Windows lets the GPU map of RAM, not always 4 GiB). thor07-git's A750 with 16 GB of RAM (#298): of a budget of
+  6.84 GiB the tier got 2.5 GiB, now up to 5.1; the other limits (half the free RAM, the prompt checkpoints) then
+  leave about 3.9. PCs whose budget is 20 GiB or more, split models and Linux: as before. No speed measured yet: our
+  box runs Linux, which has no such budget.
 - **2026-12-24, the RAM tier filled while the model loads, now the default** (`ARC_XTIER_FILL=0`: off;
   `zero/xcache.h` tier_fill_on). For a tier too small to hold every expert, which keeps those the GPU's cache lacks
   (`ARC_XTIER_COMP`). Before, it started empty, and the first requests read these experts from the SSD.

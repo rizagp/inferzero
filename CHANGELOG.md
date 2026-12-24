@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Windows PCs with little RAM keep more experts in it (#298).** With a graphics card and 16 GB of RAM, up to 1.4 GiB
+  more of a mixture-of-experts model that does not fit stays in the RAM, so less is read from the SSD.
 - **Web UI: switching a tool on while an answer is written no longer makes the model read the whole chat again (#298).**
   An answer that works in several steps keeps the tools it began with. A tool switched on counts from your next
   message; one switched off stops at once.
