@@ -91,6 +91,13 @@ int main() {
     notes.clear();
     const gemm::MoePlan u = gemm::plan_moe(kind, env_of(" comb=1 , qin=1 "), &notes);
     check(u.qin && notes.find("key 'comb' not known") != std::string::npos, kn + ": an unknown key, the next one read");
+    // (scg, a scale per 256 values: off on every kind, 0 to 2 by hand, in the plan's line only when set)
+    notes.clear();
+    check(d.scg == 0 && gemm::moe_plan_text(d).find("scg") == std::string::npos, kn + ": scg off, not in the line");
+    const gemm::MoePlan s2 = gemm::plan_moe(kind, env_of("scg=2"), &notes);
+    check(s2.scg == 2 && notes.empty() && gemm::moe_plan_text(s2).find(" scg 2") != std::string::npos, kn + ": scg=2");
+    const gemm::MoePlan s3 = gemm::plan_moe(kind, env_of("scg=3"), &notes);
+    check(s3.scg == 0 && notes.find("left out: 0 to 2") != std::string::npos, kn + ": scg=3 left out");
   }
   // (step 2d's R: rows / rows a group, tiles, threads, the kind's R -> the R taken)
   struct W { int units, tiles, threads, cur, want; const char* what; };

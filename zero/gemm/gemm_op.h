@@ -260,6 +260,9 @@ struct ExpertParams {
   // slab: 256 registers, its first launch per form checked against decode_w8 + the tile)
   int w8i_wy_dn = 8;
   bool slab = false;
+  // a prompt chunk's expert products with a scale per 256 values (ARC_MOE_PLAN scg; zero/gemm/moe_plan.h): 1 the down
+  // product, 2 gate / up too. Set where the chunk may take the XMX tile's -DSCG form; moe_gemm decides per matrix
+  int scg = 0;
   // ... into registers, a superblock at a time for w8i_nt tiles (gemm.cl -DW8I_REG, ARC_MOE_XUNPACK, _NT)
   bool w8i_reg = false;
   bool w8_inline_own = false;  // (the decoding tile asked for by itself, ARC_MOE_W8_INLINE or the kind: not by w8i_reg)

@@ -148,7 +148,11 @@
 #else
 #define XMAD(a, b) intel_sub_group_i8_i8_matrix_mad_k32((a), as_int8(b), (int8)(0))
 #endif
+#if defined(TILE_EMU) && defined(SCG)
+#define XMADA(a, b, c) tile_i8_r8((a), as_int8(b), (c))
+#else
 #define XMADA(a, b, c) intel_sub_group_i8_i8_matrix_mad_k32((a), as_int8(b), (c))
+#endif
 #define XUNPACK(v, c) { c[0] = v.s0; c[1] = v.s1; c[2] = v.s2; c[3] = v.s3; c[4] = v.s4; c[5] = v.s5; c[6] = v.s6; c[7] = v.s7; }
 #endif
 
@@ -275,6 +279,14 @@ inline float gemm_situ(float g, float u) {
 #endif
 #if defined(MOE_TILES) && HAS_MIN && defined(XMX)
 #error "MOE_TILES with mins: DP4a only"
+#endif
+// (-DSCG, ARC_MOE_PLAN=scg=1, opt-in: a scale per 256 values. decode_w8 -DW8_G256 leaves a superblock's int8 weights
+//  on its one scale d (every sub-scale 1) and moe_quant -DAG256 gives a token one scale per 256 values, written to
+//  all 8 places. So a superblock's 8 products of 32 stay in the DPAS accumulators and the float step runs once per
+//  256 values, where it ran per 32. The tiles without -DSCG read the same buffers and give the same sums up to the
+//  floats' order. Moves the logits against the form with a scale per 32: KL-checked)
+#if defined(SCG) && !(defined(MOE_TILES) && defined(XMX) && defined(W8) && !HAS_MIN && !defined(W8I_TG))
+#error "SCG: the XMX expert tile on the W8 layouts 100 / 101"
 #endif
 // (the XMX expert tile with fewer instructions around its DPAS, 2026-12-18, W8 layouts 100 / 101 (and -DTILE_RD64
 //  for the Q8_0 form); timed in bench/pp_kit_moe.h, set by the engine's ARC_MOE_LEAN (zero/gemm/strategies/expert.h
@@ -512,8 +524,10 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #elif defined(W8)
     const uint2 hd = WRD2(hp);
     const float d = as_float(hd.s0), dmin = as_float(hd.s1);
+#ifndef SCG
     const uint4 hs4 = WRD4(hp + 2 * WS);
     const uint hsc[4] = {hs4.s0, hs4.s1, hs4.s2, hs4.s3};
+#endif
 #if HAS_MIN
     const uint4 hm4 = WRD4(hp + 6 * WS);
     const uint hmn[4] = {hm4.s0, hm4.s1, hm4.s2, hm4.s3};
@@ -547,7 +561,12 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #pragma unroll
     for (int m = 0; m < TM; ++m) res[m] = resu[u][m];
 #endif
-#if defined(ACT32) && !F32S
+#ifdef SCG
+    int8 xacc[TM / 8];  // (this superblock's sums, in the DPAS accumulators until its end)
+#pragma unroll
+    for (int v = 0; v < TM / 8; ++v) xacc[v] = (int8)(0);
+    (void)dmin;
+#elif defined(ACT32) && !F32S
     // activation-scaled partial sums of this superblock; the weight scale d (and dmin) is applied once at the end
     float tq[TM];
 #pragma unroll
@@ -629,7 +648,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       const float dlo = d8[2 * j], dhi = d8[2 * j + 1];
 #elif QTYPE == Q8_16
       const float dq0 = d16[4 * j], dq1 = d16[4 * j + 1], dq2 = d16[4 * j + 2], dq3 = d16[4 * j + 3];
-#elif defined(H8)
+#elif defined(H8) || defined(SCG)
       // (no scales inside a superblock)
 #else
       const int sc0 = SBYTE(hsc[j], 0), sc1 = SBYTE(hsc[j], 1), sc2 = SBYTE(hsc[j], 2), sc3 = SBYTE(hsc[j], 3);
@@ -638,7 +657,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif
 #endif
 
-#ifdef ACT32
+#if defined(ACT32) && !defined(SCG)
       // per-32 activation scales (lane = token) and, for min types, per-16 activation sums
       float avl[TMV], avh[TMV];
 #pragma unroll
@@ -678,7 +697,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #pragma unroll
       for (int mg = 0; mg < TM; mg += TP) {
 #ifdef XMX
-#if defined(H8R)
+#if defined(H8R) || defined(SCG)
       // (the sums stay in the DPAS accumulators)
 #elif SC32
       int c0[TP], c1[TP];
@@ -741,7 +760,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         const short8 al = (short8)(ta[0], ta[1], ta[2], ta[3], ta[4], ta[5], ta[6], ta[7]);
         const short8 ah = (short8)(tb[0], tb[1], tb[2], tb[3], tb[4], tb[5], tb[6], tb[7]);
 #endif
-#if defined(H8R)
+#if defined(H8R) || defined(SCG)
         xacc[mg / 8] = XMADA(ah, ((uint8)(hi[0], hi[1], hi[2], hi[3], hi[4], hi[5], hi[6], hi[7])),
                              XMADA(al, ((uint8)(lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7])), xacc[mg / 8]));
 #elif SC32
@@ -800,7 +819,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         }
 #endif
 #endif  // XMX
-#if !(defined(H8R) && defined(XMX))
+#if !((defined(H8R) || defined(SCG)) && defined(XMX))
 #pragma unroll
       for (int p = 0; p < TP; ++p) {
         const int m = mg + p;
@@ -848,11 +867,22 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif
 #endif
       }
-#endif  // !(H8R && XMX)
+#endif  // !((H8R || SCG) && XMX)
       }
     }
 
-#if defined(ACT32) && !F32S
+#ifdef SCG
+    {  // (the superblock's one float step: its weight scale x each token's scale of these 256 values)
+      const float av = d * asc[(size_t)s * 8 * M + tokl];
+#pragma unroll
+      for (int v = 0; v < TM / 8; ++v) {
+        int cs[8];
+        XUNPACK(xacc[v], cs)
+#pragma unroll
+        for (int p = 0; p < 8; ++p) res[8 * v + p] = fma(BCAST(av, 8 * v + p), (float)cs[p], res[8 * v + p]);
+      }
+    }
+#elif defined(ACT32) && !F32S
 #pragma unroll
     for (int m = 0; m < TM; ++m) {
 #if HAS_MIN

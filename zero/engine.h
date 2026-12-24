@@ -2144,7 +2144,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // (iq3t: the rows tiled, ARC_IQ3S_TILE; the experts (engine_moe.h) never are)
   // (mins: a Q2_K / Q4_K / Q5_K matrix as its own values, scales and mins, gemm.cl's variants 102 / 103, kernels/decode.cl
   //  -DW8_MINS)
-  void decode_w8(cl_mem raw, uint32_t type, int N, int K, cl_mem dq, cl_mem dh, bool iq3t = false, bool mins = false) {
+  // (g256, ARC_MOE_PLAN scg: a superblock's values on one scale, decode.cl -DW8_G256, decode_w8_sb's own step; the
+  //  caller asks only for the types with a float scale a superblock and int8 sub-scales)
+  void decode_w8(cl_mem raw, uint32_t type, int N, int K, cl_mem dq, cl_mem dh, bool iq3t = false, bool mins = false,
+                 bool g256 = false) {
     // (the W8 layout is in groups of 16 rows: a partial last group would write past w8_bytes_q / w8_bytes_h)
     if (N % 16) throw std::runtime_error("decode_w8: N = " + std::to_string(N) + " is not a multiple of 16");
     // (no buffer to decode into, or too small for it: an error, not a launch. A matrix decoded just in time for a role
@@ -2171,7 +2174,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const int nsb = K / 256;
     // (--prof's bytes: the raw rows read, the W8 form written, its header 8 or 10 words a row and superblock)
     const uint64_t dec_bytes = (uint64_t)N * nsb * (raw_padded_sb_bytes(type) + 256 + (is_per32_type(type) && !mins ? 32 : 40));
-    const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 &&
+    const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 && !g256 &&
                     16 * nsb * raw_padded_sb_bytes(type) <= 32768 && type != GGML_IQ1_M && type != GGML_IQ1_S;
     if (sl) {
       cl_kernel k = kernel("decode", w8dec_grf() + "-DQT=" + std::to_string(type) + " -DSL_NSB=" + std::to_string(nsb) +
@@ -2183,7 +2186,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       return;
     }
     cl_kernel k = kernel("decode", (vb ? w8dec_grf() : w8sb_grf(type, mins)) + "-DQT=" + std::to_string(type) +
-                         (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : "") + (vb ? std::string() : w8sb_defs()),
+                         (iq3t ? " -DIQ3T" : "") + (mins ? " -DW8_MINS" : "") + (g256 && !vb ? " -DW8_G256" : "") +
+                         (vb ? std::string() : w8sb_defs()),
                          vb ? "decode_w8_vb" : "decode_w8_sb");
     set_args(k, 0, raw, N, K, tabs_, dq, dh);
     size_t gws[2] = {(size_t)N, (size_t)K / 256}, lws[2] = {lx, 1};

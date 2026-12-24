@@ -268,7 +268,10 @@
                                       // (the gate-less experts' activation)
                                       (hp.ffn_relu2 ? hp.relu2_plain ? " -DMOE_RELU2=2" : " -DMOE_RELU2" : "") +
                                       (ex.q2dn_mins ? " -DMSUM=" + std::to_string((size_t)slots_ * (Fp / 16))
-                                                    : std::string()),
+                                                    : std::string()) +
+                                      // (ARC_MOE_PLAN scg: a row's scale per 256 values, in all 8 places, so every
+                                      //  reader of these rows stays right and the XMX tile's -DSCG may read one)
+                                      (ex.scg ? " -DAG256" : ""),
                        "moe_quant");
       int FF = Fp;
       set_args(k, 0, mh_, FF, slots_, mhq_, mhsc_);

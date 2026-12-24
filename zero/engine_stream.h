@@ -1325,7 +1325,8 @@
     const uint32_t type = L.ex_type[i];
     const int nsb = K / 256;
     if (N % 16) throw std::runtime_error("decode_w8_x: N = " + std::to_string(N) + " is not a multiple of 16");
-    const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 &&
+    // (-DW8_G256, a scale per 256 values: decode_w8_sb's own step)
+    const bool sl = !w8_requant(type) && nsb <= 16 && N % 16 == 0 && !strstr(extra, "W8_G256") &&
                     16 * nsb * raw_padded_sb_bytes(type) <= 32768 && type != GGML_IQ1_M && type != GGML_IQ1_S;
     cl_mem tab = xc_->xtab[L.il];
     int NN = G * N, xo = xoff(L, i);

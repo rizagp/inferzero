@@ -20,6 +20,11 @@
 //        the old path for that form. Not where ARC_MOE_W8_INLINE is set (that switch decides then)
 //   slab_gu, slab_dn (1-32) the decoding tile's sub-groups a work-group for gate / up and for down (ARC_MOE_W8I_WY,
 //        where set, for both); slab_min (0-4096) its tokens an expert at least, on average over the chunk
+//   scg  (0 / 1 / 2, opt-in on every kind) a prompt chunk's expert products with a scale per 256 values where they had
+//        one per 32: decode_w8 -DW8_G256 leaves a superblock's weights on one scale, the activations get one scale per
+//        256 values, and the XMX tile (gemm.cl -DSCG, 16 lanes) keeps a superblock's sums in the DPAS accumulators.
+//        1: the down product. 2: gate / up too, whose rows the shared expert and the int8 router read as well. Moves
+//        the logits: KL-checked. Not with slab, the decoding tiles or the layouts with mins
 // A value the plan cannot take is left out with a note. The older switch is its alias and keeps working:
 // ARC_MOE_DN_QIN=0 / 1 (qin).
 #pragma once
@@ -47,6 +52,7 @@ struct MoePlan {
   bool wave = false;  // step 2d, above
   bool slab = false;  // the prompt's decoding tile, above, with its sub-groups and its floor
   int slab_gu = 16, slab_dn = 4, slab_min = 96;
+  int scg = 0;  // a scale per 256 values in a prompt chunk's expert products, above: 1 down, 2 gate / up too
 };
 
 // Step 2d's R: of 1, 2 and 4 row groups a sub-group, the one whose launch leaves the least of its last wave idle.
@@ -96,14 +102,16 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
     int* num = key == "slab_gu"    ? &p.slab_gu
                : key == "slab_dn"  ? &p.slab_dn
                : key == "slab_min" ? &p.slab_min
+               : key == "scg"      ? &p.scg
                                    : nullptr;
     if (!flag && !num) {
-      note("key '" + key + "' not known (qin, wave, slab, slab_gu, slab_dn, slab_min)");
+      note("key '" + key + "' not known (qin, wave, slab, slab_gu, slab_dn, slab_min, scg)");
       continue;
     }
     char* end = nullptr;
     const long v = strtol(val.c_str(), &end, 10);
-    const long hi = !num ? 1 : num == &p.slab_min ? 4096 : 32, lo = !num || num == &p.slab_min ? 0 : 1;
+    const long hi = !num ? 1 : num == &p.slab_min ? 4096 : num == &p.scg ? 2 : 32;
+    const long lo = !num || num == &p.slab_min || num == &p.scg ? 0 : 1;
     if (val.empty() || !end || *end || v < lo || v > hi)
       note(key + "=" + val + " left out: " + std::to_string(lo) + (hi == 1 ? " or " : " to ") + std::to_string(hi));
     else if (num)
@@ -118,7 +126,7 @@ inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullp
 inline std::string moe_plan_text(const MoePlan& p) {
   return std::string("qin ") + (p.qin ? "1" : "0") + " wave " + (p.wave ? "1" : "0") + " slab " + (p.slab ? "1" : "0") +
          " slab_gu " + std::to_string(p.slab_gu) + " slab_dn " + std::to_string(p.slab_dn) + " slab_min " +
-         std::to_string(p.slab_min);
+         std::to_string(p.slab_min) + (p.scg ? " scg " + std::to_string(p.scg) : "");
 }
 
 }  // namespace gemm

@@ -921,7 +921,51 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
     dm0 = dmin;
 #endif
   }
-#if !PER32
+#if defined(W8_G256)
+  // (-DW8_G256, ARC_MOE_PLAN=scg=1: the superblock's 256 values on one scale. Each value is q x its 16-block's scale,
+  //  an integer; the largest of them becomes 127 and the others round to it, so the sub-scales are all 1 and a tile
+  //  may keep the superblock's sums as integers (gemm.cl -DSCG). The words written above are read back, in the
+  //  cache still: the 64 of them held in registers would not fit 128 of those)
+#if PER32 || defined(W8N16) || defined(W8_MINS)
+#error "W8_G256: the layouts with a float d a superblock and int8 sub-scales, without mins"
+#endif
+  // (the largest value's bound: the type's largest code x the largest sub-scale, 16 steps where the exact maximum
+  //  took 256; the IQ2 codebooks hold 8, 25 and 43)
+#if QT == IQ2_XXS || QT == IQ2_XS || QT == IQ2_S
+#define W8_QMAX 43
+#else
+#define W8_QMAX 127
+#endif
+  int smax = 0;
+#pragma unroll
+  for (int b = 0; b < 16; ++b) smax = max(smax, (int)abs((int)(char)(scw[b / 4] >> (8 * (b % 4)))));
+  const int vmax = W8_QMAX * smax;
+  const float g256 = vmax > 0 ? 127.0f / (float)vmax : 0.0f;
+#pragma unroll
+  for (int ib = 0; ib < 8; ++ib) {
+    W8_AS uint* dst = W8_DST(ib);
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {
+      // (this word's 16-block: its sub-scale and the superblock's factor as one float)
+      const float f = (float)(int)(char)(scw[(2 * ib + k / 4) / 4] >> (8 * ((2 * ib + k / 4) % 4))) * g256;
+      const uint w = dst[k * GL];
+      uint o = 0;
+#pragma unroll
+      for (int b = 0; b < 4; ++b)
+        o |= (uint)(clamp(convert_int_rte((float)(char)(w >> (8 * b)) * f), -127, 127) & 0xFF) << (8 * b);
+      dst[k * GL] = o;
+    }
+  }
+  hd[0 * GL + lane] = as_uint(d0 * (float)vmax / 127.0f);
+  hd[1 * GL + lane] = 0u;
+#pragma unroll
+  for (int f = 0; f < 4; ++f) {
+    hd[(2 + f) * GL + lane] = 0x01010101u;
+    hd[(6 + f) * GL + lane] = 0u;
+  }
+  (void)dm0;
+  (void)mnw;
+#elif !PER32
   hd[0 * GL + lane] = as_uint(d0);
   hd[1 * GL + lane] = as_uint(dm0);
 #pragma unroll

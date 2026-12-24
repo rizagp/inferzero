@@ -504,6 +504,9 @@ gemm::Plan plan_experts(const Layer& L, int T) {
     x.w8i_wy = w8i_wy ? w8i_wy : mpl.slab_gu;
     x.w8i_wy_dn = w8i_wy ? w8i_wy : mpl.slab_dn;
   }
+  // (ARC_MOE_PLAN scg, opt-in: a scale per 256 values in a chunk's expert products, 16-lane XMX's tile. Not with the
+  //  decoding tiles: they read the raw rows, which keep their scales)
+  if (const gemm::MoePlan& mpl = moe_plan(); mpl.scg && T > 8 && xmx_ && !cl_.sg8 && !x.w8_inline) x.scg = mpl.scg;
   // (ARC_MOE_XUNPACK=0 / 1, -1 or unset the kind's (GpuDefaults::moe_xunpack, off on every kind until measured;
   //  2026-12-21, the user: "unpack inside the XMX expert tile itself"): that tile without its local copy, each lane
   //  decoding its column's superblock into registers once for ARC_MOE_XUNPACK_NT=1..8 tiles (default 4), the same
@@ -1133,9 +1136,15 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
     }
     cl_kernel kw = w8i ? moe_gemm_w8i_kernel(L, i, gqt, gxmx, lean, dmin, K, wyi, w8_reg ? x.w8i_nt : 0, slab)
                        : nullptr;
+    // (x.scg: this matrix on a scale per 256 values, where the plain XMX tile runs it from decode_w8's words of a
+    //  type with a float scale a superblock and int8 sub-scales (not the per-32 types, nor the requantized K types).
+    //  Its three parts go together: decode_w8 -DW8_G256, the rows' scales per 256 (moe_quant -DAG256 for the down,
+    //  as engine_moe.h asks from the same x.scg), and the tile's -DSCG. Gate / up (scg 2): not wired yet)
+    const bool scg = x.scg >= 1 && i == 2 && on_xmx && !cl_.sg8 && (gqt == 100 || gqt == 101) && !w8i && !xw8 &&
+                     !xgl && !dmin && !ink_up && !is_per32_type(L.ex_type[i]) && !w8_requant(L.ex_type[i]);
     cl_kernel kp = !w8i || chk ? xw8   ? moe_xw8_kernel(gqt, xnc, xwg)
                                  : xgl ? moe_gemm_kernel(gqt, gxmx, false, i < 2, 0, x.xgroup, x.w8i_wy)
-                                       : moe_gemm_kernel(gqt, gxmx, ink_up, i < 2, lean)
+                                       : moe_gemm_kernel(gqt, gxmx, ink_up, i < 2, lean, 0, 8, scg)
                                : nullptr;
     // tile work-groups per launch: about the average tile count of a group (more loop over the tiles)
     // (the plan's column groups (ARC_MOE_CG, the kind's entry) where they divide this matrix's rows, else 1; its tile
@@ -1147,9 +1156,9 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
       if (only_e0 >= 0 && e0 != only_e0) continue;
       if ((!w8i || chk) && (what & 1)) {  // (the decoding tile has no decode_w8 before it; its check's reference has)
         if (xc_)
-          decode_w8_x(L, i, e0, G, N, K, nv16g ? " -DW8_NV16" : dmin ? " -DW8_MINS" : "");
+          decode_w8_x(L, i, e0, G, N, K, nv16g ? " -DW8_NV16" : dmin ? " -DW8_MINS" : scg ? " -DW8_G256" : "");
         else
-          decode_w8(L.ex_sub[i][e0 / G], L.ex_type[i], G * N, K, moe_wq_, moe_wh_, false, dmin);
+          decode_w8(L.ex_sub[i][e0 / G], L.ex_type[i], G * N, K, moe_wq_, moe_wh_, false, dmin, scg);
       }
       if (!(what & 2)) continue;
       // (gate / up: h rows of Fp, as the per-tile kernels and moe_rg write them; Fp = F unless the experts are padded)
@@ -1365,7 +1374,7 @@ cl_kernel moe_gemm_w8i_kernel(const Layer& L, int i, int qtype, int xmx, int lea
 // (xg > 0: the tile groups over decode_w8's words, xg tiles a pass and wy sub-groups a work-group, gemm.cl
 //  -DW8I_LOAD: 256 registers; not situ, TILE_2D nor TILE_AHEAD)
 cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false, bool gu = false, int lean = 0, int xg = 0,
-                          int wy = 8) {
+                          int wy = 8, bool scg = false) {
   const int lf = lean & ~8;  // (the form; +8 its rows a step ahead, on forms a and a + b)
   // (a lean form outside its list: a caller's bug; the plain tile, said once, rather than a stop: the server must not
   //  crash on an opt-in either)
@@ -1411,7 +1420,7 @@ cl_kernel moe_gemm_kernel(int qtype, int xmx = -1, bool situ = false, bool gu = 
                             ((xmx < 0 ? xmx_ : xmx != 0) && !cl_.sg8 && moe_xemu() ? " -DTILE_EMU" : "") +
                             (situ ? ink_situ_defs() : std::string()) + (lean & 1 ? " -DTILE_RD64" : "") +
                             (lean & 2 ? " -DTILE_FSC" : "") + (lean & 4 ? " -DTILE_2D" : "") +
-                            (lean & 8 ? " -DTILE_AHEAD" : "") + grp,
+                            (lean & 8 ? " -DTILE_AHEAD" : "") + (scg ? " -DSCG" : "") + grp,
                 "gemm");
 }
 // ARC_MOE_LEAN (2026-12-18; bench/pp_kit_moe.h's form a + b): the 16-lane XMX expert tile with fewer

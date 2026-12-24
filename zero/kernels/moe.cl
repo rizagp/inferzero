@@ -394,7 +394,11 @@ __kernel void moe_quant(__global const float* h, int F, int S, __global char* hq
   float amax = 0.0f;
 #pragma unroll
   for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(v[i]));
+#ifdef AG256  // (ARC_MOE_PLAN=scg=1: one scale for the sub-group's 256 values, written to its 8 places below)
+  amax = sub_group_reduce_max(amax);
+#else
   amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1));
+#endif
   const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
   uint pk[4] = {0, 0, 0, 0};
 #pragma unroll
@@ -416,7 +420,11 @@ __kernel void moe_quant(__global const float* h, int F, int S, __global char* hq
     v[i] -= (float)convert_int_rte(v[i] * inv) * (amax / 127.0f);
     rmax = fmax(rmax, fabs(v[i]));
   }
+#ifdef AG256
+  rmax = sub_group_reduce_max(rmax);
+#else
   rmax = fmax(rmax, intel_sub_group_shuffle_xor(rmax, 1));
+#endif
   const float rinv = rmax > 0.0f ? 127.0f / rmax : 0.0f;
   uint rk[4] = {0, 0, 0, 0};
 #pragma unroll
