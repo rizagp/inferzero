@@ -15,11 +15,12 @@
 #include <vector>
 
 int main() {
-  std::string src;
-  for (const char* f : {"ops.cl", "gemm/tile.h.cl", "ink_conv.h.cl", "ops_inkling.cl"})
-    src += read_file(std::string("zero/kernels/") + f);
   ClRt cl;
   if (!cl.init()) return 1;
+  // (a GPU without 8-lane sub-groups, Xe2 / Xe3: the 16-lane kernels, as the engine builds them)
+  std::string src = cl.sg8 ? "" : "#define NO_SG8\n";
+  for (const char* f : {"ops.cl", "gemm/tile.h.cl", "ink_conv.h.cl", "ops_inkling.cl"})
+    src += read_file(std::string("zero/kernels/") + f);
   struct Case {
     const char* what;
     int pos0, T, window, cap, ext;
