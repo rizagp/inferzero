@@ -387,17 +387,17 @@
            hp.head_dim == 256 && kv8_sb(hp.head_dim) == 1;
   }
   std::string v4r_opt() const { return kv_v4r() ? " -DV4R" + v4w_opt() : ""; }
-  // ARC_KV_V8R (opt-in, KL-checked; a test of the rounding's share in the KL): the int8 cache's rows rotated per head
-  // as V4R's, kept in int8, so the memory is today's (kernels/ops_attn.cl). =1 V (attn_prep -DV8R, and the gate rotates
-  // the attention's output back), =2 q and K after RoPE (-DQK8R, attn_prep alone: q . K does not change), =3 both.
-  // Every V reader stays as it is. Where the cache is the int8 attention's with one scale a row, at heads of 64, 128
-  // or 256
-  static int kv8r_env() {
-    static const int v = getenv("ARC_KV_V8R") ? atoi(getenv("ARC_KV_V8R")) : 0;
-    return v >= 1 && v <= 3 ? v : 0;
+  // ARC_KV_QK8R (KL-checked): q and K rotated per head by V4R's rotation after RoPE, before they are rounded to int8
+  // (attn_prep -DQK8R, kernels/ops_attn.cl). q . K does not change, so every reader and the cache's size stay as they
+  // are. Where the cache is the int8 attention's with one scale a row, at heads of 64, 128 or 256. On by default for
+  // Nanbeige4.3 (the user, 2026-12-25; the f32 reference with these roundings, Q6_K, 2,048 positions of code: KL 0.0211
+  // -> 0.0062 with H8 off too, gemm::h8_default_ok; V rotated as well gained nothing, 0.0069), =0 off; elsewhere =1
+  static int qk8r_env() {
+    static const int v = env01("ARC_KV_QK8R");
+    return v;
   }
   // (why this model does not take it; null: it does)
-  const char* kv8r_refused() const {
+  const char* qk8r_refused() const {
     if (!opt.attn_int8 || hp.gemma || hp.ds41 || hp.inkling || float_attn_model())
       return "this model's attention is not the shared int8 one";
     if (hp.head_dim != 64 && hp.head_dim != 128 && hp.head_dim != 256) return "for heads of 64, 128 or 256 dims";
@@ -405,11 +405,11 @@
     if (kv_v4r()) return "ARC_KV_V4R is set";
     return nullptr;
   }
-  int kv8r() const { return kv8r_env() && !kv8r_refused() ? kv8r_env() : 0; }
-  std::string kv8r_prep_opt() const {
-    return std::string(kv8r() & 1 ? " -DV8R" : "") + (kv8r() & 2 ? " -DQK8R" : "");
+  bool qk8r() const {
+    const bool want = qk8r_env() >= 0 ? qk8r_env() == 1 : hp.arch == "nanbeige";
+    return want && !qk8r_refused();
   }
-  std::string kv8r_gate_opt() const { return kv8r() & 1 ? " -DV8R" : ""; }
+  std::string qk8r_opt() const { return qk8r() ? " -DQK8R" : ""; }
   // ARC_KV_V4R_WIN=N (opt-in, with ARC_KV_V4R=1; N keys, rounded up to whole 64-key steps): the last N keys of the
   // cache also kept as int8 V (rotated as the 4-bit copy, one scale a row), read in place of their 4-bit blocks by the
   // decode attention (attn_decode, attn_dsplit, attn_split, QSA's attn_decode); older keys stay 4-bit. A ring of

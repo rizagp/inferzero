@@ -490,10 +490,10 @@
   // (a saved state loads only into the same layout: ring caches (swa_rings), the 4-bit V copy, the two-pass mode's float K / V rows)
   // (2: the removed --v4; 8: int8 copies of the drafter's layers only; 16: Gemma's matmuls in one pass, E2B / E4B;
   //  128: ARC_KV_V4R's rotated 4-bit V, which a state saved without it, or loaded without it, must not be mixed with;
-  //  512, 1024: ARC_KV_V8R's rotated V, its rotated K, the same way)
+  //  1024: ARC_KV_QK8R's rotated K, the same way)
   int state_flags() const {
     return (hp.swa_rings ? 1 : 0) | (frows_ ? 4 | 8 : 0) | (q2_ && !q2mm_ ? 16 : 0) | (g4_att8_ ? 32 : 0) |
-           (hp.gemma && kf16_ ? 64 : 0) | (kv_v4r() ? 128 : 0) | kv8r() << 9;
+           (hp.gemma && kf16_ ? 64 : 0) | (kv_v4r() ? 128 : 0) | (qk8r() ? 1024 : 0);
   }
   // header and device ranges of save_state()
   void save_layout(int keep_from, std::vector<int32_t>& hdr, std::vector<Seg>& segs, bool host_snapshot = true) {
@@ -575,6 +575,7 @@
             k_gdn_recur_ = nullptr, k_gnorm_ = nullptr, k_attn_prep_ = nullptr, k_attn_ = nullptr,
             k_attn_gate_ = nullptr, k_gdn_gates_ = nullptr, k_attn_q8_ = nullptr,
             k_attn_comb_ = nullptr;
+  cl_kernel k_attn_combq_ = nullptr;  // (attn_combine_q, dense_fold(): built at its first use)
   cl_kernel k_conv_upd_c_ = nullptr, k_gnorm_c_ = nullptr;  // (over 8 rows: engine.h chunk_grf)
   // (DeltaNet with fewer launches, bit-identical, ARC_GDN_FUSE=0 off: gdn_conv storing the conv history for one
   //  token, gdn_recur computing the gates; not in verification passes, whose replay needs the separate results)

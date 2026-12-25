@@ -853,8 +853,9 @@ sessions remember it and refuse to load with the other setting. With it, `ARC_KV
 the 8-bit copy and the older ones in 4 bits, for about 66 KB a layer and kv head at 256 keys. Saved sessions do not keep this copy:
 the keys a loaded session holds are read in 4 bits, and the new tokens' keys go to the 8-bit copy.
 
-`ARC_KV_V8R` (opt-in, a test) rotates the 8-bit cache's rows the same way without making them smaller, to lose less to
-rounding: `1` the values, `2` queries and keys, `3` both. Saved sessions remember it. Not measured yet.
+`ARC_KV_QK8R` rotates the queries and keys of the 8-bit cache the same way without making them smaller, to lose less to
+rounding. It is on for Nanbeige4.3 (`0` turns it off) and off for the other models (`1` turns it on). Saved sessions
+remember it and refuse to load with the other setting.
 
 inferzero uses the whole GPU share you set except 0.5 GiB for the driver, so the share decides how much RAM is left
 for Windows: if the laptop becomes slow or stops responding while a model runs, lower the GPU memory setting.

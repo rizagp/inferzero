@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- **New, opt-in: the 8-bit KV cache with its rows rotated (`ARC_KV_V8R=1`, `2` or `3`).** A fixed rotation of each head's
-  values, of its queries and keys, or of both, before they are rounded to 8 bits, meant to lose less to the rounding at
-  the same memory. For models with the shared 8-bit attention and one scale a row. Not measured on a GPU yet.
+- **Nanbeige4.3 runs in one more precise 8-bit form by default.** Its prompt products keep a scale for every 32 values
+  (H8, with one scale a row, is off for it; `ARC_H8=1` brings it back), and each head's queries and keys go through a
+  fixed rotation before they are rounded to 8 bits (`ARC_KV_QK8R`, `0` off; `1` turns it on for other models). In the
+  f32 reference with these roundings (Q6_K, 2,048 tokens of code) the KL goes from 0.0211 to 0.0062, the same top
+  token from 97.0 to 98.4 %. Not measured on a GPU yet; prompts may be slower than with H8.
+- **Fewer kernel launches in that form**: q / k / v and gate / up are one product each, and the attention's merge also
+  quantizes its output. By the code's count 10 launches a layer instead of 14 for a token and 13 for a prompt chunk;
+  `ARC_DENSE_FOLD=0` turns it off.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only; its DFlash2 drafter is not supported yet. The launchers offer the Q6_K file (`nb3b`,

@@ -7,9 +7,10 @@
 //    unless skip_loop_final_norm);
 //  - attention: q, k and v alone, no norms of q and k (Hparams::qk_norm), no output gate (gemm::AttnGate::None); RoPE
 //    on consecutive pairs over the whole 128-dim head (rope_norm); a SwiGLU FFN.
-// Two more precise forms, off until they are measured (2026-12-25), each alone or both: ARC_NB_FLOAT=1 (or
-// --attn-f32) the float attention on f16 K / V (layer_float_attn), ARC_NB_Q2=1 two int8 passes a product
-// (zero/gemm/accuracy.h).
+// By default its prompt products run without H8 (accuracy.h h8_default_ok), and q and K are rotated per head before
+// their int8 rounding (ARC_KV_QK8R, engine_setup.h). Two more precise forms, off until they are measured (2026-12-25),
+// each alone or both: ARC_NB_FLOAT=1 (or --attn-f32) the float attention on f16 K / V (layer_float_attn),
+// ARC_NB_Q2=1 two int8 passes a product (zero/gemm/accuracy.h).
 // llama.cpp's graph (src/models/nanbeige.cpp) and the model's modeling_nanbeige.py are the references;
 // tools/ref_nanbeige.h follows them in f32 for the KL. From PR #250 (chaples55).
 
@@ -60,6 +61,14 @@
         hp.n_head % hp.n_head_kv || (hp.n_head * hp.head_dim) % 256)
       throw std::runtime_error("unsupported Nanbeige dimensions");
   }
+
+  // Fewer launches a layer without H8 (docs/design-shared-gemm.md 3.7), the same values bit for bit; ARC_DENSE_FOLD=0:
+  // every product on its own, as with H8, whose rotation and fused forms want them apart:
+  //  - q, k and v as one stack of rows (q and k alone where v has another type), and gate and up (load_attn,
+  //    load_weights);
+  //  - up to 8 rows: the attention's merge also quantizes the row for the output product (attn_decode_rows).
+  // One token 14 -> 10 launches a layer, a prompt chunk 13 -> 10
+  bool dense_fold() const { return hp.arch == "nanbeige" && !h8_ && env01("ARC_DENSE_FOLD") != 0; }
 
   // Layer L's weights from the layer S that ran them before (Hparams::loop_layers): the same GPU buffers, each with its
   // chosen kernels; L keeps its own number, caches and attention form (load_attn's caches: alloc_kv)

@@ -567,7 +567,8 @@
     attn_in_ready_ = false;
     if (d.writes_kv && !L.wk.N) {  // (q, k, v stacked: one matmul, see load_attn)
       if (!ready) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear(L.wv.N ? "gemm_qk" : "gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      if (L.wv.N) linear("gemm_v", L.wv, Mp, big_, ldq, nq + nk, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
       if (!ready) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
@@ -840,9 +841,10 @@
     const int a_in = act32_for(false);
     // (without q / k norms, attn_prep -DNO_QKNORM: the weights a stand-in, never read)
     const cl_mem qnw = hp.qk_norm ? L.q_norm : qsc_, knw = hp.qk_norm ? L.k_norm : qsc_;
-    if (!L.wk.N) {  // (q, k, v stacked: float weights, see load_attn; a gate of its own after them)
+    if (!L.wk.N) {  // (q, k, v stacked: float weights, dense_fold(), see load_attn; a gate of its own after them)
       if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear(L.wv.N ? "gemm_qk" : "gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      if (L.wv.N) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);  // (of another type than q and k)
       if (own_gate) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
@@ -936,7 +938,8 @@
       // flash-decoding, token by token (single tokens and speculative verification): split the keys over many
       // sub-groups, then merge
       attn_note(ar, T, "up to 8 rows");
-      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos, T, lwin);
+      gated = dense_fold() && v4r_opt().empty() && wide_rows(T);
+      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos, T, lwin, 0, gated ? act32_for(true) : -1, Mp);
     } else if (ar == gemm::AttnRoute::Ps) {
       // long prompts: head dims split over sub-groups (attn_ps; one scale per row: bit-identical to attn_q8)
       attn_note(ar, T, "past its start");
@@ -983,8 +986,8 @@
     if (!hp.streams() && !sized && h8_out_ok(L.wo, nh * hd, Mp, T)) {
       H8Share sh(this);
       int K = nh * hd;
-      // (ARC_KV_V4R, ARC_KV_V8R: V's rotation undone)
-      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt() + kv8r_gate_opt());
+      // (ARC_KV_V4R: V's rotation undone)
+      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt());
       set_args(k, 0, o_, big_, ldq, K, Mp, T, aq_, asc_, absum_, a_out, h8_aq_, h8_asc_);
       h8_out_run("attn_gate_h8r", k, K, Mp);
       block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);

@@ -2859,7 +2859,21 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // for all of them; otherwise (few q heads per kv head) rows go one by one through attn_decode, whose head slices
   // share the reads through L1.
   void attn_decode_rows(const char* name, Layer& L, int cap, int nkv, int hpg, int hd, int pos0, int T, int win,
-                        int n_q_heads = 0) {
+                        int n_q_heads = 0, int a_out = -1, int Mp = 0) {
+    // (a_out >= 0: a model without an output gate, dense_fold(): each row's merge also quantizes it for the output
+    //  product (rows Mp, act32 a_out), attn_combine_q in place of attn_combine and attn_gate_quant)
+    auto merge = [&](int ns, int nn, int row, int prow) {
+      const bool q = a_out >= 0;
+      int hdd = hd, K = nn * hd, M = Mp, a32 = a_out;
+      if (q && !k_attn_combq_)
+        k_attn_combq_ = kernel("ops", h8f_defs_ + " -DCOMB_HD=" + std::to_string(hd), "attn_combine_q");
+      cl_kernel k = q ? k_attn_combq_ : k_attn_comb_;
+      if (q) set_args(k, 0, apart_, ns, nn, o_, row, prow, K, M, aq_, asc_, absum_, a32);
+      else set_args(k, 0, apart_, ns, nn, o_, row, hdd, prow);
+      size_t g1 = q ? (size_t)K / 16 : (size_t)K, l1 = q ? 16 : 64;
+      launch_bytes(attn_comb_bytes(hd, nn, ns));
+      run(q ? "attn_combine_q" : "attn_combine", k, 1, &g1, &l1);
+    };
     // the Gemma 4 assistant drafter's layers (n_q_heads given) keep the original kernels and split choices
     const bool drafter = n_q_heads != 0;
     // heads per sub-group: one at HD 512 (registers); else as the prompt kernels. (Gemma 4's own layers run their
@@ -2891,7 +2905,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       kstart = lo / S * S;
       ns = (plast - kstart) / S + 1;
     };
-    int nn = n_q_heads ? n_q_heads : hp.n_head, hdd = hd, cp = cap, w = win;
+    int nn = n_q_heads ? n_q_heads : hp.n_head, cp = cap, w = win;
     for (int r0 = 0; r0 < T;) {
       const int left = T - r0;
       // Qwen3.6 35B (8 q heads per kv head, 256-dim heads, one scale per row): attn_dsplit, 4 q heads per sub-group
@@ -2940,13 +2954,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         launch_bytes(attn_bytes(nkv, hd, plast - lo + 1, n, nn, ns), attn_ops(nn, hd, pos0 + r0, n, win));
         v4w_arg(k, L);
         run(name, k, 2, gws, lws);
-        for (int m = 0; m < n; ++m) {
-          int orow = r0 + m, prow = m;
-          set_args(k_attn_comb_, 0, apart_, nss, nn, o_, orow, hdd, prow);
-          size_t g1 = (size_t)nn * hd, l1 = 64;
-          launch_bytes(attn_comb_bytes(hd, nn, ns));
-          run("attn_combine", k_attn_comb_, 1, &g1, &l1);
-        }
+        for (int m = 0; m < n; ++m) merge(nss, nn, r0 + m, m);
         r0 += n;
         continue;
       }
@@ -2992,13 +3000,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         launch_bytes(attn_bytes(nkv, hd, plast - lo + 1, n, nn, ns), attn_ops(nn, hd, pos0 + r0, n, win));
         if (!drafter) v4w_arg(k, L);
         run(name, k, 2, gws, lws);
-        for (int m = 0; m < n; ++m) {
-          int orow = r0 + m, prow = m;
-          set_args(k_attn_comb_, 0, apart_, ns, nn, o_, orow, hdd, prow);
-          size_t g1 = (size_t)nn * hd, l1 = 64;
-          launch_bytes(attn_comb_bytes(hd, nn, ns));
-          run("attn_combine", k_attn_comb_, 1, &g1, &l1);
-        }
+        for (int m = 0; m < n; ++m) merge(ns, nn, r0 + m, m);
       } else {
         // (ARC_KV_V4R_WIN's form at 3 q heads a sub-group spilled: the laptop's driver (32.0.101.9175) 5,664 bytes a
         //  thread at HPG 6, the 27B. With the window it takes 2 heads a sub-group there (1 where 2 does not divide
@@ -3015,10 +3017,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
           launch_bytes(attn_bytes(nkv, hd, p - lo + 1, 1, nn, ns), attn_ops(nn, hd, p, 1, win));
           if (!drafter) v4w_arg(kd, L);
           run(name, kd, 2, gws, lws);
-          set_args(k_attn_comb_, 0, apart_, ns, nn, o_, row, hdd, prow);
-          size_t g1 = (size_t)nn * hd, l1 = 64;
-          launch_bytes(attn_comb_bytes(hd, nn, ns));
-          run("attn_combine", k_attn_comb_, 1, &g1, &l1);
+          merge(ns, nn, row, prow);
         }
       }
       r0 += n;

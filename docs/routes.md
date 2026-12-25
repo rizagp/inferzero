@@ -97,6 +97,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops.cl` | `zfill_w` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops_attn.cl` | `attn_combine` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
 | `ops_attn.cl` | `attn_decode` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
+| `ops_attn.cl` | `attn_combine_q` | Phase 2 | attention: `attn_combine` and `attn_gate_quant -DGATE_NONE` in one launch, up to 8 rows of a model without an output gate (Nanbeige4.3, `ARC_DENSE_FOLD`) | test_fa, byte for byte | default |
 | `ops_attn.cl` | `attn_dsplit` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
 | `ops_attn.cl` | `attn_fa` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
 | `ops_attn.cl` | `attn_gate_h8r` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |

@@ -308,8 +308,9 @@ elseif (Test-Path .\bin\test_ink_attn.exe) {
   Unit "Inkling 2's prompt attention kernels (zero)" .\bin\test_ink_attn.exe @() "ALL OK"
 }
 # Nanbeige4.3 on a small model of random weights (tools/make_tiny_nanbeige.cpp), in each of its forms: the int8
-# attention or the float one (ARC_NB_FLOAT=1), one int8 pass a product or two (ARC_NB_Q2=1); one GPU, then two shards
-# on it. Each form: the prompt's and the decode's KL vs the f32 reference, slots, snapshots
+# attention (q and K rotated or not) or the float one (ARC_NB_FLOAT=1), one int8 pass a product or two (ARC_NB_Q2=1),
+# with H8, with every product on its own; one GPU, then two shards on it. Each form: the prompt's and the decode's KL vs
+# the f32 reference, slots, snapshots
 if ($SkipGpu) { Skip "Nanbeige4.3 on a small model, every form" "-SkipGpu" }
 elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\ref_forward.exe)) {
   Skip "Nanbeige4.3 on a small model, every form" "bin\make_tiny_nanbeige.exe or bin\ref_forward.exe not built"
@@ -320,9 +321,28 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
   try {
     Run-Exe .\bin\make_tiny_nanbeige.exe @($tiny) | Out-Null
     Make-Ref $tiny $tids $tref
-    foreach ($f in @(@("int8, one pass", "0", "0"), @("float attention", "1", "0"), @("two passes", "0", "1"),
-                     @("float attention, two passes", "1", "1"))) {
-      $env:ARC_NB_FLOAT = $f[1]; $env:ARC_NB_Q2 = $f[2]
+    # (the stacked products and the merge that quantizes: the logits of every step bit for bit those without them; then
+    #  with v of another type than q and k, which stays a product of its own)
+    Run-Exe .\bin\make_tiny_nanbeige.exe @("$tiny.v", "--tensor-type", "attn_v=Q6_K") | Out-Null
+    foreach ($m in @($tiny, "$tiny.v")) {
+      foreach ($v in @("0", "1")) {
+        $env:ARC_DENSE_FOLD = $v
+        Run-Exe .\bin\runz.exe @($m, "--tokens", $tids, "--n", "8", "--dump-logits", "$tiny.l$v") | Out-Null
+      }
+      Remove-Item Env:ARC_DENSE_FOLD
+      $same = (Test-Path "$tiny.l0") -and (Test-Path "$tiny.l1") -and
+        (Get-FileHash "$tiny.l0").Hash -eq (Get-FileHash "$tiny.l1").Hash
+      $what = $(if ($m -eq $tiny) { "one type" } else { "v of another type" })
+      Check "tiny Nanbeige4.3, ${what}: fewer launches a layer, bit for bit" $same "ARC_DENSE_FOLD=0 and 1"
+      Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($f in @(@("the default", @{}), @("no rotation", @{ ARC_KV_QK8R = "0" }), @("H8", @{ ARC_H8 = "1" }),
+                     @("products apart", @{ ARC_DENSE_FOLD = "0" }), @("float attention", @{ ARC_NB_FLOAT = "1" }),
+                     @("two passes", @{ ARC_NB_Q2 = "1" }),
+                     @("float attention, two passes", @{ ARC_NB_FLOAT = "1"; ARC_NB_Q2 = "1" }))) {
+      Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD `
+        -ErrorAction SilentlyContinue
+      foreach ($e in $f[1].GetEnumerator()) { Set-Item "Env:$($e.Key)" $e.Value }
       foreach ($g in @(1, 2)) {
         $sp = @(); $at = ""
         if ($g -eq 2) { $sp = @("--gpus", "2"); $env:ARC_TP_SIM = "1"; $at = ", two shards" }
@@ -345,8 +365,9 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
       }
     }
   } finally {
-    Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_TP_SIM -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $tiny, $tref -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_TP_SIM `
+      -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tiny, $tref, "$tiny.v", "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
   }
 }
 # the spill budget (docs/spills.md): runz --spill-scan of each model in tests\spill_budget.txt found in the HF cache, on

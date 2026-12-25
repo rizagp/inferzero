@@ -1699,12 +1699,19 @@
       //  bit-identical)
       // (also float ones of the gated attention (a BF16 GGUF: Xiaomi-OCR-0): rows [q + gate | k | v] as layer_attn reads
       //  them, one GEMV for the three)
-      const bool stack = (hp.qwen3 || (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))) &&
-                         !hp.n_embd_file && f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type &&
+      // (dense_fold(), Nanbeige: every type, and q and k alone where v has another type: L.wv stays, after the stack)
+      const bool qk = f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type;
+      const bool stack = (hp.qwen3 || dense_fold() ||
+                          (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))) &&
+                         !hp.n_embd_file && qk &&
                          f_.get(p + "attn_q.weight").type == f_.get(p + "attn_v.weight").type;
+      const bool stack2 = !stack && dense_fold() && !hp.n_embd_file && qk;
       {
         if (stack) {
           L.wq = load_w_stack({p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"});
+        } else if (stack2) {
+          L.wq = load_w_stack({p + "attn_q.weight", p + "attn_k.weight"});
+          L.wv = load_w(p + "attn_v.weight");
         } else {
           L.wq = load_w(p + "attn_q.weight");
           L.wk = load_w(p + "attn_k.weight");
@@ -1718,10 +1725,8 @@
           expect(L.wg, hp.n_head * hp.head_dim, hp.n_embd, p + "attn_gate.weight");
         }
         expect(L.wq, -1, hp.n_embd, p + "attn_q.weight");
-        if (!stack) {
-          expect(L.wk, -1, hp.n_embd, p + "attn_k.weight");
-          expect(L.wv, -1, hp.n_embd, p + "attn_v.weight");
-        }
+        if (!stack && !stack2) expect(L.wk, -1, hp.n_embd, p + "attn_k.weight");
+        if (!stack) expect(L.wv, -1, hp.n_embd, p + "attn_v.weight");
         if (hp.qk_norm) {
           L.q_norm = load_f32(p + "attn_q_norm.weight");
           L.k_norm = load_f32(p + "attn_k_norm.weight");

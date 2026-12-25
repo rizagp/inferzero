@@ -66,6 +66,11 @@ inline bool h8_run_ok(const AccuracyModel& m, const AccuracyEnv& e) {
   return h8_model_ok(m) && !(m.nanbeige && accuracy_run(m, e) == Accuracy::TwoPass);
 }
 
+// Whether a GPU kind's default may turn H8 on: not on Nanbeige4.3 (the user, 2026-12-25), whose 44 layer runs add up
+// H8's one scale a row. The f32 reference with these roundings, Q6_K, 2,048 positions of code: KL 0.0145 with H8,
+// 0.0062 with the tile's scale per 32 values, q and K rotated in both (ARC_KV_QK8R). ARC_H8=1 still runs it there
+inline bool h8_default_ok(const AccuracyModel& m, const AccuracyEnv& e) { return h8_run_ok(m, e) && !m.nanbeige; }
+
 // Whether a planned dense product is precise enough. passes: how many the engine runs it with (the GEMVs and the tile
 // are launched once a pass, or fused with both). h8: an H8 route, one int8 plane of its own whatever the passes
 inline bool accuracy_ok(const AccuracyModel& m, Accuracy need, bool h8, int passes) {
