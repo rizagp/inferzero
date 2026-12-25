@@ -441,8 +441,10 @@
     // (ARC_XRAM_PLAIN=1, opt-in: the engine's own copy in ordinary RAM instead, zero/plain_tier.h, where the same free
     //  RAM holds all that is left over; up to every expert, as the cache's change places with it. Then unbuffered
     //  reads: the file cache would hold them twice. Not on a layer split, whose stages do not see each other's)
-    static const bool plain_sw = getenv("ARC_XRAM_PLAIN") && atoi(getenv("ARC_XRAM_PLAIN")) != 0;
-    const double pl = std::min((double)all, (after - 16.0 * GiB) / N);
+    //  =2, tests: 4 GiB left free in place of 16, for a machine with less RAM
+    static const int plain_env = getenv("ARC_XRAM_PLAIN") ? atoi(getenv("ARC_XRAM_PLAIN")) : 0;
+    const bool plain_sw = plain_env != 0;
+    const double pl = std::min((double)all, (after - (plain_env == 2 ? 4.0 : 16.0) * GiB) / N);
     const bool plain = plain_sw && forced != 1 && !zrt::integrated() && opt.pp_size <= 1 && all > held &&
                        pl >= (double)(all - held);
     if (plain)
