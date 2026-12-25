@@ -4,7 +4,7 @@
 
 - **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
   every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
-  so at load when another one is asked for (`--fast` on a Qwen3.8 27B, for example).
+  so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).
 - **Whisper transcribes faster on a B580 and on a desktop iGPU:** a 58-second recording at 27.3x real time instead of 24.2x
   on a B580 (its encoder now on XMX) and at 5.7x instead of 5.4x on a 245K's iGPU; an A770 as before (19.5x). It runs on
   the engine the chat models use, and takes its choices for each GPU. The text is the same on the A770 and the iGPU. On
@@ -48,14 +48,14 @@
   (every model but DeepSeek).
 - **Planning a split without loading it no longer copies the weights:** the 27B over two GPUs in 1 s instead of 33 s
   on a laptop. `zero-server` commands answer 2 s sooner while no server runs.
-- **Nanbeige4.3 has its three modes** (`ARC_FN_PRECISE`), in all of them with each head's queries and keys rotated
-  before they are rounded to 8 bits (`ARC_KV_QK8R=0`: off). The default runs its prompt products in H8 (one scale a
-  row) on every GPU whose dense models do: Q6_K, 2,048 tokens of prose / code, KL 0.0107 / 0.0130 and 97.2 / 97.3 %
-  the same top token on a B580, 0.0114 / 0.0114 and 96.7 / 97.8 % on an A770. The precise mode (`=1`, `--precise-f16`)
-  keeps H8 to the FFN's gate and up products and gives the output head a second int8 pass: 0.0060 / 0.0068 and 98.3 /
-  98.9 % in the f32 reference with these roundings, not yet seen on a card, with slower prompts. Its cache stays in 8
-  bits, so conversations can be saved. The fast mode (`--fast`) runs the default: nothing faster is known. Without H8
-  a 2,048-token prompt ran at 2,050 for 5,100 tok/s on the B580 and 1,460 for 4,750 on the A770.
+- **Nanbeige4.3 has two modes, balanced (its default) and precise** (`--mode`), in both with each head's queries and
+  keys rotated before they are rounded to 8 bits (`ARC_KV_QK8R=0`: off). The default runs its prompt products in H8
+  (one scale a row) on every GPU whose dense models do: Q6_K, 2,048 tokens of prose / code, KL 0.0107 / 0.0130 and
+  97.2 / 97.3 % the same top token on a B580, 0.0114 / 0.0114 and 96.7 / 97.8 % on an A770. The precise mode (`--mode
+  precise`) keeps H8 to the FFN's gate and up products and gives the output head a second int8 pass: 0.0060 / 0.0068
+  and 98.3 / 98.9 % in the f32 reference with these roundings, not yet seen on a card, with slower prompts. Its cache
+  stays in 8 bits, so conversations can be saved. `--mode fast` runs balanced: nothing faster is known. Without H8 a
+  2,048-token prompt ran at 2,050 for 5,100 tok/s on the B580 and 1,460 for 4,750 on the A770.
 - **Two switches for the forms between:** `ARC_H8_PARTS` chooses the matrices H8 runs on (`0` all, `1` not the FFN's
   down, `2` the FFN's gate and up only), `ARC_HEAD_Q2=1` gives the output head alone two int8 passes. Unset, a model's
   mode decides.

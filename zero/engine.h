@@ -926,12 +926,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       opt.attn_int8 = true;  // (its float attention is a form of its own: --attn-f32 asks for nothing more)
       if (mode_asked() == 0 && !opt.dry && first_for_device("one-mixer-fast"))
         LOG_WRN("inferzero: this model runs in precise mode only (the fast mode is too coarse for it): "
-                "--fast ignored\n");
+                "--mode fast ignored\n");
     }
     if ((mode_kind() == gemm::ModeKind::Other || mode_kind() == gemm::ModeKind::Nanbeige) && mode_asked() >= 0 &&
         mode_asked() != mode_form().runs && !opt.dry && first_for_device("one-form"))
-      LOG_WRN("inferzero: this model has no form of its own for ARC_FN_PRECISE=%d so far: its default runs\n",
-              mode_asked());
+      LOG_WRN("inferzero: this model has no form of its own for --mode %s so far: its default runs\n",
+              mode_name(mode_asked()));
     if (mode_kind() == gemm::ModeKind::Nanbeige && mode_form().runs == 1 && !opt.dry && first_for_device("nanbeige-1"))
       LOG_INF("inferzero: Nanbeige4.3's precise mode: H8 on the FFN's gate and up products only, the output head on "
               "two int8 passes; the K / V cache stays int8\n");

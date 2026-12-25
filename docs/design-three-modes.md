@@ -20,8 +20,8 @@ code; the top token without the reference's near-ties (top-2 margin under 0.08):
 
 | Mode | Option | The rule that picks its form | KL | Same top token |
 |---|---|---|---|---|
-| 0, fast | `--fast` | the fastest form, with the highest KL of the three | about 0.05 | no floor; stated |
-| 1, precise | `--precise-f16` | the fastest form inside its two limits | 0.015 | 98 % |
+| 0, fast | `--mode fast` | the fastest form, with the highest KL of the three | about 0.05 | no floor; stated |
+| 1, precise | `--mode precise` | the fastest form inside its two limits | 0.015 | 98 % |
 | 2, the default | none | the fastest form inside its two limits; between forms about as fast, the better top token | 0.015 | looser: about 97 % |
 
 The limits are Qwen4's and Flash Next's, for every model (the user, 2026-12-25). What Qwen4 UD-IQ4_XS reads in them, a
@@ -39,7 +39,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
   default), one scale a row (the other Qwen models), rotated or not, f16 (Qwen4's mode 1, Nemotron-H, Qwen3 dense).
 - **No mode costs a feature.** A cache in f16 cannot be saved or batched outside Qwen4 and Flash Next yet: no saved
   conversations, no kept system prompt, no parallel ones. So mode 1 keeps the model's int8 cache wherever that passes
-  98 %, also with `--precise-f16`, and says so at load. f16 there comes after its states can be saved and batched, over
+  98 %, also with `--mode precise`, and says so at load. f16 there comes after its states can be saved and batched, over
   the path of `--attn-f32`, not a second one.
 - Speech models keep their own limit (0.01) and have no modes; nor do the image and audio encoders.
 
@@ -55,7 +55,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 | Qwen3.6 35B | measure: experts with one scale a column and a token, with or without the 4-bit residual | the same without the residual | today's form if it reads 98 %, else two passes |
 | Qwen3.8 27B, Qwen3.5 9B / 4B | today's form (H8) until a faster one passes | new: 4-bit weights on one scale | today's form (KL 0.0005-0.0014 at 480 positions) |
 | Nemotron-H | measure: both passes in one launch, one scale with the residual | one int8 pass, its speed to be measured | today's form |
-| NemoChonk | measure: both passes in one launch | today's (`--fast`: one int8 pass), its KL to be measured | today's form |
+| NemoChonk | measure: both passes in one launch | today's (`--mode fast`: one int8 pass), its KL to be measured | today's form |
 | Inkling 2 | today's form (97.8-98.5 %) | new: the one-scale tile for its experts | today's form where it reads 98 %, else no H8 |
 | Qwen3 dense (text) | measure: one int8 pass (72 tokens: KL 0.0064 prompt, 0.0093 decode; a 2K prompt 901 -> 1,376 tok/s) | the same | today's form (two passes) |
 | Spark-X | with its merge, from its own measurements | the same | the same |
@@ -127,7 +127,8 @@ Nemotron-H 30B IQ4_XS, 480 tokens of code: one int8 pass, attention in float: 0.
 - **One table** beside the accuracy classes (`zero/gemm/accuracy.h`): model kind and mode -> the KV format, the passes,
   H8's parts, the experts' form. `fn_mode()` answers for every model, and the plans (`plan_dense`, `plan_experts`,
   `plan_attention`) read the table. No model checks in the route functions.
-- **The names stay**: `--fast`, `--precise-f16`, `ARC_FN_PRECISE=0 / 1 / 2`, the launchers' and the web UI's choice.
+- **The names** (the user, 2026-12-25): `--mode fast` / `precise` / `balanced`, `ARC_FN_PRECISE=0 / 1 / 2`, in the
+  launchers and the web UI too. The switches of before (`--fast`, `--precise-f16`, `--faster-precise`) are gone.
   Their texts lose "Qwen4 / Flash Next". No fourth mode.
 - **Unset is mode 2 on every model**, Flash Next excepted until its int8 cache is measured on the real model. A model
   whose form of today is the only one has it under both 1 and 2.
@@ -135,7 +136,7 @@ Nemotron-H 30B IQ4_XS, 480 tokens of code: one int8 pass, attention in float: 0.
 - **The accuracy class stays the floor of modes 1 and 2** (`accuracy_of()`): the table chooses above it. Mode 0 may go
   below it only by a row of the table with its measured KL in the ledger, never by a switch left unset. `test_accuracy`
   tries every model and mode.
-- **`--fast` holds for the whole process**: a model that gains a mode 0 takes it there. A CHANGELOG line each time.
+- **`--mode fast` holds for the whole process**: a model that gains a mode 0 takes it there. A CHANGELOG line each time.
 - **A mode is part of the context key and of a saved conversation's layout**, as Qwen4's is: a conversation saved in
   another mode is read again, not misread. A tag is added only where a model runs another mode than its default, so no
   context measured before is worked out again.
