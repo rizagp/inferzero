@@ -76,6 +76,9 @@
   also quantizes its output. By the code's count 10 launches a layer instead of 14 for a token, with H8 or without
   it, and 10 instead of 13 for a prompt chunk without H8. The weights are stored once either way, and the values are
   meant to be the same bit for bit (with H8 not run on a GPU yet). `ARC_DENSE_FOLD=0` turns it off.
+- **Fewer kernel launches in Spark-X2.6's generation**: by the code's count 11 a layer instead of 13 for a token, 10 where
+  the attention's gates have the type of q / k / v (Q6_K, Q8_0). Gate and up are one product, and the attention's merge
+  also gates and quantizes its output. The same switch, `ARC_DENSE_FOLD`; not run on a GPU yet.
 - **A wide XMX kernel for prompts without H8 on Alchemist cards** (`gemm_w8x`, `ARC_GEMM_W8X`): Nanbeige4.3's prompt
   products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
   A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),

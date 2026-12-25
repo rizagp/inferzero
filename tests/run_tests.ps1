@@ -411,6 +411,58 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
     Remove-Item -LiteralPath $tiny, $tref, "$tiny.v", "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
   }
 }
+# Spark-X2.6 on a small model of random weights (tools/make_tiny_spark.cpp; its window 64 keys, the prompt 160): the
+# folds of up to 8 rows bit for bit, where the heads' gates have a type of their own and where they have q / k / v's,
+# without H8 and with it; then the KL vs the f32 reference, slots, snapshots, on one GPU and on two shards
+if ($SkipGpu) { Skip "Spark-X2.6 on a small model" "-SkipGpu" }
+elseif (-not (Test-Path .\bin\make_tiny_spark.exe) -or -not (Test-Path .\bin\ref_forward.exe)) {
+  Skip "Spark-X2.6 on a small model" "bin\make_tiny_spark.exe or bin\ref_forward.exe not built"
+} else {
+  $tiny = Join-Path $env:TEMP ("inferzero_spark_{0}.gguf" -f $PID)
+  $tref = "$tiny.ref"
+  $tids = (@(1..160 | ForEach-Object { 3 + ($_ * 37) % 480 }) -join ",")
+  try {
+    Run-Exe .\bin\make_tiny_spark.exe @($tiny) | Out-Null
+    Run-Exe .\bin\make_tiny_spark.exe @("$tiny.g", "--mats-type", "Q6_K") | Out-Null
+    Make-Ref $tiny $tids $tref
+    $env:ARC_140T = "0"
+    foreach ($c in @(@($tiny, "0"), @("$tiny.g", "0"), @($tiny, "1"), @("$tiny.g", "1"))) {
+      $env:ARC_H8 = $c[1]
+      foreach ($v in @("0", "1")) {
+        $env:ARC_DENSE_FOLD = $v
+        Run-Exe .\bin\runz.exe @($c[0], "--tokens", $tids, "--n", "8", "--dump-logits", "$tiny.l$v") | Out-Null
+      }
+      Remove-Item Env:ARC_DENSE_FOLD
+      $same = (Test-Path "$tiny.l0") -and (Test-Path "$tiny.l1") -and
+        (Get-FileHash "$tiny.l0").Hash -eq (Get-FileHash "$tiny.l1").Hash
+      $what = $(if ($c[0] -eq $tiny) { "gates apart" } else { "gates with q / k / v" }) +
+        $(if ($c[1] -eq "1") { ", H8" })
+      Check "tiny Spark-X2.6, ${what}: fewer launches a token, bit for bit" $same "ARC_DENSE_FOLD=0 and 1"
+      Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item Env:ARC_140T, Env:ARC_H8
+    foreach ($g in @(1, 2)) {
+      $sp = @(); $at = ""
+      if ($g -eq 2) { $sp = @("--gpus", "2"); $env:ARC_TP_SIM = "1"; $at = ", two shards" }
+      foreach ($d in @(@("prompt"), @("token by token", "--kl-decode"))) {
+        $more = @($d | Select-Object -Skip 1)
+        $o = Run-Exe .\bin\runz.exe (@($tiny, "--tokens", $tids, "--n", "4", "--kl-ref", $tref) + $more + $sp)
+        $kl = Get-KL $o
+        Check "tiny Spark-X2.6${at}: KL, $($d[0])" ($null -ne $kl -and $kl -lt 0.015) "KL = $kl"
+      }
+      $o = Run-Exe .\bin\runz.exe (@($tiny, "--tokens", $tids, "--n", "9", "--slots-check") + $sp)
+      Check "tiny Spark-X2.6${at}: slots, a slot's memory counted" `
+        ($o -match "slots check: passed" -and $o -match "slot bytes: \d+ real, \d+ counted: OK") `
+        ([regex]::Match($o, "slot bytes: [^,]*, [^:]*: \w+").Value)
+      $o = Run-Exe .\bin\runz.exe (@($tiny, "--tokens", $tids, "--snap-test") + $sp)
+      Check "tiny Spark-X2.6${at}: snapshots bit for bit" `
+        ($script:exitCode -eq 0 -and $o -match "bit-identical" -and $o -notmatch "DIFFER|FAILED")
+    }
+  } finally {
+    Remove-Item Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_TP_SIM, Env:ARC_140T -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tiny, $tref, "$tiny.g", "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
+  }
+}
 # the spill budget (docs/spills.md): runz --spill-scan of each model in tests\spill_budget.txt found in the HF cache, on
 # this GPU; a new spilling form or one that spills more is listed, not failed (-AllowNone: a card
 # with no rows yet passes, its forms printed to add them)

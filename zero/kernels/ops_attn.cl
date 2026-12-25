@@ -2127,14 +2127,19 @@ __kernel void attn_combine(__global const float* part, int nsplit, int nh, __glo
 }
 
 #ifdef COMB_HD
-// attn_combine and attn_gate_quant -DGATE_NONE in one launch (a model without an output gate, dense_fold(); heads of
-// COMB_HD = 128 or 256 dims): a sub-group merges one superblock of 256 values, 16 dims a lane, and quantizes it. A
-// lane's shares of the splits (weights, sums over 16 at a time, reductions) are attn_combine's, so the values are its
+// attn_combine and attn_gate_quant -DGATE_NONE in one launch (a model without an output gate, dense_fold(); with
+// -DGATE_HEAD one gate value a head, row orow of `gate`, as attn_gate_quant takes it: out keeps the row ungated;
+// heads of COMB_HD = 128 or 256 dims): a sub-group merges one superblock of 256 values, 16 dims a lane, and quantizes
+// it. A lane's shares of the splits (weights, sums over 16 at a time, reductions) are attn_combine's, so the values are its
 // values bit for bit. K = nh * COMB_HD, a multiple of 256. grid (K / 16), local 16
 #define CQ_H (256 / COMB_HD)
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_combine_q(__global const float* part, int nsplit, int nh, __global float* out, int orow, int prow,
-                             int K, int M, __global char* aq, __global float* asc, __global ushort* absum, int act32) {
+                             int K, int M, __global char* aq, __global float* asc, __global ushort* absum, int act32
+#ifdef GATE_HEAD
+                             , __global const float* gate, int ldq
+#endif
+) {
   const int s = get_global_id(0) / SG, lane = get_sub_group_local_id(), hh = 16 * lane / COMB_HD;
   __global const float* p = part + ((size_t)prow * nsplit * nh + s * CQ_H) * (COMB_HD + 2);
   const size_t stride = (size_t)nh * (COMB_HD + 2);
@@ -2174,7 +2179,12 @@ __kernel void attn_combine_q(__global const float* part, int nsplit, int nh, __g
 #endif
   const float16 o = Ls > 0.0f ? acc / Ls : (float16)(0.0f);
   vstore16(o, 0, out + (size_t)orow * K + s * 256 + 16 * lane);
-  const float v[16] = {o.s0, o.s1, o.s2, o.s3, o.s4, o.s5, o.s6, o.s7, o.s8, o.s9, o.sa, o.sb, o.sc, o.sd, o.se, o.sf};
+  float v[16] = {o.s0, o.s1, o.s2, o.s3, o.s4, o.s5, o.s6, o.s7, o.s8, o.s9, o.sa, o.sb, o.sc, o.sd, o.se, o.sf};
+#ifdef GATE_HEAD
+  const float g = 1.0f + exp(-gate[(size_t)orow * ldq + s * CQ_H + hh]);
+#pragma unroll
+  for (int i = 0; i < 16; ++i) v[i] = v[i] / g;
+#endif
   quant_store16(v, s, orow, M, K, aq, asc, absum, act32);
 }
 #endif

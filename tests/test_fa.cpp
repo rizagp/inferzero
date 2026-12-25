@@ -263,15 +263,16 @@ int main(int argc, char** argv) {
   // without it (the row q | k | v | gate); with -DGATE_NONE and -DNO_QKNORM (Nanbeige4.3) q | k | v and q, k as they
   // come (their norms' weights must not be read: they stay random here). -DROPE_HALVES with -DGATE_HEAD (Spark-X, 256
   // dims): NeoX's halves in place of the pairs, over the whole head and over its first 64 dims. Last, the form without
-  // a gate or norms with q and K rotated in the int8 rows: -DQK8R (ARC_KV_QK8R, Nanbeige4.3's default; the float rows
-  // as before)
+  // a gate or norms, and the one with halves, with q and K rotated in the int8 rows: -DQK8R (ARC_KV_QK8R, Nanbeige4.3's
+  // default; the float rows as before)
   for (int HD : {128, 256}) {
     for (int ring = 0; ring < 2; ++ring) {
-      // (SB 2 / 1, the same with a gate of its own, with no gate or norms, and with halves and a gate a head; 8: QK8R)
-      for (int form = 0; form < 9; ++form) {
-        const bool rot = form == 8;
-        if (HD != 256 && form / 2 == 3) continue;
-        const int sb = rot || form % 2 ? 1 : 2, gs = rot ? 2 : form / 2;
+      // (SB 2 / 1, the same with a gate of its own, with no gate or norms, and with halves and a gate a head; 8, 9:
+      //  QK8R)
+      for (int form = 0; form < 10; ++form) {
+        const bool rot = form >= 8;
+        const int sb = rot || form % 2 ? 1 : 2, gs = rot ? form - 6 : form / 2;
+        if (HD != 256 && gs == 3) continue;
         const int Mr = 4, pos0 = 100, rs = 3, cap = ring ? 64 : 128, ldq = (2 * nh + 2 * nkv) * HD;
         const size_t qs = gs ? HD : 2 * HD, kvoff = (size_t)nh * qs;
         cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + " -DPREP_HD=" +
@@ -408,8 +409,9 @@ int main(int argc, char** argv) {
           printf("attn_prep PREP_HD %d %s %-4s SB %d %-9s RoPE on %3d q rel err %.2e, k %.2e, v %.2e, int8 %d off, "
                  "%d stray %s\n",
                  HD, gs == 3 ? "halves" : "NORM", ring ? "ring" : "flat", sb,
-                 rot ? "QK8R" : gs == 3 ? "gate head" : gs == 2 ? "no gate" : gs ? "gate own" : "q|gate", rope, eq, ek, ev, i8_bad,
-                 stray, ok ? "OK" : "FAIL");
+                 rot ? (gs == 3 ? "head QK8R" : "QK8R")
+                 : gs == 3 ? "gate head" : gs == 2 ? "no gate" : gs ? "gate own" : "q|gate", rope,
+                 eq, ek, ev, i8_bad, stray, ok ? "OK" : "FAIL");
           fails += !ok;
         }
       }
@@ -563,12 +565,16 @@ int main(int argc, char** argv) {
   }
   // attn_combine_q (dense_fold(): a model without an output gate) against attn_combine, then attn_gate_quant
   // -DGATE_NONE: the merged rows and the int8 rows, scales and sums byte for byte, with splits that hold no key (max
-  // -inf), 1 to 37 splits, a row's partials in any of 3 places; with H8's float copy of the rows (-DH8F) too
-  for (int hd : {128, 256, -128}) {
-    const bool h8f = hd < 0;
-    hd = std::abs(hd);
+  // -inf), 1 to 37 splits, a row's partials in any of 3 places; with H8's float copy of the rows (-DH8F) too;
+  // then with one gate value a head (-DGATE_HEAD, Spark-X), with that copy and without
+  struct CombCase { int hd; bool h8f, gate; };
+  for (const CombCase& c : {CombCase{128, false, false}, CombCase{256, false, false}, CombCase{128, true, false},
+                            CombCase{256, false, true}, CombCase{256, true, true}}) {
+    const int hd = c.hd;
+    const bool h8f = c.h8f;
     const size_t h8f_off = (size_t)3 * 6 * hd;  // (after the int8 rows: M x K)
-    cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -DGATE_NONE -DGATE_HD=" + std::to_string(hd) +
+    cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
+                                      (c.gate ? " -DGATE_HEAD" : " -DGATE_NONE") + " -DGATE_HD=" + std::to_string(hd) +
                                       " -DCOMB_HD=" + std::to_string(hd) +
                                       (h8f ? " -DH8F=" + std::to_string(h8f_off) : std::string()));
     cl_kernel kc = cl.kernel(pr, "attn_combine"), kg = cl.kernel(pr, "attn_gate_quant");
@@ -581,21 +587,26 @@ int main(int argc, char** argv) {
         part[r * (hd + 2)] = r % 7 == 3 && ns > 1 ? -INFINITY : 3.0f * nd(rng);
         part[r * (hd + 2) + 1] = 0.5f + std::fabs(nd(rng));
       }
-      cl_mem bp = cl.buffer(CL_MEM_READ_ONLY, part.size() * 4, part.data()), none = bp;
+      const int ldg = heads + 10;
+      std::vector<float> gv((size_t)M * ldg);
+      for (auto& x : gv) x = nd(rng);
+      cl_mem bp = cl.buffer(CL_MEM_READ_ONLY, part.size() * 4, part.data());
+      cl_mem bg = cl.buffer(CL_MEM_READ_ONLY, gv.size() * 4, gv.data());
       std::vector<uint8_t> z((size_t)M * K * (h8f ? 5 : 4), 0), res[2][4];
       for (int v = 0; v < 2; ++v) {
         cl_mem bs[4];  // (the merged rows, aq, asc, absum)
         for (cl_mem& x : bs) x = cl.buffer(CL_MEM_READ_WRITE, z.size(), z.data());
-        int nss = ns, nn = heads, h = hd, KK = K, MM = M, ld = 0, a32 = 1;
+        int nss = ns, nn = heads, h = hd, KK = K, MM = M, ld = ldg, a32 = 1;
         for (int row = 0; row < M; ++row) {
           int prow = (row + 1) % M;
-          if (v) set_args(kq, 0, bp, nss, nn, bs[0], row, prow, KK, MM, bs[1], bs[2], bs[3], a32);
+          if (v && c.gate) set_args(kq, 0, bp, nss, nn, bs[0], row, prow, KK, MM, bs[1], bs[2], bs[3], a32, bg, ld);
+          else if (v) set_args(kq, 0, bp, nss, nn, bs[0], row, prow, KK, MM, bs[1], bs[2], bs[3], a32);
           else set_args(kc, 0, bp, nss, nn, bs[0], row, h, prow);
           size_t g = v ? (size_t)K / 16 : (size_t)K, l = v ? 16 : 64;
           CL_CHECK(clEnqueueNDRangeKernel(cl.queue, v ? kq : kc, 1, nullptr, &g, &l, 0, nullptr, nullptr));
         }
         if (!v) {
-          set_args(kg, 0, bs[0], none, ld, KK, MM, MM, bs[1], bs[2], bs[3], a32);
+          set_args(kg, 0, bs[0], bg, ld, KK, MM, MM, bs[1], bs[2], bs[3], a32);
           size_t gws[2] = {256, (size_t)M}, lws[2] = {256, 1};
           CL_CHECK(clEnqueueNDRangeKernel(cl.queue, kg, 2, nullptr, gws, lws, 0, nullptr, nullptr));
         }
@@ -609,10 +620,11 @@ int main(int argc, char** argv) {
       for (uint8_t c : res[0][1]) nz += c != 0;
       bool ok = nz > (size_t)M * K / 2;
       for (int x = 0; x < 4; ++x) ok = ok && res[0][x] == res[1][x];
-      printf("attn_combine_q HD %d%s, %d splits: %s\n", hd, h8f ? " with H8F" : "", ns,
+      printf("attn_combine_q HD %d%s%s, %d splits: %s\n", hd, c.gate ? " GATE_HEAD" : "", h8f ? " with H8F" : "", ns,
              ok ? "byte for byte the two launches', OK" : "FAIL");
       fails += !ok;
       clReleaseMemObject(bp);
+      clReleaseMemObject(bg);
     }
   }
   // attn_gate_quant -DGATE_HEAD (one gate value a head, Spark-X; 256-dim heads): against -DGATE_SEP with that value in

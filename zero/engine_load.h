@@ -781,13 +781,15 @@
     return m;
   }
   // whether matrices can be loaded as views of one stack: one type and row length, every view starting at a multiple
-  // of 64 rows (the block reads' alignment, IQ3_S's pairs of planes)
+  // of 64 rows (the block reads' alignment, IQ3_S's pairs of planes), the rows a multiple of 16
   bool can_view(std::initializer_list<std::string> names) {
     if (hp.n_embd_file) return false;  // (padded one by one, load_w_pad)
     const GgufTensor& t0 = mat(T(*names.begin()));
+    uint64_t row = 0;
     for (const std::string& n : names) {
       const GgufTensor& t = mat(T(n));
-      if (t.type != t0.type || t.dims[0] != t0.dims[0] || t.dims[0] % 256 || t.dims[1] % 64) return false;
+      if (t.type != t0.type || t.dims[0] != t0.dims[0] || t.dims[0] % 256 || t.dims[1] % 16 || row % 64) return false;
+      row += t.dims[1];
     }
     return true;
   }
@@ -1372,7 +1374,7 @@
           expect(L.up, hp.n_ff, hp.n_embd, p + "ffn_up.weight");
           expect(L.down, hp.n_embd, hp.n_ff, p + "ffn_down.weight");
         }
-      } else if ((hp.qwen3 || dense_stack() ||
+      } else if ((hp.qwen3 || (dense_stack() && !ffn_gelu_fused()) ||  // (that form reads gate and up apart)
                   (float_type(f_.get(p + "ffn_gate.weight").type) && !getenv("ARC_NO_GU_FLT"))) &&
                  f_.get(p + "ffn_gate.weight").type == f_.get(p + "ffn_up.weight").type) {
         L.gate = load_w_stack({p + "ffn_gate.weight", p + "ffn_up.weight"});  // (rows [gate | up], L.up empty: layer_ffn)

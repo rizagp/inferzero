@@ -1,8 +1,8 @@
 # inferzero setup: everything needed on this laptop, in one command. Safe to run again: done steps are skipped.
 #
 #   setup                        check the requirements, build, choose models to download, connect Pi
-#   setup -Models 27b,4b         download these without asking (27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b spark
-#                                flash 9b 4b g12 g31 e4b whisper asr, all, none)
+#   setup -Models 27b,4b         download these without asking (27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b
+#                                spark flash 9b 4b g12 g31 e4b whisper asr, all, none)
 #   setup -Tests                 also build the test tools and run the regression tests (needs the 4B model)
 #   setup -NoPi                  leave Pi alone
 #   setup -Yes                   do not ask (the downloads of the models given with -Models)
@@ -28,8 +28,8 @@ setup: everything inferzero needs on this laptop, in one command. Safe to run ag
 
 USAGE
   setup                          check, build, ask which models to download, connect Pi
-  setup -Models 27b,4b           download these without asking: 27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b spark
-                                 flash 9b 4b g12 g31 e4b, whisper asr (speech to text), or all / none
+  setup -Models 27b,4b           download these without asking: 27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b
+                                 spark flash 9b 4b g12 g31 e4b, whisper asr (speech to text), or all / none
   setup -Tests                   also build the test tools and run the regression tests (needs the 4B model)
   setup -NoPi                    leave Pi alone
   setup -Yes                     do not ask: downloads go ahead (with -Models: those models;
@@ -241,8 +241,8 @@ if ($Models) {
     foreach ($k in $Models) {
       Test-Removed $k
       if (-not ($catalog | Where-Object { $_.key -eq $k })) {
-        Bad "unknown model '$k'" ("use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b spark flash 9b 4b g12 g31 e4b " +
-          "whisper asr, all or none")
+        Bad "unknown model '$k'" ("use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b spark flash 9b 4b g12 g31 " +
+          "e4b whisper asr, all or none")
       }
     }
     $want = $Models
@@ -253,8 +253,8 @@ if ($Models) {
   foreach ($k in $want) {
     Test-Removed $k
     if (-not ($catalog | Where-Object { $_.key -eq $k })) {
-      Bad "unknown model '$k'" ("use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b spark flash 9b 4b g12 g31 e4b " +
-        "whisper asr")
+      Bad "unknown model '$k'" ("use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron nb3b spark flash 9b 4b g12 g31 " +
+        "e4b whisper asr")
     }
   }
 }

@@ -2811,16 +2811,20 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // for all of them; otherwise (few q heads per kv head) rows go one by one through attn_decode, whose head slices
   // share the reads through L1.
   void attn_decode_rows(const char* name, Layer& L, int cap, int nkv, int hpg, int hd, int pos0, int T, int win,
-                        int n_q_heads = 0, int a_out = -1, int Mp = 0) {
-    // (a_out >= 0: a model without an output gate, dense_fold(): each row's merge also quantizes it for the output
-    //  product (rows Mp, act32 a_out), attn_combine_q in place of attn_combine and attn_gate_quant)
+                        int n_q_heads = 0, int a_out = -1, int Mp = 0, cl_mem gate = nullptr, int ldg = 0) {
+    // (a_out >= 0: a model without an output gate or with one value a head, dense_fold(): each row's merge also gates
+    //  and quantizes it for the output product (rows Mp, act32 a_out; the gates' rows ldg apart), attn_combine_q in
+    //  place of attn_combine and attn_gate_quant)
     auto merge = [&](int ns, int nn, int row, int prow) {
       const bool q = a_out >= 0;
       int hdd = hd, K = nn * hd, M = Mp, a32 = a_out;
+      const bool hg = hp.attn_gate == gemm::AttnGate::Head;
       if (q && !k_attn_combq_)
-        k_attn_combq_ = kernel("ops", h8f_defs_ + " -DCOMB_HD=" + std::to_string(hd), "attn_combine_q");
+        k_attn_combq_ = kernel("ops", h8f_defs_ + (hg ? gate_defs_ : "") + " -DCOMB_HD=" + std::to_string(hd),
+                               "attn_combine_q");
       cl_kernel k = q ? k_attn_combq_ : k_attn_comb_;
-      if (q) set_args(k, 0, apart_, ns, nn, o_, row, prow, K, M, aq_, asc_, absum_, a32);
+      if (q && hg) set_args(k, 0, apart_, ns, nn, o_, row, prow, K, M, aq_, asc_, absum_, a32, gate, ldg);
+      else if (q) set_args(k, 0, apart_, ns, nn, o_, row, prow, K, M, aq_, asc_, absum_, a32);
       else set_args(k, 0, apart_, ns, nn, o_, row, hdd, prow);
       size_t g1 = q ? (size_t)K / 16 : (size_t)K, l1 = q ? 16 : 64;
       launch_bytes(attn_comb_bytes(hd, nn, ns));

@@ -846,12 +846,13 @@
     // (without q / k norms, attn_prep -DNO_QKNORM: the weights a stand-in, never read)
     const cl_mem qnw = hp.qk_norm ? L.q_norm : qsc_, knw = hp.qk_norm ? L.k_norm : qsc_;
     // (q, k, v stacked: float weights, dense_fold(), see load_attn; a gate of its own after them)
-    if (const GpuWeight* s = !L.wk.N ? &L.wq : takes_stack(L.wqs, T) ? &L.wqs : nullptr) {
+    if (const GpuWeight* s = takes_stack(L.wqs, T) ? &L.wqs : !L.wk.N ? &L.wq : nullptr) {
       const bool v_apart = L.wv.N && s->N == qn + nkv * hd;  // (of another type than q and k)
+      const bool gate_in = own_gate && s->N == ldq;          // (Spark-X's gates in the stack)
       if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      linear(v_apart ? "gemm_qk" : "gemm_qkv", *s, Mp, big_, ldq, 0, false, a_in);
+      linear(v_apart ? "gemm_qk" : gate_in ? "gemm_qkvg" : "gemm_qkv", *s, Mp, big_, ldq, 0, false, a_in);
       if (v_apart) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
-      if (own_gate) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
+      if (own_gate && !gate_in) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
       if (!hp.streams()) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
@@ -932,7 +933,11 @@
     // (attn_ps whose work-group the built kernel cannot take: its keys go off, and the chunk takes the next route)
     cl_kernel kps = ar == gemm::AttnRoute::Ps ? attn_ps_kernel(hd) : nullptr;
     if (ar == gemm::AttnRoute::Ps && !kps) ar = attn_route(qsa, T, pos);
-    bool gated = false;  // (the attention gated and quantized its output itself: the plan's fgate)
+    // (a gate of its own: its columns after k and v, attn_gate_quant -DGATE_SEP; none: -DGATE_NONE reads no gate)
+    //  (-DGATE_HEAD: a value a head, a split's shard from its first q-head on)
+    const int gq0 = hp.attn_gate == gemm::AttnGate::Head ? tp_q0() : 0;
+    const cl_mem gsrc = own_gate ? from(big_, (size_t)(qn + 2 * nkv * hd + gq0) * 4) : big_;
+    bool gated = false;  // (the attention gated and quantized its output itself: the plan's fgate, or its merge)
     if (!batch_.empty()) {
       // (done above, per sequence)
     } else if (ar == gemm::AttnRoute::Fa && L.qr > 0) {
@@ -950,7 +955,8 @@
       // sub-groups, then merge
       attn_note(ar, T, "up to 8 rows");
       gated = dense_fold() && v4r_opt().empty() && wide_rows(T);
-      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos, T, lwin, 0, gated ? act32_for(true) : -1, Mp);
+      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos, T, lwin, 0, gated ? act32_for(true) : -1, Mp, gsrc,
+                       ldq);
     } else if (ar == gemm::AttnRoute::Ps) {
       // long prompts: head dims split over sub-groups (attn_ps; one scale per row: bit-identical to attn_q8)
       attn_note(ar, T, "past its start");
@@ -993,10 +999,6 @@
       run("attention", k_attn_, 3, gws, lws);
     }
     const int a_out = act32_for(true);
-    // (a gate of its own: its columns after k and v, attn_gate_quant -DGATE_SEP; none: -DGATE_NONE reads no gate)
-    //  (-DGATE_HEAD: a value a head, a split's shard from its first q-head on)
-    const int gq0 = hp.attn_gate == gemm::AttnGate::Head ? tp_q0() : 0;
-    const cl_mem gsrc = own_gate ? from(big_, (size_t)(qn + 2 * nkv * hd + gq0) * 4) : big_;
     // (ARC_H8_OUT: the gate rotates its rows for wo, engine_h8.h; the sized prep's heads and gates only with
     //  ARC_H8_OUT=1, not by the kind's default: not measured, 2026-12-24)
     if (!hp.streams() && (!sized || h8_out_asked()) && h8_out_ok(L.wo, nh * hd, Mp, T)) {
@@ -1009,7 +1011,7 @@
       block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
       return;
     }
-    if (!gated) {  // (attn_fa -DFA_FGATE did it: the plan's fgate)
+    if (!gated) {  // (attn_fa -DFA_FGATE or attn_combine_q did it)
       int K = nh * hd;
       set_args(k_attn_gate_, 0, o_, gsrc, ldq, K, Mp, T, aq_, asc_, absum_, a_out);
       size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};

@@ -58,7 +58,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 | NemoChonk | measure: both passes in one launch | today's (`--mode fast`: one int8 pass), its KL to be measured | today's form |
 | Inkling 2 | today's form (97.8-98.5 %) | new: the one-scale tile for its experts | today's form where it reads 98 %, else no H8 |
 | Qwen3 dense (text) | measure: one int8 pass (72 tokens: KL 0.0064 prompt, 0.0093 decode; a 2K prompt 901 -> 1,376 tok/s) | the same | today's form (two passes) |
-| Spark-X | with its merge, from its own measurements | the same | the same |
+| Spark-X | measure: H8 on all, with q and K rotated (`ARC_KV_QK8R=1`) and without | the fastest of the forms measured | measure: H8 on gate and up only (`ARC_H8_PARTS=2`), the head on one pass and on two (`ARC_HEAD_Q2=1`), no H8 |
 | Glimmer, Gemma 4, DeepSeek | today's form | after the ones above | today's form |
 
 What is known of the rows:

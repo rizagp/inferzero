@@ -69,8 +69,10 @@
   //    load_weights). With H8, whose rotation and fused forms want them apart, the prompt's products read views of the
   //    stack (Layer::wqs, gus) and up to 8 rows run it whole: stored once;
   //  - up to 8 rows: the attention's merge also quantizes the row for the output product (attn_decode_rows).
-  // One token 14 -> 10 launches a layer, a prompt chunk without H8 13 -> 10
-  bool dense_fold() const { return hp.arch == "nanbeige" && env01("ARC_DENSE_FOLD") != 0; }
+  // One token 14 -> 10 launches a layer, a prompt chunk without H8 13 -> 10.
+  // Spark-X2.6 too, whose file has q, k and v in one matrix: the gate a head joins them for up to 8 rows where it has
+  // their type (Q8_0, Q6_K, half of Q5_K_M's layers), and the merge gates the row. One token 13 -> 11, or 10
+  bool dense_fold() const { return (hp.arch == "nanbeige" || hp.arch == "spark2_5") && env01("ARC_DENSE_FOLD") != 0; }
   // the stack alone, for every product; else, with H8, the stack and its views (load_w_stack's parts)
   bool dense_stack() const { return dense_fold() && !h8_; }
   // a pass of up to 8 rows takes the stack `s` in place of its parts (not from host memory, whose GEMVs run in pieces

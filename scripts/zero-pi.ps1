@@ -6,8 +6,8 @@
 #   zero-pi                          the running / last model (the first time: choose from the list)
 #   zero-pi --pick                   choose from the list
 #   zero-pi 35b  /  zero-pi -Model swift   a shortcut (27b 35b 35b-s 35b-m 35b-mtp qwen4 inkling glimmer nemotron
-#                                   nb3b spark flash 9b 4b g12 e4b g26 g31, with -mtp / -vision / -std / -nodf / -df for a
-#                                   variant) or part of a model's name
+#                                   nb3b spark flash 9b 4b g12 e4b g26 g31, with -mtp / -vision / -std / -nodf / -df
+#                                   for a variant) or part of a model's name
 #   zero-pi -c  /  zero-pi -r         continue the last Pi session in this folder / choose one (Pi's options)
 #   zero-pi --think off              no reasoning (fastest answers); also minimal / low (default) / medium / high /
 #                                   xhigh / max

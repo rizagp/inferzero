@@ -4,10 +4,10 @@
 #                                     (and %USERPROFILE%\.inferzero\models), listed by its full name; Enter keeps the
 #                                     running one. Waits until the server is ready.
 #   zero-server start -Model 27b       the same without asking: a shortcut (27b 35b 35b-s 35b-mtp qwen4 inkling
-#                                     glimmer nemotron nb3b spark flash 9b 4b g12 e4b g26 g31, with -mtp / -vision / -std /
-#                                     -nodf / -df for a variant), a model id, part of a model's name (e.g. swift) or a
-#                                     path to a .gguf file
-#        [-SessionCacheGb N]          save conversations to disk when switching (N GB, all models together; default 8, 0 = off)
+#                                     glimmer nemotron nb3b spark flash 9b 4b g12 e4b g26 g31, with -mtp / -vision /
+#                                     -std / -nodf / -df for a variant), a model id, part of a model's name (e.g.
+#                                     swift) or a path to a .gguf file [-SessionCacheGb N] save conversations to disk
+#                                     when switching (N GB, all models together; default 8, 0 = off)
 #        [-Vision on|off]             image / audio encoders (default on; off: no mmproj, more context)
 #        [-Ctx N|auto] [-Chunk N] [-NoMtp]  context (default: auto, the largest that fits the GPU memory),
 #                                     prompt chunk size, no speculative decoding
@@ -502,8 +502,8 @@ clients. Options take one dash or two, any case.
   zero-server logs [-Follow]        the server's log                    zero-server doctor    a check to paste into a bug report
   zero-server model-dirs [-Add D] [-Remove D]   the folders searched for models (with the Hugging Face cache)
   zero-server version [-Check]      this package, and whether a newer one is out
-  zero-server pull <keys>           download models: 4b 9b 35b 27b qwen4 inkling glimmer nemotron nb3b spark flash g12 g31
-                                    e4b asr whisper (pull alone lists them)
+  zero-server pull <keys>           download models: 4b 9b 35b 27b qwen4 inkling glimmer nemotron nb3b spark flash g12
+                                    g31 e4b asr whisper (pull alone lists them)
   zero-server presets               the saved presets;  save-preset -Preset <name> [options] saves one
   zero-server clear-cache           delete saved conversations;  record / record-stop / record-status: meetings
 

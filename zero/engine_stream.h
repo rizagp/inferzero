@@ -1719,8 +1719,13 @@
       const bool stack2 = !stack && dense_stack() && !hp.n_embd_file && qk;
       const std::string nq = p + "attn_q.weight", nk = p + "attn_k.weight", nv = p + "attn_v.weight";
       {
+        const std::string nqkv = p + "attn_qkv.weight", ng = p + "attn_gate.weight";
         if (fused) {
-          L.wq = load_w(p + "attn_qkv.weight");
+          // (dense_fold(): a head's gate, one row, with them for up to 8 rows where it has their type)
+          if (hp.attn_gate == gemm::AttnGate::Head && dense_fold() && can_view({nqkv, ng}))
+            L.wqs = load_w_stack({nqkv, ng}, {&L.wq, &L.wg});
+          else
+            L.wq = load_w(nqkv);
           expect(L.wq, (hp.n_head + 2 * hp.n_head_kv) * hp.head_dim, hp.n_embd, p + "attn_qkv.weight");
         } else if (stack) {
           L.wq = load_w_stack({p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"});
@@ -1744,7 +1749,7 @@
           L.wg = load_w(p + "attn_gate.weight");
           expect(L.wg, hp.n_head * hp.head_dim, hp.n_embd, p + "attn_gate.weight");
         } else if (hp.attn_gate == gemm::AttnGate::Head) {  // (one row a head; a split's shard holds every head's)
-          L.wg = load_w(p + "attn_gate.weight");
+          if (!L.wg.N) L.wg = load_w(ng);
           expect(L.wg, tp_on() ? tpg_.nh : hp.n_head, hp.n_embd, p + "attn_gate.weight");
         }
         expect(L.wq, -1, hp.n_embd, p + "attn_q.weight");
