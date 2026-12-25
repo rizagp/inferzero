@@ -18,6 +18,12 @@
 #include <string>
 #include <vector>
 
+// (every build with the engine's options for this GPU: -DNO_SG8 where it has no 8-lane sub-groups (Xe2 / Xe3), as
+//  zero/engine_setup.h: ops.cl's gdn_recur does not build there without it)
+static cl_program build(ClRt& cl, const std::string& src, const std::string& opts) {
+  return cl.build(src, opts + (cl.sg8 ? "" : " -DNO_SG8"));
+}
+
 static double rel_err(const std::vector<float>& a, const std::vector<double>& b) {
   double num = 0, den = 0;
   for (size_t i = 0; i < a.size(); ++i) { num += (a[i] - b[i]) * (a[i] - b[i]); den += b[i] * b[i]; }
@@ -119,7 +125,7 @@ int main(int argc, char** argv) {
       const int gq = 2;
       std::vector<float> o_g;
       {
-        cl_kernel k = cl.kernel(cl.build(src, base + " -DFA_G -DGQ=" + std::to_string(gq)), "attn_fa_g");
+        cl_kernel k = cl.kernel(build(cl, src, base + " -DFA_G -DGQ=" + std::to_string(gq)), "attn_fa_g");
         int MM = M;
         set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w, nlo, nhi);
         size_t gws[3] = {16, (size_t)(nh / gq), (size_t)M}, lws[3] = {16, 1, 1};
@@ -128,7 +134,8 @@ int main(int argc, char** argv) {
         check("attn_fa_g", o_g, nullptr);
       }
       {  // FA_ROWS 4
-        cl_kernel k = cl.kernel(cl.build(src, base + " -DFA_G -DGQ=" + std::to_string(gq) + " -DFA_ROWS=4"), "attn_fa_g");
+        const std::string o = base + " -DFA_G -DGQ=" + std::to_string(gq) + " -DFA_ROWS=4";
+        cl_kernel k = cl.kernel(build(cl, src, o), "attn_fa_g");
         int MM = M;
         set_args(k, 0, bq, bk, bv, cp, nn, nk, pp, MM, bo, w, nlo, nhi);
         size_t gws[3] = {16, (size_t)(nh / gq), (size_t)M}, lws[3] = {16, 1, 4};
@@ -138,7 +145,7 @@ int main(int argc, char** argv) {
       {  // FA_SPLIT + attn_fa_gc, the first 8 rows
         const int n = 8, last = pos0 + n - 1, lo0 = win > 0 ? std::max(0, pos0 - win + 1) : 0;
         const int nb = last / 16 - lo0 / 16 + 1, ns = std::min(64, (nb + 7) / 8);
-        cl_program pr = cl.build(src, base + " -DFA_G -DFA_SPLIT -DGQ=" + std::to_string(gq));
+        cl_program pr = build(cl, src, base + " -DFA_G -DFA_SPLIT -DGQ=" + std::to_string(gq));
         cl_mem part = cl.buffer(CL_MEM_READ_WRITE, (size_t)n * nh * 64 * (HD + 2) * 4);
         cl_kernel k = cl.kernel(pr, "attn_fa_g");
         int MM = n, sg = ns;
@@ -154,7 +161,8 @@ int main(int argc, char** argv) {
       // attn_fa_gh: 4 output dims per lane (head 128: 2 sub-groups, head 256: 4)
       const int fs = HD / 64, gd = HD / fs / 16, gr = std::clamp(64 / (hpg * gd), 1, 4);
       for (int kb : {1, 2}) {
-        cl_kernel k = cl.kernel(cl.build(src, base + " -DFA_GH -DHPG=" + std::to_string(hpg) + " -DFS=" + std::to_string(fs) +
+        cl_kernel k = cl.kernel(build(cl, src, base + " -DFA_GH -DHPG=" + std::to_string(hpg) + " -DFS=" +
+                                std::to_string(fs) +
                                                   " -DGR=" + std::to_string(gr) + " -DKB=" + std::to_string(kb)),
                                 "attn_fa_gh");
         int MM = M;
@@ -180,7 +188,7 @@ int main(int argc, char** argv) {
     for (auto& x : qkv) x = nd(rng);
     for (auto& x : qn) x = 1.0f + 0.3f * nd(rng);
     for (auto& x : kn) x = 1.0f + 0.3f * nd(rng);
-    cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable -DHD=128 -DSB=2") +
+    cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable -DHD=128 -DSB=2") +
                                       (pairs ? " -DNO_QKNORM -DROPE_NORM" : "") + (form.table ? " -DRT_TABLE" : ""));
     cl_mem bqkv = cl.buffer(CL_MEM_READ_ONLY, qkv.size() * 4, qkv.data());
     cl_mem bqn = cl.buffer(CL_MEM_READ_ONLY, qn.size() * 4, qn.data()), bkn = cl.buffer(CL_MEM_READ_ONLY, kn.size() * 4, kn.data());
@@ -275,7 +283,7 @@ int main(int argc, char** argv) {
         if (HD != 256 && gs == 3) continue;
         const int Mr = 4, pos0 = 100, rs = 3, cap = ring ? 64 : 128, ldq = (2 * nh + 2 * nkv) * HD;
         const size_t qs = gs ? HD : 2 * HD, kvoff = (size_t)nh * qs;
-        cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + " -DPREP_HD=" +
+        cl_program pr = build(cl, src, "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + " -DPREP_HD=" +
                                           std::to_string(HD) + (gs == 3 ? " -DROPE_HALVES" : " -DROPE_NORM") +
                                           (ring ? " -DPREP_RING" : "") +
                                           (gs == 3   ? " -DGATE_HEAD -DNO_QKNORM"
@@ -430,8 +438,8 @@ int main(int argc, char** argv) {
       for (int ring = 0; ring < (c.defs.empty() ? 1 : 2); ++ring) {
         const std::string o = "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + c.defs +
                               (c.table ? " -DROPE_TAB" : "") + (ring ? " -DPREP_RING" : "");
-        cl_kernel ks[2] = {cl.kernel(cl.build(src, o), "attn_prep"),
-                           cl.kernel(cl.build(src, o + " -DKV_BLK"), "attn_prep")};
+        cl_kernel ks[2] = {cl.kernel(build(cl, src, o), "attn_prep"),
+                           cl.kernel(build(cl, src, o + " -DKV_BLK"), "attn_prep")};
         const int HD = c.hd, cap = 128, ldq = (2 * nh + 2 * nkv) * HD + nh;
         for (auto [p0, T] : {std::pair{32, 48}, {37, 60}, {0, 16}, {35, 20}, {16, 41}, {ring ? 230 : 70, 57}}) {
           const int nrot = c.defs.empty() ? 64 : HD;
@@ -505,7 +513,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> out[3][3];
     for (int v = 0; v < 3; ++v) {  // (128 interleaved, 256, 128 a gate of its own)
       const std::vector<float>& qq = v == 0 ? q128 : v == 1 ? q256 : gsep;
-      cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
+      cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
                                         (v == 0 ? " -DGATE_HD=128" : v == 2 ? " -DGATE_HD=128 -DGATE_SEP" : ""));
       cl_kernel k = cl.kernel(pr, "attn_gate_quant");
       std::vector<uint8_t> z((size_t)M * K * 4, 0);
@@ -541,7 +549,7 @@ int main(int argc, char** argv) {
     cl_mem bg = cl.buffer(CL_MEM_READ_ONLY, g40.size() * 4, g40.data());
     std::vector<uint8_t> out[2][3];
     for (int v = 0; v < 2; ++v) {
-      cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=128") +
+      cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=128") +
                                         (v ? " -DGATE_NONE" : " -DGATE_SEP"));
       cl_kernel k = cl.kernel(pr, "attn_gate_quant");
       std::vector<uint8_t> z((size_t)M * K * 4, 0);
@@ -573,7 +581,7 @@ int main(int argc, char** argv) {
     const int hd = c.hd;
     const bool h8f = c.h8f;
     const size_t h8f_off = (size_t)3 * 6 * hd;  // (after the int8 rows: M x K)
-    cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
+    cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable") +
                                       (c.gate ? " -DGATE_HEAD" : " -DGATE_NONE") + " -DGATE_HD=" + std::to_string(hd) +
                                       " -DCOMB_HD=" + std::to_string(hd) +
                                       (h8f ? " -DH8F=" + std::to_string(h8f_off) : std::string()));
@@ -641,7 +649,7 @@ int main(int argc, char** argv) {
     for (int v = 0; v < 2; ++v) {
       const std::vector<float>& g = v ? gh : gs;
       cl_mem bg = cl.buffer(CL_MEM_READ_ONLY, g.size() * 4, g.data());
-      cl_program pr = cl.build(src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=256") +
+      cl_program pr = build(cl, src, std::string("-cl-std=CL3.0 -cl-mad-enable -DGATE_HD=256") +
                                         (v ? " -DGATE_HEAD" : " -DGATE_SEP"));
       cl_kernel k = cl.kernel(pr, "attn_gate_quant");
       std::vector<uint8_t> z((size_t)M * K * 4, 0);
@@ -699,8 +707,8 @@ int main(int argc, char** argv) {
     };
     const std::string o8 = "-cl-std=CL3.0 -cl-mad-enable -DHD=128 -DHPG=" + std::to_string(hpg) + " -DSB=1 -DHS=" +
                            std::to_string(hs);
-    cl_kernel kq8 = cl.kernel(cl.build(src, o8 + " -DTPW=" + std::to_string(tpw)), "attn_q8");
-    cl_kernel kcomb = cl.kernel(cl.build(src, "-cl-std=CL3.0 -cl-mad-enable"), "attn_combine");
+    cl_kernel kq8 = cl.kernel(build(cl, src, o8 + " -DTPW=" + std::to_string(tpw)), "attn_q8");
+    cl_kernel kcomb = cl.kernel(build(cl, src, "-cl-std=CL3.0 -cl-mad-enable"), "attn_combine");
     const size_t apart_n = (size_t)4 * 512 * nh * (HD + 2);
     cl_mem bpart = cl.buffer(CL_MEM_READ_WRITE, apart_n * 4);
     int bad_ring = 0, bad_ref = 0, steps = 0;
@@ -738,7 +746,7 @@ int main(int argc, char** argv) {
         } else {  // (attn_decode_rows at 16 * nsp >= 128: attn_split over up to 4 rows, attn_combine a row)
           int dt = 1;
           while (dt < T && dt < 4 && 16 * nsp * dt * 2 <= 512) dt *= 2;
-          cl_kernel ksp = cl.kernel(cl.build(src, o8 + " -DTPW=" + std::to_string(dt)), "attn_split");
+          cl_kernel ksp = cl.kernel(build(cl, src, o8 + " -DTPW=" + std::to_string(dt)), "attn_split");
           const int lsz = 16 * nsp * dt, plast = p0 + T - 1, lo = std::max(0, p0 - win + 1);
           int S = 256;
           while (S > 32 && ((plast - lo / S * S) / S + 1) * nkv * (lsz / 16) < 512) S /= 2;
@@ -807,7 +815,7 @@ int main(int argc, char** argv) {
     const int causal = form == 1, KVW = NKV * HD;
     const std::string defs = spark ? " -DDFL_HD=256 -DDFL_NO_QKNORM -DDFL_BLOCK_WIN" : "";
     const std::string base = "-cl-std=CL3.0 -cl-mad-enable", heads = spark ? "1" : std::to_string(G);
-    cl_program pr = cl.build(src, base + defs), pt = cl.build(src, base + " -DDFT_G=" + heads + defs);
+    cl_program pr = build(cl, src, base + defs), pt = build(cl, src, base + " -DDFT_G=" + heads + defs);
     auto rnd = [&](size_t n, float s) {
       std::vector<float> v(n);
       for (auto& x : v) x = nd(rng) * s;
