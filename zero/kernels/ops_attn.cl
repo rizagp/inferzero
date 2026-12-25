@@ -2130,8 +2130,8 @@ __kernel void attn_combine(__global const float* part, int nsplit, int nh, __glo
 // attn_combine and attn_gate_quant -DGATE_NONE in one launch (a model without an output gate, dense_fold(); with
 // -DGATE_HEAD one gate value a head, row orow of `gate`, as attn_gate_quant takes it: out keeps the row ungated;
 // heads of COMB_HD = 128 or 256 dims): a sub-group merges one superblock of 256 values, 16 dims a lane, and quantizes
-// it. A lane's shares of the splits (weights, sums over 16 at a time, reductions) are attn_combine's, so the values are its
-// values bit for bit. K = nh * COMB_HD, a multiple of 256. grid (K / 16), local 16
+// it. A lane's shares of the splits (weights, sums over 16 at a time, reductions) are attn_combine's, so the values
+// are its values bit for bit. K = nh * COMB_HD, a multiple of 256. grid (K / 16), local 16
 #define CQ_H (256 / COMB_HD)
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_combine_q(__global const float* part, int nsplit, int nh, __global float* out, int orow, int prow,

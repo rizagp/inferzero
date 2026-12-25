@@ -6,8 +6,8 @@
 #   zero-server start -Model 27b       the same without asking: a shortcut (27b 35b 35b-s 35b-mtp qwen4 inkling
 #                                     glimmer nemotron nb3b spark flash 9b 4b g12 e4b g26 g31, with -mtp / -vision /
 #                                     -std / -nodf / -df for a variant), a model id, part of a model's name (e.g.
-#                                     swift) or a path to a .gguf file [-SessionCacheGb N] save conversations to disk
-#                                     when switching (N GB, all models together; default 8, 0 = off)
+#                                     swift) or a path to a .gguf file
+#        [-SessionCacheGb N]          save conversations to disk when switching (N GB, all models together; default 8, 0 = off)
 #        [-Vision on|off]             image / audio encoders (default on; off: no mmproj, more context)
 #        [-Ctx N|auto] [-Chunk N] [-NoMtp]  context (default: auto, the largest that fits the GPU memory),
 #                                     prompt chunk size, no speculative decoding
