@@ -9,7 +9,7 @@
 //
 // ARC_GEMM_W8X: unset, on discrete 8-lane cards for Nanbeige (the other models as before until a card measures it),
 // where it equals DP4a bit for bit and beats it by 3 % on a model-sized product, both seen at start; 0 off; 1 every
-// model on any 8-lane GPU with DPAS, without the timing; 16 the same with 16 tokens x 32 columns a sub-group in place of
+// model on any 8-lane GPU with DPAS, without the timing; 16 the same with 16 tokens x 32 columns a sub-group, not
 // 32 x 16 (for an A B on a card). Whatever the switch, a layout that differs from DP4a stays on DP4a.
 // With ARC_XMX_TRY=2 / 3 and ARC_GEMM_W8X=1 the DPAS is emulated, right / wrong (tests on a GPU without it).
 uint32_t w8x_ok_ = 0;  // (a bit for each layout and activation form that passed: w8x_bit)
