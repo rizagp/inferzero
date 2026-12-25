@@ -7,6 +7,11 @@
 //    unless skip_loop_final_norm);
 //  - attention: q, k and v alone, no norms of q and k (Hparams::qk_norm), no output gate (gemm::AttnGate::None); RoPE
 //    on consecutive pairs over the whole 128-dim head (rope_norm); a SwiGLU FFN.
+// Its modes (ARC_FN_PRECISE) are rows of gemm/modes.h: by default its prompt products run in H8 where the GPU kind has
+// it; 1 keeps H8 to the FFN's gate and up and gives the output head a second int8 pass. In both, q and K are rotated
+// per head before their int8 rounding (ARC_KV_QK8R, engine_setup.h). Two slower forms, each alone or both, by
+// switch only: ARC_NB_FLOAT=1 (or --attn-f32) the float attention on f16 K / V (layer_float_attn),
+// ARC_NB_Q2=1 two int8 passes a product (zero/gemm/accuracy.h).
 // llama.cpp's graph (src/models/nanbeige.cpp) and the model's modeling_nanbeige.py are the references;
 // tools/ref_nanbeige.h follows them in f32 for the KL. From PR #250 (chaples55).
 
@@ -43,12 +48,28 @@
     hp.rope_norm = true;
     hp.qk_norm = false;
     hp.attn_gate = gemm::AttnGate::None;
+    // (a form of its own, as Qwen3 dense's: the int8 attention's switches do not apply)
+    hp.float_attn = env01("ARC_NB_FLOAT") > 0 || !opt.attn_int8;
+    kf16_ = hp.float_attn;
+    opt.attn_int8 = true;
+    if (!opt.dry && hp.float_attn && first_for_device("nanbeige-float"))
+      LOG_INF("inferzero: Nanbeige4.3 with the float attention (f16 K / V: ARC_NB_FLOAT=1 or --attn-f32)\n");
+    if (!opt.dry && env01("ARC_NB_Q2") > 0 && first_for_device("nanbeige-q2"))
+      LOG_INF("inferzero: Nanbeige4.3 with two int8 passes a product (ARC_NB_Q2=1)\n");
     // (the sized prep and the int8 attention are checked at 128- and 256-dim heads, tests/test_fa.cpp)
     if ((hp.head_dim != 128 && hp.head_dim != 256) || hp.n_rot != hp.head_dim ||
         I("attention.value_length", hp.head_dim) != hp.head_dim || hp.n_embd % 256 || hp.n_ff % 256 ||
         hp.n_head % hp.n_head_kv || (hp.n_head * hp.head_dim) % 256)
       throw std::runtime_error("unsupported Nanbeige dimensions");
   }
+
+  // Fewer launches a layer without H8 (docs/design-shared-gemm.md 3.7), the same values bit for bit; ARC_DENSE_FOLD=0:
+  // every product on its own, as with H8, whose rotation and fused forms want them apart:
+  //  - q, k and v as one stack of rows (q and k alone where v has another type), and gate and up (load_attn,
+  //    load_weights);
+  //  - up to 8 rows: the attention's merge also quantizes the row for the output product (attn_decode_rows).
+  // One token 14 -> 10 launches a layer, a prompt chunk 13 -> 10
+  bool dense_fold() const { return hp.arch == "nanbeige" && !h8_ && env01("ARC_DENSE_FOLD") != 0; }
 
   // Layer L's weights from the layer S that ran them before (Hparams::loop_layers): the same GPU buffers, each with its
   // chosen kernels; L keeps its own number, caches and attention form (load_attn's caches: alloc_kv)

@@ -79,7 +79,7 @@
       if (!opt.expert_ram_auto) {
         const int N = tp_on() ? std::max(1, opt.tp_size) : std::max(1, opt.pp_size);
         // (less the prompt checkpoints' RAM, every GPU's part: opt.ckpt_gb)
-        const uint64_t avail = plat::ram_available(), floor = (2ull << 30) + ckpt_rsv * (uint64_t)N;
+        const uint64_t avail = plat::ram_available_gpu(), floor = (2ull << 30) + ckpt_rsv * (uint64_t)N;
         const uint64_t cap = (avail > floor ? avail - floor : 0) / N;
         if (avail > 0 && ram > cap) {
           if ((!tp_on() || opt.tp_rank == 0) && (opt.pp_size <= 1 || opt.pp_begin <= 0))
@@ -130,7 +130,7 @@
         ram_note = b;
         tp_sized = true;
       } else {
-        const uint64_t keep = 16ull << 30, avail = plat::ram_available();
+        const uint64_t keep = 16ull << 30, avail = plat::ram_available_gpu();
         const uint64_t cap = std::min<uint64_t>(32ull << 30, (128ull << 30) / N);  // (until Linux's limit is measured)
         ram = avail > keep ? std::min<uint64_t>(std::min(share, cap), (avail - keep) / 2 / N) : 0;
         char b[200];
@@ -144,7 +144,7 @@
       //  32 GB machine got no tier: StealthDrifter's B580 (#80), the 35B Q3_K_M with 14.09 GB of experts and 6.31 GiB
       //  of them cached, 174 GB from the SSD in 150 s; --expert-ram-gb 7-8: 92 -> 97-98 % of the experts found, an
       //  uncached prompt 94-681 -> 1,358-1,532 tok/s. A machine with more free RAM keeps what it had)
-      const uint64_t keep = 16ull << 30, avail = plat::ram_available(), low = 4ull << 30;
+      const uint64_t keep = 16ull << 30, avail = plat::ram_available_gpu(), low = 4ull << 30;
       const uint64_t r_big = avail > keep ? avail - keep : 0, r_half = avail > low ? std::min(avail / 2, avail - low) : 0;
       ram = std::max(r_big, r_half) / std::max(1, opt.tp_size);
     }
@@ -400,7 +400,7 @@
           win ? std::max<uint64_t>(1, xram::room(nb, nu, xram_known_mapped(&x), 1, false).per_gpu) : 0;
       const uint64_t was = st.ram_cap();
       // (4 GiB left free, as the other automatic sizes: the server keeps a prompt in RAM only above 2 GiB free)
-      const uint64_t to = xram::grow(was, need, plat::ram_available(), (4ull << 30) + ckpt_reserve(), room);
+      const uint64_t to = xram::grow(was, need, plat::ram_available_gpu(), (4ull << 30) + ckpt_reserve(), room);
       if (to > was) {
         st.set_ram(to);
         zlog::eprintf("inferzero: the RAM tier raised from %.1f to %.1f GiB, towards the experts the GPU's cache does "
@@ -435,7 +435,8 @@
     const int N = tp_on() ? std::max(1, opt.tp_size) : 1;
     // (held: the experts the cache holds, its padding left out (issue #133), and the tier)
     const uint64_t all = xc_->all_bytes(), held = xc_->cache_real_bytes() + st.ram_cap();
-    const double free_ram = (double)plat::ram_available(), after = free_ram - (double)st.ram_cap() * N - 8.0 * GiB;
+    const double free_ram = (double)plat::ram_available();
+    const double after = free_ram - (double)plat::ram_gpu_takes(st.ram_cap() * N) - 8.0 * GiB;
     // (the rule on discrete cards only, as the tier: an iGPU's cache is that RAM already, and the rule untested there;
     //  ARC_XBUF=1 still forces it. The Researcher's review)
     const bool on = forced >= 0 ? forced == 1 : !zrt::integrated() && all > held && after >= 16.0 * GiB;
@@ -465,7 +466,7 @@
     static const bool on = !getenv("ARC_IGPU_RAM_CHECK") || atoi(getenv("ARC_IGPU_RAM_CHECK")) != 0;
     if (!on || !zrt::integrated() || (opt.dry && !opt.plan) || tp_on() || opt.pp_size > 1) return want;
     const double GiB = 1073741824.0;
-    const uint64_t ram = plat::ram_total(), at_load = ram_at_load(), now = plat::ram_available();
+    const uint64_t ram = plat::ram_total(), at_load = ram_at_load(), now = plat::ram_available_gpu();
     // (what comes beside the cache: its staging, the 0.1 GiB of kernels and host side, the server's snapshots, the
     //  caller's encoder room, as the automatic plan counts them)
     const uint64_t beside = x.stage_bytes + (uint64_t)(0.1 * GiB) + snapshot_bytes() * std::max(opt.slots, 1) +
@@ -475,13 +476,17 @@
     if (!say) return room;
     const uint64_t least = x.min_bytes();
     if (room < least) {
+      // (a kernel that lists the pages the GPU driver keeps has them counted already, plat::ram_available_gpu: clearing
+      //  them would give nothing more)
+      const char* kept = plat::read_meminfo().listed
+                             ? ""
+                             : "run echo 2 | sudo tee /proc/sys/vm/drop_caches if a run before kept its memory, or ";
       char s[600];
       snprintf(s, sizeof s,
                "not enough RAM for the expert cache on this integrated GPU: %.2f GiB of RAM available now (%.2f at load), "
                "%.2f GiB kept for the system, the model's buffers %.2f GiB; the cache needs at least %.2f GiB. Close other "
-               "programs, or run echo 2 | sudo tee /proc/sys/vm/drop_caches if a run before kept its memory, or lower "
-               "--ctx (ARC_IGPU_RAM_CHECK=0 skips this check)",
-               now / GiB, at_load / GiB, igpu::avail_floor(ram) / GiB, gpu_bytes / GiB, least / GiB);
+               "programs, or %slower --ctx (ARC_IGPU_RAM_CHECK=0 skips this check)",
+               now / GiB, at_load / GiB, igpu::avail_floor(ram) / GiB, gpu_bytes / GiB, least / GiB, kept);
       throw std::runtime_error(s);
     }
     zlog::eprintf("inferzero: expert cache %.2f -> %.2f GiB: %.2f GiB of RAM available now (%.2f at load), less %.2f GiB "
@@ -667,6 +672,7 @@
                       (tp_moe() ? ".gpu" + std::to_string(opt.tp_rank) + "of" + std::to_string(opt.tp_size) : std::string()) +
                       (opt.pp_size > 1 ? ".layers" + std::to_string(std::max(0, opt.pp_begin)) + "-" + std::to_string(opt.pp_end) : std::string()) +
                       ".lru";
+    xc_->state_fixed = opt.expert_list_fixed;
     fit_tier_to_complement(*xc_);
     if (XCache::xhost_mode() < 0 && xc_->xhost_hyb() && (!tp_on() || opt.tp_rank == 0))
       zlog::eprintf("inferzero: experts in the RAM tier read in place on their first use (ARC_XHOST=2): the tier holds "
@@ -1011,7 +1017,8 @@
     std::vector<int> ord(NE);
     for (int e = 0; e < NE; ++e) ord[e] = e;
     const int k16 = std::min(16, NE);
-    std::partial_sort(ord.begin(), ord.begin() + k16, ord.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+    const auto at = [&](int i) { return logit_scan::ordered(lg[i]); };
+    std::partial_sort(ord.begin(), ord.begin() + k16, ord.end(), [&](int a, int b) { return at(a) > at(b); });
     ord.resize(k16);
     xp_ord_[h] = std::move(ord);
     xp_ord_l_[h] = lay;
@@ -1329,8 +1336,9 @@
     return i == 0 ? 0 : i == 1 ? (int)li.part[0] : (int)(li.part[0] + li.part[1]);
   }
   // decode_w8 of experts [e0, e0 + G) of matrix i from their records (moe_gemm)
+  // (extra: -DW8_NV16 / -DW8_MINS; wq, wh: where to, else moe_wq_ / moe_wh_)
   void decode_w8_x(const Layer& L, int i, int e0, int G, int N, int K, const char* extra = "",
-                   cl_mem tstart = nullptr) {  // (extra: -DW8_NV16 / -DW8_MINS)
+                   cl_mem tstart = nullptr, cl_mem wq = nullptr, cl_mem wh = nullptr) {
     const uint32_t type = L.ex_type[i];
     const int nsb = K / 256;
     if (N % 16) throw std::runtime_error("decode_w8_x: N = " + std::to_string(N) + " is not a multiple of 16");
@@ -1346,6 +1354,7 @@
                      type != GGML_IQ1_M && type != GGML_IQ1_S) || sl_rq;
     if (wf > 0) w8_fast_log(wf);
     cl_mem tab = xc_->xtab[L.il];
+    if (!wq) wq = moe_wq_, wh = moe_wh_;
     int NN = G * N, xo = xoff(L, i);
     if (sl) {
       const int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
@@ -1354,7 +1363,7 @@
                                          (sl_ng > 1 ? " -DSL_NG=" + std::to_string(sl_ng) : std::string()) +
                                          (sl_rq ? " -DW8_SL_RQ" : "") + (skip_e ? " -DW8_TSTART" : "") + extra,
                            "decode_w8_sl");
-      set_args(k, 0, tab, NN, K, tabs_, moe_wq_, moe_wh_, tab, e0, N, xo);
+      set_args(k, 0, tab, NN, K, tabs_, wq, wh, tab, e0, N, xo);
       if (skip_e) set_args(k, 10, tstart);
       size_t g1 = (size_t)NN * nsb, l1 = (size_t)16 * sl_ng * nsb;
       run(nm.c_str(), k, 1, &g1, &l1);
@@ -1365,7 +1374,7 @@
     cl_kernel k = kernel("decode", w8sb_grf(type, mins) + "-DXCACHE -DQT=" +
                                          std::to_string(type) + (skip_e ? " -DW8_TSTART" : "") + extra + w8sb_defs(),
                          "decode_w8_sb");
-    set_args(k, 0, tab, NN, K, tabs_, moe_wq_, moe_wh_, tab, e0, N, xo);
+    set_args(k, 0, tab, NN, K, tabs_, wq, wh, tab, e0, N, xo);
     if (skip_e) set_args(k, 10, tstart);
     size_t gws[2] = {(size_t)NN, (size_t)nsb}, lws[2] = {lx, 1};
     run(nm.c_str(), k, 2, gws, lws);
@@ -1650,6 +1659,22 @@
 
   // The K / V caches of a layer of the shared attention (layer_attn), empty
   void alloc_kv(Layer& L) {
+    if (float_attn_model()) {  // (float attention: f16 K / V rows [kv head][ctx][hd], no int8 copy; see q2_init)
+      const size_t kvb = (size_t)hp.n_head_kv * ctx * hp.head_dim;
+      L.nkv = hp.n_head_kv;
+      L.hd = hp.head_dim;
+      L.cap = ctx;
+      L.i8 = false;
+      L.kq = buf(64);
+      L.vq = buf(64);
+      L.ksc = buf(64);
+      L.vsc = buf(64);
+      L.kc = buf(kvb * kc_bytes());
+      L.vc = buf(kvb * 2);
+      fill(L.kc, kvb * kc_bytes());
+      fill(L.vc, kvb * 2);
+      return;
+    }
     // (a layer's rows: the context's, or its ring's, att_cap: Muse Glimmer's sliding layers)
     const size_t cap = (size_t)att_cap(L.att, ctx), kvb = (size_t)hp.n_head_kv * cap * hp.head_dim * 2;
     // int8 attention: K/V int8 in 16-key blocks + scales (Qwen: SB = 1, Qwen4 KV8: 4; sb_opt);
@@ -1683,12 +1708,19 @@
       //  bit-identical)
       // (also float ones of the gated attention (a BF16 GGUF: Xiaomi-OCR-0): rows [q + gate | k | v] as layer_attn reads
       //  them, one GEMV for the three)
-      const bool stack = (hp.qwen3 || (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))) &&
-                         !hp.n_embd_file && f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type &&
+      // (dense_fold(), Nanbeige: every type, and q and k alone where v has another type: L.wv stays, after the stack)
+      const bool qk = f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type;
+      const bool stack = (hp.qwen3 || dense_fold() ||
+                          (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))) &&
+                         !hp.n_embd_file && qk &&
                          f_.get(p + "attn_q.weight").type == f_.get(p + "attn_v.weight").type;
+      const bool stack2 = !stack && dense_fold() && !hp.n_embd_file && qk;
       {
         if (stack) {
           L.wq = load_w_stack({p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"});
+        } else if (stack2) {
+          L.wq = load_w_stack({p + "attn_q.weight", p + "attn_k.weight"});
+          L.wv = load_w(p + "attn_v.weight");
         } else {
           L.wq = load_w(p + "attn_q.weight");
           L.wk = load_w(p + "attn_k.weight");
@@ -1702,31 +1734,14 @@
           expect(L.wg, hp.n_head * hp.head_dim, hp.n_embd, p + "attn_gate.weight");
         }
         expect(L.wq, -1, hp.n_embd, p + "attn_q.weight");
-        if (!stack) {
-          expect(L.wk, -1, hp.n_embd, p + "attn_k.weight");
-          expect(L.wv, -1, hp.n_embd, p + "attn_v.weight");
-        }
+        if (!stack && !stack2) expect(L.wk, -1, hp.n_embd, p + "attn_k.weight");
+        if (!stack) expect(L.wv, -1, hp.n_embd, p + "attn_v.weight");
         if (hp.qk_norm) {
           L.q_norm = load_f32(p + "attn_q_norm.weight");
           L.k_norm = load_f32(p + "attn_k_norm.weight");
         }
-        if (float_attn_model()) {  // (float attention: f16 K / V rows [kv head][ctx][hd], no int8 copy; see q2_init)
-          const size_t kvb = (size_t)hp.n_head_kv * ctx * hp.head_dim;
-          L.nkv = hp.n_head_kv;
-          L.hd = hp.head_dim;
-          L.cap = ctx;
-          L.i8 = false;
-          L.kq = buf(64);
-          L.vq = buf(64);
-          L.ksc = buf(64);
-          L.vsc = buf(64);
-          L.kc = buf(kvb * kc_bytes());
-          L.vc = buf(kvb * 2);
-          fill(L.kc, kvb * kc_bytes());
-          fill(L.vc, kvb * 2);
-          return;
-        }
         alloc_kv(L);
+        if (float_attn_model()) return;
       }
     }
     if ((hp.hc || hp.qsa_own || hp.qsa_ln) && L.il < (int)hp.qsa_ratio.size() && hp.qsa_ratio[L.il] > 0) {

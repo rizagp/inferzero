@@ -61,6 +61,11 @@
     asc_ = buf(M * (maxK / 32) * 4 * (q2mm_ ? 2 : 1));
     if (hp.moe) asct_ = buf(M * (hp.n_embd / 32) * 4);
     absum_ = buf(M * (maxK / 16) * 2 * (q2mm_ ? 2 : 1));
+    if (head2_) {  // (16 rows, the norm's row stride, of each pass)
+      head2_aq_ = buf(head2_oaq_ * 2);
+      head2_asc_ = buf(head2_osc_ * 2);
+      head2_absum_ = buf(head2_oab_ * 2);
+    }
     big_ = buf(M * big_w * 4);
     // MoE: the expert activations / outputs (mh_ [slots][F], my_ [slots][E] f32) share memory with buffers that are
     // only used inside the attention / DeltaNet part of a layer (z_; conv_out_, o_, qrope_): never live at the same time
@@ -122,7 +127,8 @@
       rope_tab_[0] = buf(M * (hp.hd_swa / 2) * 8);
       rope_tab_[1] = buf(M * (hp.hd_full / 2) * 8);
     }
-    if (hp.qwen3) rope_tab_[1] = buf(M * (hp.head_dim / 2) * 8);  // (Qwen3 dense: attn_prep_g with the table)
+    if (float_attn_model() && hp.n_rot > 0)  // (attn_prep_g with the table: Qwen3 dense, Nanbeige4.3's float form)
+      rope_tab_[1] = buf(M * (hp.head_dim / 2) * 8);
     // decode key-split partials: up to 4 rows x splits (small splits only while splits * sub-groups < 512)
     apart_ = hp.ds41 ? buf(64) : buf((size_t)4 * std::max(ctx / 256 + 1, 512) * nh_a * (hp.head_dim + 2) * 4);
     // rows of a speculative verification pass or a batched pass over the slots
@@ -175,7 +181,8 @@
       // (the shared expert's output; Inkling 2 has none and sums its experts into ink_mo_ (engine_moe.h): 64 bytes,
       //  not ~9 KB a chunk token, 2026-12-02)
       msh_ = buf(hp.inkling || hp.n_embd_exp > 0 ? 64 : M * hp.n_embd * 4);  // (and latent experts': into lat_)
-      if (hp.n_embd_exp > 0) lat_ = buf(M * hp.n_embd_exp * 4);
+      // (whole rows of n_embd: a tensor split sums it as such, tp_moe_combine_latent)
+      if (hp.n_embd_exp > 0) lat_ = buf((M * hp.n_embd_exp + hp.n_embd - 1) / hp.n_embd * hp.n_embd * 4);
       if (hp.gemma) {  // (Gemma 4 experts: msh_ stays zero; the dense FFN's normed output; the experts' sum)
         fill(msh_, M * hp.n_embd * 4);
         gmlp_ = buf(M * hp.n_embd * 4);

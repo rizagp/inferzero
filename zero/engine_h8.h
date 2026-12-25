@@ -25,7 +25,7 @@
 
   bool h8_ = false;
   // (mxw8: zero/kernels/moe_xw8.cl, ARC_MOE_XW8; one: moe_one.cl, ARC_MOE_ONE; f32x: f32_x.cl, ARC_F32_XMX)
-  std::string h8_src_, x8_src_, rot_src_, mxw8_src_, one_src_, hcx_src_, f32x_src_;
+  std::string h8_src_, x8_src_, rot_src_, mxw8_src_, one_src_, hcx_src_, f32x_src_, w8x_src_;
   cl_mem h8_aq_ = nullptr, h8_asc_ = nullptr;   // (one GEMM input rotated: int8 [M][K], per-256 scales [K / 256][M])
   cl_mem stage_hh_[kRoles] = {};                // (the H8 scales of the weight staged per role)
   bool stage_h8_[kRoles] = {};                  // (the staged weight is in its rotated H8 form, not W8: the 140T preset mixes both)
@@ -134,8 +134,11 @@
     // (once per kind of GPU: a split model's shards each init, one kind; a layer split of unlike cards says it for each.
     //  bench/gemm_sweep.ps1 reads this line)
     if (h8_ && !h8p_ && !opt.dry && first_for_device("h8_on"))  // (h8p_: h8p_init's line)
-      zlog::eprintf("inferzero: H8 on for the prompt GEMMs (Hadamard-rotated int8, one scale per %s)\n",
-                    h8_row() ? "column and token" : "256 values");
+      zlog::eprintf("inferzero: H8 on for the prompt GEMMs (Hadamard-rotated int8, one scale per %s)%s\n",
+                    h8_row() ? "column and token" : "256 values",
+                    h8_parts() == gemm::H8Parts::GateUp   ? ", the FFN's gate and up only"
+                    : h8_parts() == gemm::H8Parts::NoDown ? ", not the FFN's down"
+                                                          : "");
     if (h8_ && h8f_off_ && !opt.dry && first_for_device("h8f"))
       zlog::eprintf("inferzero: H8 rotates the activations from f32\n");
   }
@@ -150,8 +153,18 @@
     while (hb * 2 <= cap && K % (hb * 2) == 0) hb *= 2;
     return hb;
   }
+  // ARC_H8_PARTS (0 / 1 / 2: gemm::H8Parts; unset: the model's mode, gemm/modes.h): the matrices H8 runs on. The others
+  // keep a scale every 32 values: more exact, slower prompts
+  gemm::H8Parts h8_parts() const {
+    static const int e = getenv("ARC_H8_PARTS") ? std::clamp(atoi(getenv("ARC_H8_PARTS")), 0, 2) : -1;
+    return e >= 0 ? (gemm::H8Parts)e : mode_form().h8;
+  }
+  bool h8_part(int role) const {  // (weight_role: 7 the FFN's gate, 8 up, 9 down)
+    const gemm::H8Parts p = h8_parts();
+    return p == gemm::H8Parts::All || (p == gemm::H8Parts::NoDown ? role != 9 : role == 7 || role == 8);
+  }
   bool h8_ok(const GpuWeight& w) const {
-    return h8_ && w.role >= 0 && w.role <= 10 &&  // (weight_role's named matrices of the text model)
+    return h8_ && w.role >= 0 && w.role <= 10 && h8_part(w.role) &&  // (weight_role's named matrices of the text model)
            (w.gemm_qtype == (int)GGML_Q8_0 || (w.gemm_qtype >= 100 && w.gemm_qtype <= 103)) && w.K % 256 == 0 && w.N % 16 == 0 &&
            (!h8_row() || (w.K / h8_block(w.K) <= 32 && w.K <= 130000));  // (H8R: red[32]; the sum over K within int32)
   }

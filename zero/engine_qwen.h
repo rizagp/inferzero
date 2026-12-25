@@ -505,21 +505,24 @@
     cl_kernel kd = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) +
                                      " -DHPG=" + std::to_string(hpg) + " -DHS=" + std::to_string(hs) + " -DTPW=1" +
                                      sb_opt(hd) + q + (qlist ? " -DQLIST" : "") + kv8_ring_opt(), "attn_decode");
-    int nn = nh, hdd = hd, cp = ctx, w = 0;
+    int nn = nh, cp = ctx, w = 0;
     if (qlist && attn_plan().qsl == 2) qsa_list_check(L, T, pos0);
-    for (int t = 0; t < T; ++t) {
-      const int p = pos0 + t;
+    struct Split {
+      int S, ns, wsplit, wstart;
+      bool operator==(const Split& o) const {
+        return S == o.S && ns == o.ns && wsplit == o.wsplit && wstart == o.wstart;
+      }
+    };
+    auto split_of = [&](int p) {  // (how the row at position p divides its keys)
       int S = 256;
       while (S > 32 && (p / S + 1) * nkv * nsp_s < 512) S /= 2;
-      int kstart = 0, ns = p / S + 1, pp = p, row = t, prow = 0;
-      int wsplit = -1, wstart = 0;
+      int ns = p / S + 1, wsplit = -1, wstart = 0;
       if (kv8_ring() > 0) {
         const int W = kv8_win(), SW = 256;
         int old_end = p + 1 > W ? ((p + 1 - W + SW - 1) / SW) * SW : 0;
         const int rv = (kv8_ring_from_ + SW - 1) / SW * SW;
         if (rv > old_end) old_end = rv;
         S = SW;
-        kstart = 0;
         ns = old_end / SW + 1;
         wsplit = ns - 1;
         wstart = old_end;
@@ -527,30 +530,37 @@
         const int tiles = std::min(p / 16 + 1, hp.qsa_topk / std::max(1, L.qr) + 2), gs = nkv * nsp_s;  // (as attn_fa's)
         ns = std::clamp((qsa_dec_sg() + gs - 1) / gs, 1, std::max(1, std::min(512, tiles / 2)));  // (2 tiles a split at least)
       }
+      return Split{S, ns, wsplit, wstart};
+    };
+    for (int t = 0, rows = 1; t < T; t += rows) {  // (rows that divide them alike: one launch, engine.h attn_rows_on)
+      const int p = pos0 + t;
+      Split sp = split_of(p);
+      for (rows = 1; attn_rows_on() && t + rows < T && (rows + 1) * sp.ns <= apart_splits(); ++rows)
+        if (!(split_of(p + rows) == sp)) break;
+      int S = sp.S, ns = sp.ns, wsplit = sp.wsplit, wstart = sp.wstart, kstart = 0, pp = p, row = t;
       set_args(kd, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cp, nn, pp, apart_, row, w, kstart, S, qsa_mask_, qmw);
       if (kv8_ring() > 0) set_args(kd, 16, qrope_, L.kc, L.vc, kv8_ring(), wsplit, wstart);
       if (qlist) {
         int tls = qsa_tls(ctx);
         set_args(kd, 16, qsa_tl_, tls, ns);
       }
-      size_t gws[2] = {(size_t)ns * 16, (size_t)(nkv * nsp)}, lws[2] = {16, (size_t)nsp};
-      launch_bytes(attn_bytes(nkv, hd, p + 1, 1, nh, ns), attn_ops(nh, hd, p, 1, hp.qsa_topk));
+      size_t gws[3] = {(size_t)ns * 16, (size_t)(nkv * nsp), (size_t)rows}, lws[3] = {16, (size_t)nsp, 1};
+      launch_bytes(attn_bytes(nkv, hd, p + rows, rows, nh, ns), attn_ops(nh, hd, p, rows, hp.qsa_topk));
       v4w_arg(kd, L);
-      run("attention", kd, 2, gws, lws);
-      set_args(k_attn_comb_, 0, apart_, ns, nn, o_, row, hdd, prow);
-      size_t g1 = (size_t)nn * hd, l1 = 64;
-      launch_bytes(attn_comb_bytes(hd, nn, ns));
-      run("attn_combine", k_attn_comb_, 1, &g1, &l1);
+      run("attention", kd, rows > 1 ? 3 : 2, gws, lws);
+      attn_combine_rows(ns, nn, hd, row, rows);
     }
   }
 
   // Qwen3 dense's (qwen3 / qwen3vl): NEOX RoPE over the whole 128-dim head, V as projected, q scaled by 1/sqrt(d);
-  // Nemotron-H's the same without positions and norms
+  // Nemotron-H's the same without positions and norms; Nanbeige4.3's without norms, RoPE on consecutive pairs
   FloatAttnLayer qwen3_attn() const {
     FloatAttnLayer d;
     d.a = {hp.n_head, hp.n_head_kv, hp.head_dim, ctx, 0, kf16_};
     d.v_mode = 2;
-    d.plain = !hp.qk_norm;
+    d.qk_norm = hp.qk_norm;
+    d.plain = !hp.qk_norm && hp.n_rot == 0;
+    d.rope_norm = hp.rope_norm;
     d.rope_base = d.plain ? 0.0f : hp.rope_base;
     d.q_scale = 1.0f / std::sqrt((float)hp.head_dim);
     return d;
@@ -565,7 +575,8 @@
     attn_in_ready_ = false;
     if (d.writes_kv && !L.wk.N) {  // (q, k, v stacked: one matmul, see load_attn)
       if (!ready) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear(L.wv.N ? "gemm_qk" : "gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      if (L.wv.N) linear("gemm_v", L.wv, Mp, big_, ldq, nq + nk, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
       if (!ready) rmsnorm_h8(x_, 0, L.attn_norm, E, Mp, T, a_in, L.wq);
@@ -838,9 +849,10 @@
     const int a_in = act32_for(false);
     // (without q / k norms, attn_prep -DNO_QKNORM: the weights a stand-in, never read)
     const cl_mem qnw = hp.qk_norm ? L.q_norm : qsc_, knw = hp.qk_norm ? L.k_norm : qsc_;
-    if (!L.wk.N) {  // (q, k, v stacked: float weights, see load_attn; a gate of its own after them)
+    if (!L.wk.N) {  // (q, k, v stacked: float weights, dense_fold(), see load_attn; a gate of its own after them)
       if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      linear(L.wv.N ? "gemm_qk" : "gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
+      if (L.wv.N) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);  // (of another type than q and k)
       if (own_gate) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
@@ -934,7 +946,8 @@
       // flash-decoding, token by token (single tokens and speculative verification): split the keys over many
       // sub-groups, then merge
       attn_note(ar, T, "up to 8 rows");
-      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos, T, lwin);
+      gated = dense_fold() && v4r_opt().empty() && wide_rows(T);
+      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos, T, lwin, 0, gated ? act32_for(true) : -1, Mp);
     } else if (ar == gemm::AttnRoute::Ps) {
       // long prompts: head dims split over sub-groups (attn_ps; one scale per row: bit-identical to attn_q8)
       attn_note(ar, T, "past its start");
@@ -981,7 +994,8 @@
     if (!hp.streams() && !sized && h8_out_ok(L.wo, nh * hd, Mp, T)) {
       H8Share sh(this);
       int K = nh * hd;
-      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt());  // (ARC_KV_V4R: V's rotation undone)
+      // (ARC_KV_V4R: V's rotation undone)
+      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt());
       set_args(k, 0, o_, big_, ldq, K, Mp, T, aq_, asc_, absum_, a_out, h8_aq_, h8_asc_);
       h8_out_run("attn_gate_h8r", k, K, Mp);
       block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);

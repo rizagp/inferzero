@@ -7,7 +7,7 @@ Status: draft for the user's review (2026-11-24). Nothing is built yet.
 Every matrix product in inferzero picks its own kernel today:
 - dense layers through `matmul` / `matmul1` (engine.h:1392, 1525);
 - MoE experts through `layer_moe` (engine_moe.h:8);
-- audio, vision and Whisper through wrappers of their own;
+- audio, vision and Whisper through wrappers of their own (Whisper through `linear` since 2026-12-25);
 - f32 / bf16 products through more kernels again.
 
 So a faster GEMM helps only the paths that call it.
@@ -16,7 +16,7 @@ So a faster GEMM helps only the paths that call it.
 |---|---|
 | The dense tile GEMM (gemm.cl, XMX, H8R, wide tile) | Inkling's experts ran per tile (`moe_gateup_q`) because `moe_gemm_layer_ok` wanted every layer to pass. Measured on the 125H, 4K prompt: the tile GEMM is 3.4x faster (10.3 s → 3.0 s) |
 | The int8 tile GEMM | Gemma 4's audio encoder has no int8 path at all: `vit_gemm_f16` only (audio_gemma4a.h:403) |
-| The engine's split-K and grid rules | Whisper has a copy of them (whisper_engine.h:519), which doesn't follow later changes |
+| The engine's split-K and grid rules | Whisper had a copy of them, which didn't follow later changes (retired 2026-12-25: its products go through `linear`) |
 | Fused decode inside the kernel (`moe_rg`) | The expert tile GEMM still decodes every expert to W8 first: `decode_w8` took 7.0 s of the same 4K prompt and ate the GEMM's gain |
 
 Two more problems:
@@ -158,7 +158,7 @@ Each strategy says:
 | `gemv_mt` | `gemv_mt`, `gemv_mt_v` | T 2-8 |
 | `tile_dp4a` | gemm.cl `gemm` (+ `-DMOE_TILES`) | prompts without XMX (the 125H); also the reference |
 | `tile_xmx16` | gemm.cl `-DXMX` (+ `X2D`, `WPF`) | Xe2 prompts |
-| `tile_xmx8` | gemm_x8.cl | 140T, Alchemist |
+| `tile_xmx8` | gemm_x8.cl; gemm_w8x.cl (wide, `ARC_GEMM_W8X`) | 140T, Alchemist |
 | `wide_h8r` | gemm_xw.cl / gemm_xw8.cl, with H8R weights | discrete prompt GEMMs |
 | `wide_blk` | none yet (below) | XMX prompt GEMMs on the file's own weights: experts, and models H8 doesn't fit |
 | `tile_f16` | gemm_x16.cl (not exact) | opt-in |
@@ -300,7 +300,9 @@ It is an ops part in front of `ops_attn.cl` (`KernelParts::kOps`) and is put in 
   describes a layer (`FloatAttnLayer`: heads, the cache's rows, window, RoPE, how V is made, q's scale, whether it
   writes K / V) and calls `float_attention` between its products. `gemm::plan_float_attn`
   (`zero/gemm/float_attn.h`, a plain header) picks the form, build options and grid; `tests/test_float_attn.cpp`
-  checks it against the two attentions it replaced.
+  checks it against the two attentions it replaced. Nemotron-H (no positions, no q / k norms: `-DPREP_PLAIN`) runs it
+  too, and Nanbeige4.3 with `ARC_NB_FLOAT=1` (no q / k norms, RoPE on consecutive pairs: `-DNO_QKNORM -DROPE_NORM`, as
+  in `attn_prep`).
 - **Gemma 4's layers (after Qwen3 dense's).** They run `layer_float_attn` and `layer_ffn` with every other model's:
   `Hparams::post_norms` (the output norms, as Muse Glimmer), `geglu`, and a layer's output scale. `engine_gemma.h` keeps
   what no other model has: the attention's description, the 26B's experts beside the dense FFN, the per-layer
@@ -417,6 +419,7 @@ Three of these points aren't obvious:
 | Qwen3 dense, Qwen3-ASR's decoder | [norm → q / k / v] · [attention] · [o + residual] · [norm → gate / up] · [down + residual] | 5 | 11 | |
 | Gemma 4 dense (31B: 60 layers) | as Qwen3 dense. The post-attention norm, residual and FFN norm (`add_norm_quant`) go into gate / up's prologue (two row reductions in a row, both per work-group). The post-FFN norm and out_scale go into the next layer's prologue. KV-shared layers skip k / v inside the same launch | 5. **31B: 301** | 14 | ~840 |
 | Muse Glimmer 1.5 30B (52 layers, 39 sliding; added 2026-12-20) | as Gemma 4 dense: the gate a product of the layer input with q / k / v; the post-attention norm, residual and FFN norm in gate / up's prologue, the post-FFN norm in the next layer's prologue | 5. **261** | 17 (the post norms in launches of their own) | 886 |
+| Nanbeige4.3 3B (22 layers run twice: 44; added 2026-12-25, counted from the code) | as Qwen3 dense, plus the norm between the two runs. Today: norm · qkv · prep · attention · merge + quantization · o · norm · gate / up · SwiGLU · down. Left to the floor: the two norms and SwiGLU in a neighbour's launch, the prep in qkv's epilogue, the merge by way 7 | 5. **222** | 10 (14 with `ARC_DENSE_FOLD=0`) | ~443 (~619) |
 | Gemma 4 26B MoE | qkv · attention · o · [the dense FFN's gate / up + the router, each with its own norm as a per-weight prologue] · [the experts' gate / up + the dense down, by way 6] · [the experts' down] | 6 | ~26 | |
 | Gemma 4 E2B / E4B (per-layer embeddings) | 5, plus 2 for the PLE: [`ple_gate`, which reads the layer's whole output] · [`ple_proj`, which reads the gate's whole output]; `gemm_ple_model` once a token | 7 (+1 a token) | ~18 | |
 | Flash Next (48 layers, 3 DeltaNet to 1 attention, hc 4 streams) | before each of the two blocks, the hc mixer is 2 global steps that can't be prologues: `hc_down` (K = 10,240, 6.9 MB of weights) and `hc_up` (10.5 MB), both too large to repeat per work-group. Then the block: the mixer's 3 or the MoE's 3. `hc_combine` goes into the block's last epilogue | 10. **~483**, plus 1 an attention layer for QSA past ~2K positions (scores + top-k in one launch by way 7) and 2 for the PLE at layer 1 | 21-25 | ~1,050 |
@@ -1324,7 +1327,7 @@ code goes by GPU kind:
 | gemm.cl DP4a tile (`gemm`, `-DMOE_TILES`); `matmul1`; `ARC_GEMM_*` tile switches | `tile_dp4a` staged (3.10), the oneDNN Xe-LPG entry | the laptop |
 | decode.cl `gemv` / `gemv_v` / `gemv_mt` / `gemv_mt_v` (+ `GU2`, `SPLITK`, `Q2F`); `ARC_GEMV_*` | `gemv`, `gemv_mt` (merged where one form is as fast) | the laptop, then every family |
 | gemm.cl `-DXMX` (+ `X2D`, `WPF`) | `tile_xmx16` | B-series, B390 |
-| gemm_x8.cl | `tile_xmx8` | 140T, Alchemist |
+| gemm_x8.cl, gemm_w8x.cl | `tile_xmx8` | 140T, Alchemist |
 | gemm_xw.cl / gemm_xw8.cl and the H8R forms; zero/xe2/engine_xw.h; `ARC_GEMM_XW_*`, `ARC_H8_*` | `wide_h8r` / the XMX strategies, fusion rules as catalog data (3.11) | B-series, Alchemist, 140T |
 | gemm_x16.cl; `ARC_GEMM_X16` | `tile_f16` (approximate), or deleted if it never beats int8 | 140T |
 | moe.cl `moe_gateup` / `moe_down` (GSQ legacy) | deleted if no supported model uses it | (check) |
@@ -1412,7 +1415,7 @@ What decides the plan is what can be checked where:
 - per-256 H8 (`ARC_H8_SB`) next to H8R;
 - `gemm_x16` if the 140T's f16 measurements never beat int8;
 - the duplicate GEMV forms (`gemv` and `gemv_v`, `gemv_mt` and `gemv_mt_v`) merged where one form measures as fast;
-- Whisper's own GEMM;
+- Whisper's own GEMM (dropped 2026-12-25);
 - each switch that no catalog entry or test uses.
 
 **The order with a rewrite:**
@@ -1483,7 +1486,7 @@ From a read of the code on 2026-11-24 (line numbers of that tree):
   - audio_gemma4a.h:403: f16 only, `vit_gemm_f16`;
   - audio_qwen3a.h:407 and vision_qwen3vl.h:339: two-pass `matmul`;
   - vision_gemma4v.h:351: one-pass `matmul`;
-  - whisper_engine.h:519: its own GEMV / GEMM and split-K.
+  - whisper_engine.h: its own GEMV / GEMM and split-K until 2026-12-25, `linear` since.
 - **Switches** that change GEMM / GEMV choices, by family:
   - GEMV: about 16;
   - GEMM: about 25;

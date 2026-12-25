@@ -136,13 +136,14 @@ TUI_FOC=$((${#TUI_ITEMS[@]} - 6)); TUI_DRAFT[$k]=off; tui_keep_focus "$last"; af
 [ "${TUI_ITEMS[$TUI_FOC]}" = "$last" ] && [ ${#after[@]} -le ${#before[@]} ]
 ok $? "the focus follows the option after a toggle (${#before[@]} -> ${#after[@]} items, on $last)"
 unset 'TUI_DRAFT[27b]'; TUI_NA_SET=0; TUI_ADV=0
-# 16b3. the two levels (the user, 2026-12-03): Advanced closed, the summary and Advanced alone, the focus on Advanced;
-#       Space there opens every option (Advanced first, the start's values last); Space again closes it
+# 16b3. the two levels (the user, 2026-12-03 / 12-25): Advanced closed, the context, the prompt chunk, the summary and
+#       Advanced; Space on Advanced opens every option (the start's values last); Space again closes it
 k=27b; tui_state $k; tui_items $k; a="${TUI_ITEMS[*]}"
-TUI_PANE=opts; TUI_FOC=0; tui_draw > /dev/null; f1=${TUI_ITEMS[$TUI_FOC]}
+TUI_PANE=opts; TUI_FOC=5; tui_draw > /dev/null; f1=${TUI_ITEMS[$TUI_FOC]}
 tui_toggle; tui_keep_focus adv; b="${TUI_ITEMS[*]}"; f2=${TUI_ITEMS[$TUI_FOC]}
 tui_toggle; tui_keep_focus adv; c="${TUI_ITEMS[*]}"
-[ "$a" = "s_gpu s_ctx s_mem s_pick adv" ] && [ "$f1" = adv ] && [[ "$b" == "adv draft img"* ]] && [[ "$b" == *"ctx budget api gpus"* ]] &&
+[ "$a" = "ctx chunk s_gpu s_mem s_pick adv" ] && [ "$f1" = adv ] && [[ "$b" == "ctx chunk adv draft img"* ]] &&
+  [[ "$b" == *"budget api gpus"* ]] &&
   [ "$f2" = adv ] && [ "$c" = "$a" ] && [ "$TUI_ADV" = 0 ]
 ok $? "two levels: summary, then Advanced ($a | $b)"
 # 16b4. the start's values from the menu: Decoded weights kept off -> --budget 0 in place of options.json's budget;
@@ -176,15 +177,35 @@ H=$(bash "$root/zero-launcher.sh" --help 2>&1)
 [[ "$a" == *"--ctx 32768"* ]] && [[ "$a" != *"--ctx auto"* ]] && [[ "$b" == *"--ctx 4096"* ]] && [[ "$b" != *"32768"* ]] &&
   [ $rc -eq 2 ] && [[ "$OUT" == *"--ctx: a number of tokens"* ]] && [[ "$H" == *"--ctx N"* ]] && [[ "$H" == *"serverz --help all"* ]]
 ok $? "--ctx N of the launcher ($a | $b), a bad --ctx refused, --help names serverz --help all"
-# 16e. --faster-precise on the serverz command line, once (one after -- wins), and in --help
+# 16e. --mode on the serverz command line, once (one after -- wins), and in --help
 cat_load; OPTC=(); GPUS=1; SW_PC=""; PORT=8090; HOST=""; SEL_DRAFT=off; EXTRA=()
-FASTER_PRECISE=1; server_cmd /m.gguf 0; a="${CMD[*]}"
-EXTRA=(--faster-precise); server_cmd /m.gguf 0; b="${CMD[*]}"; EXTRA=(); FASTER_PRECISE=0
+MODE=fast; server_cmd /m.gguf 0; a="${CMD[*]}"
+EXTRA=(--mode precise); server_cmd /m.gguf 0; b="${CMD[*]}"; EXTRA=(); MODE=""
 H=$(bash "$root/zero-launcher.sh" --help 2>&1)
-[ "$(printf '%s\n' "$a" | grep -o -- '--faster-precise' | wc -l)" -eq 1 ] &&
-  [ "$(printf '%s\n' "$b" | grep -o -- '--faster-precise' | wc -l)" -eq 1 ] &&
-  [[ "$H" == *"--faster-precise"* ]]
-ok $? "--faster-precise on the server command, once ($a | $b), and in --help"
+[[ "$a" == *"--mode fast"* ]] && [[ "$b" == *"--mode precise"* ]] && [[ "$b" != *"--mode fast"* ]] &&
+  [[ "$H" == *"--mode fast|balanced|precise"* ]]
+ok $? "--mode on the server command, once ($a | $b), and in --help"
+# 16f. the menu's Mode: only for the models with more than one, none chosen at first, Enter waits for it, Space steps
+#      it, kept per model beside Drafting and Images (a file of before without it still read)
+T=$(mktemp -d); old=$STATE_DIR; STATE_DIR=$T; TUI_DRAFT=(); TUI_IMG=(); TUI_MODE=(); MODE=""; TUI_WORDS=(); GL_N=0
+printf '27b off 0\n' > "$T/launcher-models"; tui_mem_load
+[ "${TUI_DRAFT[27b]} ${TUI_IMG[27b]} ${TUI_MODE[27b]:-none}" = "off 0 none" ]; ok $? "a launcher-models file of before"
+TUI_ADV=0; tui_items 27b; a="${TUI_ITEMS[*]}"; tui_items qwen4; b="${TUI_ITEMS[*]}"
+[[ "$a" != *mode* ]] && [[ "$b" == "mode ctx"* ]]; ok $? "Mode for qwen4 only ($a | $b)"
+tui_item_line_v qwen4 mode; a=$TUI_LINE; GL_WHY=""; mode_ready 27b; r1=$?; mode_ready qwen4; r2=$?
+[[ "$a" == *"choose one"* ]] && [[ "$a" != *"("* ]] && [ $r1 = 0 ] && [ $r2 != 0 ] && [ -n "$GL_WHY" ]
+ok $? "nothing chosen for the user: Enter waits ($a | $GL_WHY)"
+TUI_KEYS=(qwen4); TUI_SEL=0; TUI_FOC=0; GL_WHY=""; tui_toggle; a=${TUI_MODE[qwen4]}; tui_toggle; tui_mem_save
+tui_item_line_v qwen4 mode; TUI_MODE=(); tui_mem_load; mode_ready qwen4
+[ $? = 0 ] && [ "$a ${TUI_MODE[qwen4]}" = "fast balanced" ] && [[ "$TUI_LINE" == *"(Balanced)"* ]]
+ok $? "Space steps the mode, and it is kept ($TUI_LINE)"
+TUI_KEYS=(nb3b); a=""; for i in 1 2 3; do tui_toggle; a+=" ${TUI_MODE[nb3b]}"; done; tui_item_line_v nb3b mode
+[ "$a" = " balanced precise balanced" ] && [[ "$TUI_LINE" != *Fast* ]]
+ok $? "a model with two modes: Space goes between them ($a | $TUI_LINE)"
+YES=1; mode_pick qwen4 > "$T/o"; a=$MODE; TUI_MODE=(); MODE=""; mode_pick flash >> "$T/o" < /dev/null; b=$MODE; YES=0
+[ "$a" = balanced ] && [ -z "$b" ] && grep -q "the model's default" "$T/o"
+ok $? "a start without a terminal never waits"
+STATE_DIR=$old; TUI_DRAFT=(); TUI_IMG=(); TUI_MODE=(); MODE=""; GL_WHY=""
 # 17. --opt with --model: an option the model cannot take is refused with the reason, before options.json is written
 #     (xcpu, MoE models only, on the dense 27B; copy_draft, used here before, applies to every model since #127)
 T=$(mktemp -d); OUT=$(ARC_DATA_DIR="$T" bash "$root/zero-launcher.sh" --opt xcpu --model 27b 2>&1); rc=$?

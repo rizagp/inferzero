@@ -4,8 +4,9 @@
 // Every (layer, expert) is one record: its gate, up and down rows one after the other in the GPU raw form inferzero
 // uploads (src/quants.h gpu_raw_sb: regrouped / padded superblocks), the record padded to a multiple of 4 KB, so one
 // unbuffered read (FILE_FLAG_NO_BUFFERING: no Windows file cache in RAM) brings a whole expert, ready for the GPU.
-// The file is made from the GGUF when missing or when it does not match the GGUF (size, time, name: the fingerprint),
-// and reused otherwise (a layer more than this run reads is no mismatch: layers_fit); it can be deleted at any time.
+// The file is made from the GGUF when missing or when it does not match the GGUF (size, time, name: the fingerprint;
+// a split GGUF's later parts by their time alone, newer_part), and reused otherwise (a layer more than this run reads
+// is no mismatch: layers_fit); it can be deleted at any time.
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -16,6 +17,7 @@
 #include "../src/gguf.h"
 #include "../src/load_progress.h"
 #include "../src/quants.h"
+#include "../src/stop_signal.h"  // (Linux: the thread that receives a stop)
 #include "io_beat.h"
 #include "tier_free.h"
 #include <algorithm>
@@ -61,7 +63,8 @@ inline void drop_stale_tmp(const std::string& tmp, const plat::BuildLock& lock) 
 // Refuses to start writing `bytes` next to `path` when its drive has less free (plus 256 MB of room): a full disk
 // stopped a build after tens of minutes, with the numbers nowhere (S3). A drive whose free space cannot be read: no
 // check.
-inline void need_free_space(const std::string& path, uint64_t bytes, const char* what) {
+// (newer: the part of a split GGUF that made the file now at `path` out of date, "" for none)
+inline void need_free_space(const std::string& path, uint64_t bytes, const char* what, const std::string& newer = "") {
   std::error_code e;
   const auto dir = std::filesystem::path(path).parent_path();
   const auto sp = std::filesystem::space(dir.empty() ? std::filesystem::path(".") : dir, e);
@@ -70,7 +73,17 @@ inline void need_free_space(const std::string& path, uint64_t bytes, const char*
   if (sp.available < need) {
     char msg[160];
     snprintf(msg, sizeof msg, " needs %.1f GB on its drive, %.1f GB are free: ", need / 1e9, sp.available / 1e9);
-    throw std::runtime_error(std::string(what) + " " + path + msg + "free some space, or put the models on another drive");
+    // (an older file of that name stays until the new one is whole: its bytes are the room, if the user gives them up)
+    const uint64_t old = std::filesystem::exists(path, e) ? std::filesystem::file_size(path, e) : 0;
+    std::string alt;
+    if (!e && old > 0) {
+      char gb[32];
+      snprintf(gb, sizeof gb, "%.1f GB", old / 1e9);
+      alt = std::string("; or delete the old file of that name (") + gb + "), which the new one replaces";
+      if (!newer.empty()) alt += ": " + newer + " is newer than it";
+    }
+    throw std::runtime_error(std::string(what) + " " + path + msg +
+                             "free some space, or put the models on another drive" + alt);
   }
 }
 // (self audit 2026-11-20 A8: guards counted, not told apart by the handler they replaced, so two builds on two threads
@@ -151,8 +164,20 @@ struct XBuildStopGuard {
     if (old == SIG_IGN) std::signal(sig, SIG_IGN);  // (kept ignored)
     return old;
   }
+#ifndef _WIN32
+  // (stopsig's thread asks: a file is being written, so that stops at its next check and the last guard ends the
+  //  process)
+  static bool held(int sig) {
+    std::lock_guard<std::mutex> g(mu());
+    if (depth > 0) g_xbuild_sig.store(sig);
+    return depth > 0;
+  }
+#endif
   XBuildStopGuard() {
     std::lock_guard<std::mutex> g(mu());
+#ifndef _WIN32
+    stopsig::taken.store(held);
+#endif
     if (depth++ == 0) {
       old_int = take(SIGINT);
       old_term = take(SIGTERM);
@@ -165,6 +190,9 @@ struct XBuildStopGuard {
     std::signal(SIGINT, old_int == SIG_ERR ? SIG_DFL : old_int);
     std::signal(SIGTERM, old_term == SIG_ERR ? SIG_DFL : old_term);
     const int sig = g_xbuild_sig.exchange(0);
+#ifndef _WIN32
+    if (sig && stopsig::on) stopsig::end(sig);  // (blocked in this thread: a raise would do nothing)
+#endif
     if (sig) std::raise(sig);
   }
   // (resumable: the expert file, whose .tmp is kept after a finished layer and taken up again at the next start, S2)
@@ -476,7 +504,14 @@ struct ExpertStore {
       }
       path = fixed_path;
     }
-    if (!valid(fp, package)) {
+    // (the fingerprint is part 1's, a few MB of keys in unsloth's splits: a part with the experts, replaced or
+    //  downloaded to its end after the expert file was written, left the old experts in use; 2026-12-25)
+    const bool there = valid(fp, package);
+    const std::string newer = there && !package ? newer_part(f, path) : std::string();
+    if (!newer.empty())
+      zlog::eprintf("inferzero: %s changed after the expert file was made from it: writing the expert file again\n",
+                    newer.c_str());
+    if (!there || !newer.empty()) {
       if (package)
         throw std::runtime_error("the package's expert file is missing or does not match: " + path +
                                  " (make the package again from the original GGUF: serverz --pack <gguf>)");
@@ -854,6 +889,18 @@ struct ExpertStore {
     uint32_t magic, version;
     uint64_t fingerprint, layers, experts, bytes;
   };
+  // a split GGUF's later part written after `file` was (its path; empty: none, or no such file)
+  static std::string newer_part(const GgufFile& f, const std::string& file) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto made = fs::last_write_time(file, ec);
+    if (ec) return {};
+    for (const std::string& p : f.part_paths()) {
+      const auto t = fs::last_write_time(p, ec);
+      if (!ec && t > made) return p;
+    }
+    return {};
+  }
   bool valid(uint64_t fp, bool any_fp = false) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) return false;
@@ -1001,12 +1048,13 @@ struct ExpertStore {
     // same bytes are written either way, so the file is the same. Anything else: the .tmp removed as before (S7)
     size_t start_l = 0;
     uint64_t pos = 0;
-    const bool resume = resume_point(tmp, rs, fp, hb, first, start_l, pos);
+    const bool resume = newer_part(f, rs).empty() && resume_point(tmp, rs, fp, hb, first, start_l, pos);
     if (!resume) {
       plat::remove_file(rs.c_str());
       drop_stale_tmp(tmp, lock);  // (S7)
     }
-    need_free_space(path, file_bytes - pos, "the expert file");  // (S3: before anything is written)
+    // (S3: before anything is written)
+    need_free_space(path, file_bytes - pos, "the expert file", newer_part(f, path));
     BuildWatch watch("the expert file", f.path, tmp);            // (S1: a drive that stops answering)
     // unbuffered writes (4 KB multiples from page-aligned buffers): 15 GB through the Windows file cache filled the
     // RAM (3.9 GB left, paging) on the 32 GB laptop
@@ -1245,6 +1293,13 @@ struct ExpertStore {
       throw std::runtime_error("cannot rename " + tmp + " (" + std::to_string(plat::last_error()) + ")");
     out.done = true;
     plat::remove_file(rs.c_str());
+    // (a part dated after now, by a clock that was wrong: the file takes its date, or every start would write it again)
+    for (std::string p = newer_part(f, path); !p.empty();) {
+      std::error_code ec;
+      std::filesystem::last_write_time(path, std::filesystem::last_write_time(p, ec), ec);
+      const std::string q = newer_part(f, path);
+      p = q == p ? std::string() : q;
+    }
     build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     built = true;
   }

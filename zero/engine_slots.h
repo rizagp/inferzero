@@ -24,6 +24,19 @@
   // (ARC_FN_PRECISE's mode, -1 unset; ARC_KV8_PRECISE where it is unset: fn_mode, engine_load.h. "on", serverz
   //  --precise's: kFnPreciseOwn, precise with the K/V cache the model takes by default)
   static constexpr int kFnPreciseOwn = 3;
+  // (the modes by the names the users see, the same in every program: serverz and runz --mode, zero-server -Mode, both
+  //  launchers, the web UI and Pi. docs/design-three-modes.md; -1: no such name)
+  static int mode_by_name(const std::string& s) {
+    return s == "fast" ? 0 : s == "precise" ? 1 : s == "balanced" ? 2 : -1;
+  }
+  static const char* mode_name(int m) { return m == 0 ? "fast" : m == 1 ? "precise" : "balanced"; }
+  // (what to write for a switch of before 2026-12-25; null: not one of them)
+  static const char* old_mode_flag(const std::string& a) {
+    return a == "--fast" ? "--mode fast"
+         : a == "--faster-precise" ? "--mode balanced"
+         : a == "--precise-f16" ? "--mode precise"
+         : a == "--precise" ? "--mode balanced (Qwen4's default) or --mode precise (Flash Next's)" : nullptr;
+  }
   static int fn_mode_env() {
     static const int m = [] {
       if (const char* e = getenv("ARC_FN_PRECISE")) {
@@ -52,7 +65,7 @@
   // (precise mode with the int8 K/V cache, Qwen4 and Flash Next: ARC_FN_PRECISE=2, Qwen4's default since 2026-12-22,
   //  Flash Next's when asked for or with ARC_FN_QWEN4=1; not with ARC_FN_KV16, and kv8_precise_on not with
   //  --attn-f32 either)
-  bool kv8_hc() const { return hp.hc && fn_mode() == 2 && !fn_kv16(); }
+  bool kv8_hc() const { return mode_form().kv == gemm::KvForm::Int8Blocks && !fn_kv16(); }
   bool kv8_precise_on() const { return kv8_hc() && opt.attn_int8; }
   // int8 attention scale blocks per row: Gemma 4's rings and the precise KV8 cache use one per 64 dims; other Qwen
   // int8 caches keep one a row
@@ -160,7 +173,13 @@
       sysman_read_ = true;
       return;
     }
-    if (opt.pp_size > 1) return;
+    // (a layer split's stage: its GPU's free memory read here, before it allocates anything. Read at the first use,
+    //  after the weights and the context were on the GPU, it left them out, and the expert cache's size took them off a
+    //  second time: Qwen4 over a B580 and an A770, ~3 GiB a card at 32K, 7 at 1M. Until 2026-12-25)
+    if (opt.pp_size > 1) {
+      (void)device_mem();
+      return;
+    }
 #ifndef _WIN32
     if (zrt::integrated() || tp_on() || !sysman_vram::enabled() || zrt::plan_as.on) return;  // (a plan: its own memory)
     std::vector<sysman_vram::Sample> xs(1);
@@ -300,7 +319,7 @@
   // the RAM available now, for this load's plans (Linux; a no-op on Windows, where it is not counted)
   static void note_ram_available() {
 #ifndef _WIN32
-    ram_at_load() = plat::ram_available();
+    ram_at_load() = plat::ram_available_gpu();
     share_said() = 0;
 #endif
   }
@@ -466,7 +485,7 @@
     if (r == 0) return;
     const uint64_t N = tp_on() ? (uint64_t)std::max(1, opt.tp_size) : 1;
     const uint64_t cap = xc_ ? xc_->st.ram_cap() : 0, used = xc_ ? xc_->st.ram_bytes() : 0;
-    const uint64_t tier_left = (cap > used ? cap - used : 0) * N, avail = plat::ram_available();
+    const uint64_t tier_left = plat::ram_gpu_takes((cap > used ? cap - used : 0) * N), avail = plat::ram_available();
     const uint64_t keep = (2ull << 30) + tier_left;
     ckpt_cap_ = std::min(r, avail > keep ? (avail - keep) / N : 0);
     if (!tp_on() || opt.tp_rank == 0) {
@@ -672,7 +691,10 @@
   //  passes without kernels (launch_dry) need the routing real, so not with these)
   bool expert_cache() const { return xc_ != nullptr; }
   // (not the QSA 27B yet: its tails would need the roll-back per row of the batched pass)
-  bool batch_verify_ok() const { return batch_ok() && has_mtp && !gemma_mtp_ && !hp.hc && !hp.qsa_own && !pp_front_; }
+  // (nor a model of residual streams, Flash Next / Qwen4 and NemoChonk: hp.streams)
+  bool batch_verify_ok() const {
+    return batch_ok() && has_mtp && !gemma_mtp_ && !hp.streams() && !hp.qsa_own && !pp_front_;
+  }
   const std::vector<float>& forward_batch(const std::vector<int>& slots, const std::vector<int>& toks) {
     TP_MIRROR_ROWS(forward_batch(slots, toks), TpMirror::kBatch, (int)slots.size());
     const int B = (int)slots.size();

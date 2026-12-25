@@ -140,12 +140,19 @@ struct MtSplit {
 };
 // a prompt chunk's GEMM on the W8 form (gemm.cl, gemm_x8.cl)
 struct TileParams {
-  int form = -1;   // -1 the GPU's default (DP4a, or XMX where on); the 140T preset: 1 XMX 32-token, 0 DP4a 16-token
+  int form = -1;   // -1 the GPU's default (DP4a, or XMX where on); the 140T preset: 1 XMX 32-token, 0 DP4a 16-token;
+                   // 2 the wide 8-lane XMX tile (gemm_w8x.cl, zero/xe2/engine_w8x.h)
   int tm = 16;     // tokens a tile
-  int cg = 1;      // 16-column groups a work-group (ARC_GEMM_CG)
+  int cg = 1;      // 16-column groups a work-group (ARC_GEMM_CG); form 2: a sub-group
   int splits = 1;  // split-K pieces (ARC_GEMM_SPLIT: ~17 superblocks a piece over K > 8192)
   int wgy = 1;     // token tiles a work-group (up to ARC_GEMM_WGY)
   int rgroup = 4;  // token rows swept together per weight slice (ARC_GEMM_RG)
+};
+
+// (a tile's kernel and its grid for one product: Engine::tile_launch, zero/gemm/strategies/tile.h)
+struct TileLaunch {
+  cl_kernel k = nullptr;
+  size_t gws[2] = {}, lws[2] = {};
 };
 
 // The f32 / BF16 strategy's product (design 3.3 `f32_small`; zero/gemm/strategies/f32.h): C[rows][ldc] = the f32 input
