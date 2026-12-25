@@ -955,8 +955,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       LOG_WRN("inferzero: this model has no form of its own for --mode %s so far: its default runs\n",
               mode_name(mode_asked()));
     if (mode_kind() == gemm::ModeKind::Nanbeige && mode_form().runs == 1 && !opt.dry && first_for_device("nanbeige-1"))
-      LOG_INF("inferzero: Nanbeige4.3's precise mode: H8 on the FFN's gate and up products only, the output head on "
-              "two int8 passes; the K / V cache stays int8\n");
+      LOG_INF("inferzero: Nanbeige4.3's precise mode: two int8 passes a product, without H8 (slower prompts); the "
+              "K / V cache stays int8\n");
     if (getenv("ARC_KV8_PRECISE") && !opt.dry) {
       static std::atomic<bool> said{false};
       if (!said.exchange(true))
@@ -2388,7 +2388,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const bool two = gemm::accuracy_run(accuracy_model(), ae) == gemm::Accuracy::TwoPass;
     const char* test = gemm::accuracy_test(accuracy_model(), ae);
     acc_need_ = gemm::accuracy_run(accuracy_model(), ae);  // (its class, two where a switch asks, one under a test's)
-    if (test && !opt.dry && first_for_device("accuracy"))
+    if (test && !fn_precise() && !opt.dry && first_for_device("accuracy"))
       LOG_WRN("inferzero: %s, a test switch: one int8 pass, too coarse for this model (KL)\n", test);
     q2mm_ = two || fn_precise() || (two_pass_model() && getenv("ARC_FN_Q2") && atoi(getenv("ARC_FN_Q2")) > 0);
     g4_att8_ = q2_ && hp.gemma && hp.n_ple > 0 && !(getenv("ARC_G4_ATT8") && atoi(getenv("ARC_G4_ATT8")) == 0);
