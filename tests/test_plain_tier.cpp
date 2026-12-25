@@ -30,6 +30,7 @@ int main() {
   const size_t keys = 24, n = ((size_t)9 << 20) + 13;
   PlainTier t;
   t.init(keys, 20 * n, 4);
+  std::atomic<uint64_t> want_out{0};
   t.piece_bytes = 3 * n + 5;
   std::atomic<int> bad{0};
   const auto reader = [&](int seed) {
@@ -45,8 +46,9 @@ int main() {
         for (size_t i = 0; i < n; ++i) to[i] = byte_of(k[j], i);  // (the file's read)
         if ((home[j] = t.take(k[j], n))) add.push_back({home[j], to, n});
       }
-      t.copy(hit);
-      t.copy(add);
+      t.copy(hit, t.out);
+      t.copy(add, t.in);
+      want_out += hit.size() * n;
       for (int j = 0; j < 2; ++j) {
         if (home[j]) t.publish(k[j], home[j]);
         for (size_t i = 0; i < n; ++i)
@@ -61,7 +63,10 @@ int main() {
   int there = 0;
   for (size_t k = 0; k < keys; ++k) there += t.find(k) != nullptr;
   CHECK(there == 20 && t.bytes() == 20 * n);
-  t.copy({});
+  CHECK(t.out.bytes == want_out && t.in.bytes == 20 * n && t.out.ns > 0);
+  const uint64_t ns = t.out.ns;
+  t.copy({}, t.out);
+  CHECK(t.out.ns == ns);
   printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
   return fails ? 1 : 0;
 }

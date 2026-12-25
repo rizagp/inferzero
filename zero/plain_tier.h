@@ -6,6 +6,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -18,6 +19,13 @@
 class PlainTier {
  public:
   struct Copy { void* to; const void* from; size_t n; };
+  // what the copies moved and how long they took (each call's own time: two callers at once count twice)
+  struct Moved {
+    std::atomic<uint64_t> bytes{0}, ns{0};
+    double gb() const { return bytes / 1e9; }
+    double ms() const { return ns / 1e6; }
+    double rate() const { return ns ? (double)bytes / (double)ns : 0.0; }  // GB/s
+  };
 
   // cap: bytes at most, taken in pieces as records come. threads: of a copy
   void init(size_t keys, uint64_t cap, int threads) {
@@ -59,11 +67,14 @@ class PlainTier {
   void publish(size_t key, char* p) { rec_[key].store(p, std::memory_order_release); }
 
   // the copies, cut in blocks that the threads take in turn; a thread the system refuses: fewer of them
-  void copy(const std::vector<Copy>& c) const {
+  void copy(const std::vector<Copy>& c, Moved& m) const {
+    if (c.empty()) return;
+    const auto t0 = std::chrono::steady_clock::now();
     std::vector<Copy> b;
     for (const Copy& x : c)
       for (size_t at = 0; at < x.n; at += kBlock)
         b.push_back({(char*)x.to + at, (const char*)x.from + at, std::min(kBlock, x.n - at)});
+    for (const Copy& x : c) m.bytes += x.n;
     std::atomic<size_t> next{0};
     const auto work = [&] {
       for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < b.size();) memcpy(b[i].to, b[i].from, b[i].n);
@@ -77,9 +88,12 @@ class PlainTier {
     }
     work();
     for (std::thread& t : th) t.join();
+    const auto took = std::chrono::steady_clock::now() - t0;
+    m.ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(took).count();
   }
 
   std::atomic<uint64_t> hits{0};
+  Moved out, in;  // (records taken from here; records read from the file and kept here)
   size_t piece_bytes = (size_t)1 << 30;
 
  private:

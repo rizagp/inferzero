@@ -819,7 +819,7 @@ struct ExpertStore {
         c.push_back({r.dst, p, layers[r.layer].rec});
       else
         file.push_back(r);
-    plain.copy(c);
+    plain.copy(c, plain.out);
     plain.hits += c.size();
     read_ssd(file, slots);
     c.clear();
@@ -828,7 +828,7 @@ struct ExpertStore {
       const size_t key = (size_t)r.layer * n_expert + r.expert, rec = layers[r.layer].rec;
       if (char* p = r.home ? nullptr : plain.take(key, rec)) c.push_back({p, r.dst, rec}), made.push_back({key, p});
     }
-    plain.copy(c);
+    plain.copy(c, plain.in);
     for (const auto& m : made) plain.publish(m.first, m.second);
   }
   void read_ssd(const std::vector<Req>& reqs, Slot* slots) {

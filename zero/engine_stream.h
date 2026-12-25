@@ -1258,7 +1258,9 @@
     // (the rate only when reads were timed: the cache's fill at load counts its bytes but not into read_ms, and a
     //  B390 printed "19.59 GB in 0 ms (19587399680000.00 GB/s)", issue #75)
     char rate[48] = "";
-    if (x.read_ms >= 1.0) snprintf(rate, sizeof rate, " (%.2f GB/s)", x.st.bytes_read / 1e6 / x.read_ms);
+    // (nor with ordinary RAM on: read_ms has its copies in it, printed with their own rate below)
+    if (x.read_ms >= 1.0 && !x.st.plain.on())
+      snprintf(rate, sizeof rate, " (%.2f GB/s)", x.st.bytes_read / 1e6 / x.read_ms);
     snprintf(b, sizeof b,
              "experts: generation %llu hits / %llu misses (%.1f %% hit) | prompt %llu cached, %llu read (%llu prefetched) | "
              "SSD %.2f GB in %.0f ms%s",
@@ -1267,9 +1269,11 @@
              x.st.bytes_read / 1e9, x.read_ms, rate);
     std::string r = b;
     if (x.st.plain.on()) {
-      char m[96];
-      snprintf(m, sizeof m, " | ordinary RAM %.2f GB, %llu records from it", x.st.plain.bytes() / 1e9,
-               (unsigned long long)x.st.plain.hits.load());
+      const PlainTier& p = x.st.plain;
+      char m[224];
+      snprintf(m, sizeof m, " | ordinary RAM %.2f GB, %llu records from it: %.2f GB in %.0f ms (%.2f GB/s), "
+               "kept %.2f GB in %.0f ms (%.2f GB/s)", p.bytes() / 1e9, (unsigned long long)p.hits.load(), p.out.gb(), p.out.ms(),
+               p.out.rate(), p.in.gb(), p.in.ms(), p.in.rate());
       r += m;
     }
     if (x.st.ram_bytes()) {
