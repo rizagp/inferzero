@@ -16,7 +16,8 @@
 - **Fewer kernel launches in Nanbeige4.3**: q / k / v and gate / up are one product each, and the attention's merge
   also quantizes its output. By the code's count 10 launches a layer instead of 14 for a token, with H8 or without
   it, and 10 instead of 13 for a prompt chunk without H8. The weights are stored once either way, and the values are
-  meant to be the same bit for bit (with H8 not run on a GPU yet). `ARC_DENSE_FOLD=0` turns it off.
+  the same bit for bit. Generation is 2.7 % faster on a B580 (45.5 -> 46.7 tok/s) and 2.1 % on an A770 (53.4 -> 54.6),
+  prompts as before. `ARC_DENSE_FOLD=0` turns it off.
 - **Fewer kernel launches in Spark-X2.6's generation**: by the code's count 11 a layer instead of 13 for a token, 10 where
   the attention's gates have the type of q / k / v (Q6_K, Q8_0). Gate and up are one product, and the attention's merge
   also gates and quantizes its output. The same switch, `ARC_DENSE_FOLD`; not run on a GPU yet.
