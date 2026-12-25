@@ -9,8 +9,8 @@
 //    the context the first one does (window positions) and the whole block; a sigmoid gate a head; a gelu FFN;
 //  - row i's draft = argmax(logits_i + w2 w1[previous token]), its confidence sigmoid(conf_proj [row_i; w1[prev]] + b).
 // usage: REF_DSPARK=drafter.gguf ref_forward model.gguf @ids   (REF_DSPARK_LIST=1: every position's drafts;
-//        REF_DSPARK_Q=8 / 4: its float matrices as Q8_0 / Q4_0 rows, as the engine loads them without / with
-//        ARC_DFL_Q4=1, the gates Q8_0 in both)
+//        REF_DSPARK_Q=8 / 4: its float matrices as Q8_0 / Q4_0 rows, as the engine loads them with
+//        ARC_DFL_Q4=0 / by default, the gates Q8_0 in both)
 // Included by tools/ref_forward.cpp after its helpers, before ref_spark.h, whose layers give the features.
 #pragma once
 #include <algorithm>

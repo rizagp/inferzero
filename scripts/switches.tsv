@@ -51,7 +51,7 @@ ARC_DFL_MIN	drafting	no	docs	registry row
 ARC_DFL_MIX	drafting	no	kind	registry row
 ARC_DFL_ONE	drafting	no	kind	registry row
 ARC_DFL_P	drafting	no	kind	registry row
-ARC_DFL_Q4	drafting	no	kind	opt-in (a GGUF drafter's float matrices as Q4_0, not Q8_0: Spark-X's DSpark file; the drafts only, the answers unchanged): the box to measure, then the default where it wins
+ARC_DFL_Q4	drafting	no	kind	a GGUF drafter's float matrices as Q4_0, not Q8_0 (the drafts only, the answers unchanged): on for Spark-X's DSpark file; =1 / =0 for any drafter
 ARC_DFL_TOPK	drafting	no	kind	registry row
 ARC_DIST_KEEP	packaging and setup	no	docs	stays hidden: packaging
 ARC_DRIVER_RESERVE_GB	memory and the memory plan	no	kind,userdoc	stays: a user option

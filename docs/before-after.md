@@ -81,6 +81,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-25, Spark-X2.6's DSpark drafter in Q4_0 rows, not Q8_0, by default (`ARC_DFL_Q4`).** Generation of 256
+  tokens, tok/s, Linux, in the order plain, Q8_0, Q4_0, Q4_0, Q8_0, plain (lower, higher reading); every
+  text is the same as without the drafter.
+
+  | | A770 plain | A770 Q8_0 | A770 Q4_0 | B580 plain | B580 Q8_0 | B580 Q4_0 |
+  |---|---|---|---|---|---|---|
+  | IQ4_XS, code | 84.8 | 127.6, 139.8 | 140.3, 145.9 | 111.7 | 162.9, 166.6 | 170.0, 171.5 |
+  | IQ4_XS, prose | 84.8 | 105.1, 112.6 | 113.1, 115.2 | 111.6 | 139.2, 141.9 | 147.4, 147.9 |
+  | Q4_K_M, code | 75.4 | 129.8, 133.8 | 139.1, 140.7 | 101.4 | 210.0, 213.1 | 223.0, 223.5 |
+  | Q4_K_M, prose | 74.3, 75.5 | 77.3, 82.2 | 82.5, 82.9 | 99.6, 101.4 | 117.1, 119.6 | 123.2, 123.4 |
+
+  The slower Q8_0 run was the first of its two each time,
+  so the higher one is the fair comparison: Q4_0 is 0.9-5 % faster by it. GPU memory 0.25-0.26 GiB less. The share of
+  drafts taken moves by 4 points at most. Not measured on the iGPUs.
 - **2026-12-25, Nanbeige4.3: fewer launches a layer, with H8 too (`ARC_DENSE_FOLD`, on; feat/nanbeige-h8-fold).** One
   token takes 10 launches a layer instead of 14: 619 -> 445 a token on the 3B Q6_K. Default mode, `runz --bench-pp 2048
   --n 128`, off / on / on / off, Linux:

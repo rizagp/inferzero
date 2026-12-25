@@ -35,7 +35,9 @@
 - **Spark-X2.6 4B runs (#95).** A small dense model for agents: three of four layers see a window of 512 tokens, the
   rest the whole context. Thinking at two strengths, tool calls, every weight type, one GPU or several. Text only. Its
   DSpark drafter drafts up to 7 tokens a step with `--mtp`, found next to the model or given with `--dflash FILE`. The
-  launchers offer the Q4_K_M file with the drafter (`spark`, 4.8 GB).
+  launchers offer the Q4_K_M file with the drafter (`spark`, 4.8 GB). With the drafter a B580 writes code at 223 tok/s
+  (Q4_K_M; 101 without it) and prose at 123, an A770 140 (75) and 83 (75), the same text. The drafter's weights are kept
+  in 4 bits, faster than in 8 and 0.25 GiB smaller (`ARC_DFL_Q4=0`: 8 bits).
 - **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
   every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
   so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).

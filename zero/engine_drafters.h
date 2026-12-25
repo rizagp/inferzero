@@ -404,15 +404,17 @@
   // a matrix of the GGUF drafter, stored as the model's own weights are (make_weight, the file's type)
   // (a float matrix, BF16 / F16 / F32, requantized to Q8_0 rows as load_w makes them: AtomicChat's Glimmer drafter
   //  has 13 of its 81 tensors in BF16, refused before 2026-12-22, #122)
-  // (ARC_DFL_Q4=1, opt-in: to Q4_0 rows, as dfl_w makes the safetensors form's: 18 bytes where Q8_0 has 34, read at
-  //  every draft block. Only which drafts are made can change, not the answers. fq: the type asked for, Q8_0 for
-  //  DSpark's gates, 16 rows whose bytes do not matter)
-  static uint32_t dfl_float_as() {
-    static const bool q4 = getenv("ARC_DFL_Q4") && atoi(getenv("ARC_DFL_Q4")) != 0;
-    return q4 ? GGML_Q4_0 : GGML_Q8_0;
+  // (to Q4_0 rows for Spark-X's DSpark drafter, as dfl_w makes the safetensors form's: 18 bytes where Q8_0 has 34,
+  //  read at every draft block; faster in every pair on a B580 and an A770, 2026-12-25. ARC_DFL_Q4=0 / 1: Q8_0 / Q4_0
+  //  for any model's. Only which drafts are made can change, not the answers. fq: the type asked for, 0 this default,
+  //  Q8_0 for DSpark's gates, 16 rows whose bytes do not matter)
+  uint32_t dfl_float_as() const {
+    static const char* const v = getenv("ARC_DFL_Q4");
+    return (v && *v ? atoi(v) != 0 : hp.arch == "spark2_5") ? GGML_Q4_0 : GGML_Q8_0;
   }
-  GpuWeight dfl_gw(const GgufTensor& t, uint32_t fq = dfl_float_as()) {
+  GpuWeight dfl_gw(const GgufTensor& t, uint32_t fq = 0) {
     mat(t);
+    if (!fq) fq = dfl_float_as();
     const int N = (int)t.dims[1], K = (int)t.dims[0];
     if (float_type(t.type)) {
       if (K % 32) throw std::runtime_error("DFlash: " + t.name + ": float rows not whole Q8_0 / Q4_0 blocks");
@@ -427,7 +429,7 @@
   // a matrix of the GGUF drafter on a model of a padded width, by dfl_w's rules: the residual's width padded with zeros
   // in its columns and its rows (groups: the rows are that many runs, one row a channel group, each run padded).
   // A load on paper (opt.dry) reads no rows: padded_tensor leaves r.data at the file's shorter rows then
-  GpuWeight dfl_gw_pad(const GgufTensor& t, int groups = 0, uint32_t fq = dfl_float_as()) {
+  GpuWeight dfl_gw_pad(const GgufTensor& t, int groups = 0, uint32_t fq = 0) {
     const int Ef = hp.n_embd_file;
     if (!Ef) return dfl_gw(t, fq);
     mat(t);

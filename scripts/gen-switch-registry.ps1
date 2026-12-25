@@ -223,8 +223,8 @@ $overrides["MTP_AUTO"] = "stays: the server's drafting guard, on by default sinc
 $overrides["MTP_VOCAB_TIER"] = "opt-in (2-hit non-ASCII full-head fallback for ARC_MTP_VOCAB, per slot; bit for bit)"
 $overrides["DFL_ATTN"] = ("the default since 2026-12-21 (the DFlash2 drafter's attention split over the keys; " +
   "the drafts only, the answers unchanged; the laptop's Muse Glimmer 186 -> 13 ms a step); =0 the old dfl_attn")
-$overrides["DFL_Q4"] = "opt-in (a GGUF drafter's float matrices as Q4_0, not Q8_0: Spark-X's DSpark file; the drafts " +
-  "only, the answers unchanged): the box to measure, then the default where it wins"
+$overrides["DFL_Q4"] = "a GGUF drafter's float matrices as Q4_0, not Q8_0 (the drafts only, the answers " +
+  "unchanged): on for Spark-X's DSpark file; =1 / =0 for any drafter"
 $overrides["DFL_GEMV"] = ("the default since 2026-12-21 (the DFlash2 drafter's 16-row products, where its weights " +
   "have no resident W8 form, as one pass of the 9-16-row many-row GEMV, each weight read once; the drafts only, " +
   "the answers unchanged); =2 two passes of 8 rows; =0 the prompt tile")
