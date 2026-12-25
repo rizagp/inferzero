@@ -52,7 +52,7 @@
   // (precise mode with the int8 K/V cache, Qwen4 and Flash Next: ARC_FN_PRECISE=2, Qwen4's default since 2026-12-22,
   //  Flash Next's when asked for or with ARC_FN_QWEN4=1; not with ARC_FN_KV16, and kv8_precise_on not with
   //  --attn-f32 either)
-  bool kv8_hc() const { return hp.hc && fn_mode() == 2 && !fn_kv16(); }
+  bool kv8_hc() const { return mode_form().kv == gemm::KvForm::Int8Blocks && !fn_kv16(); }
   bool kv8_precise_on() const { return kv8_hc() && opt.attn_int8; }
   // int8 attention scale blocks per row: Gemma 4's rings and the precise KV8 cache use one per 64 dims; other Qwen
   // int8 caches keep one a row
@@ -306,7 +306,7 @@
   // the RAM available now, for this load's plans (Linux; a no-op on Windows, where it is not counted)
   static void note_ram_available() {
 #ifndef _WIN32
-    ram_at_load() = plat::ram_available();
+    ram_at_load() = plat::ram_available_gpu();
     share_said() = 0;
 #endif
   }
@@ -472,7 +472,7 @@
     if (r == 0) return;
     const uint64_t N = tp_on() ? (uint64_t)std::max(1, opt.tp_size) : 1;
     const uint64_t cap = xc_ ? xc_->st.ram_cap() : 0, used = xc_ ? xc_->st.ram_bytes() : 0;
-    const uint64_t tier_left = (cap > used ? cap - used : 0) * N, avail = plat::ram_available();
+    const uint64_t tier_left = plat::ram_gpu_takes((cap > used ? cap - used : 0) * N), avail = plat::ram_available();
     const uint64_t keep = (2ull << 30) + tier_left;
     ckpt_cap_ = std::min(r, avail > keep ? (avail - keep) / N : 0);
     if (!tp_on() || opt.tp_rank == 0) {

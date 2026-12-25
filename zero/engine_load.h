@@ -44,6 +44,13 @@
     ops_.load(dir, KernelParts::kOps);
     dec_.load(dir, KernelParts::kDecode);
     if (hp.moe) moe_src_ = read_file(dir + "/moe.cl");
+    if (bare_) {  // (no language model: the others are built as they are used)
+      if (gemm_src_.empty() || ops_.all().empty() || dec_.all().empty())
+        throw std::runtime_error("kernel files not found in " + dir);
+      const auto tabs = build_iq_tables();
+      if (!tabs_) tabs_ = buf(tabs.size() * 4, tabs.data());
+      return;
+    }
     auto p = [&](const char* n) { return kernel("ops", "", n); };
     // (h8f_defs_: H8's float copy of the activations, zero/engine_h8.h; empty otherwise)
     // (Xe-LPG with the float copy: 256 registers. ocloc 26.40 mtl spills its -DH8F form, one register written to
@@ -899,12 +906,18 @@
   // (fn_mode_env: the switches' value, in engine_slots.h with the other public ones the server reads)
   // (Nemotron-H has the precise mode only: one int8 pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top
   //  token, with its attention in float already; the two passes 0.00045 and 100 %. IQ4_XS, 2026-12-24)
-  int fn_mode() const {
-    if (hp.one_mixer) return 1;
+  // (the table: zero/gemm/modes.h, a model's kind and mode -> its form; every other model has one form so far, mode 2)
+  gemm::ModeKind mode_kind() const { return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer}); }
+  // the mode asked for: 0 / 1 / 2, or -1 for the model's own
+  int mode_asked() const {
     const int m = opt.fn_precise >= 0 ? opt.fn_precise : fn_mode_env();  // (EngineOptions::fn_precise: a variant's)
-    return m >= 0 && m != kFnPreciseOwn ? m : q4_forms() ? 2 : 1;
+    return m == kFnPreciseOwn ? -1 : m;
   }
-  bool fn_precise() const { return fn_mode() != 0; }
+  gemm::ModeForm mode_form() const {
+    const int m = mode_asked();
+    return gemm::mode_form(mode_kind(), m >= 0 ? m : gemm::mode_default(mode_kind(), fn_qwen4_env()));
+  }
+  bool fn_precise() const { return mode_form().two_pass; }
   // (each of precise mode's parts alone, for measuring which one carries the default mode's error (the plan's F1,
   //  2026-11-18). The HC mixers' rows as the file has them (BF16) are the default since 2026-11-19 (the user's
   //  choice): the default mode's KL against f32 0.0153 / 0.0283 / 0.0105 -> 0.0046 / 0.0083 / 0.0091 (160 code tokens,
@@ -919,7 +932,7 @@
   //  token-by-token path gives 0.17 and H8 0.023)
   bool w8_mins_on() const {
     static const int env = getenv("ARC_W8_MINS") ? atoi(getenv("ARC_W8_MINS")) : -1;
-    return env == 1 || (two_pass_model() && fn_precise() && env != 0);
+    return env == 1 || (fn_precise() && env != 0);
   }
   // whether this load has a Q4_1 / Q5_1 weight in that form, the model's or its GGUF drafter's: only then the start
   // builds and checks its XMX tile (xmx_check; without the check these types run on DP4a)

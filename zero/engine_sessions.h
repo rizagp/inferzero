@@ -560,6 +560,7 @@
   GgufFile f_;
   std::string path_;
   ClRt cl_;
+  std::string wh_src_;  // (whisper.cl)
   std::string gemm_src_, asr_src_, gemmw8i_src_;  // (gemmw8i: decode.cl in front of gemm.cl, ARC_MOE_W8_INLINE)
   KernelParts ops_, dec_;  // (zero/kernels/ops*.cl, decode*.cl: a kernel built from its part and the ones before it)
   std::map<std::string, cl_kernel> kcache_;
@@ -765,7 +766,7 @@
     //  layers that reuse another's KV (kv_src, from n_layer_kv on) none. 6 bytes a value counted Gemma 4 31B ~2.8x;
     //  the first form of this fix (2 hd + 8, a ring of window + 2,048) 4-5 % and a chunk's length short, the
     //  Researcher's review of 71d3fa0. The old rule (exact false) keeps 6 bytes a value and window + 2,048)
-    const bool q2_est = hp.gemma || (two_pass_model() && fn_precise());  // (q2_init's q2_, which runs after this)
+    const bool q2_est = hp.gemma || fn_precise();  // (q2_init's q2_, which runs after this)
     const bool frows_est = (q2_est && hp.gemma) || hp.qwen3;
     const bool att8_est = q2_est && hp.gemma && hp.n_ple > 0 && !(getenv("ARC_G4_ATT8") && atoi(getenv("ARC_G4_ATT8")) == 0);
     // (the tight chunk; 1024 below where 4096 would cost weights in RAM, which kv_est then reads)
