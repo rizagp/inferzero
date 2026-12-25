@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **New, opt-in: the 8-bit KV cache with its rows rotated (`ARC_KV_V8R=1`, `2` or `3`).** A fixed rotation of each head's
+  values, of its queries and keys, or of both, before they are rounded to 8 bits, meant to lose less to the rounding at
+  the same memory. For models with the shared 8-bit attention and one scale a row. Not measured on a GPU yet.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only; its DFlash2 drafter is not supported yet. The launchers offer the Q6_K file (`nb3b`,

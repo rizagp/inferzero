@@ -983,7 +983,8 @@
     if (!hp.streams() && !sized && h8_out_ok(L.wo, nh * hd, Mp, T)) {
       H8Share sh(this);
       int K = nh * hd;
-      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt());  // (ARC_KV_V4R: V's rotation undone)
+      // (ARC_KV_V4R, ARC_KV_V8R: V's rotation undone)
+      cl_kernel k = h8_out_kernel("attn_gate_h8r", K, Mp, L.wo.role, v4r_opt() + kv8r_gate_opt());
       set_args(k, 0, o_, big_, ldq, K, Mp, T, aq_, asc_, absum_, a_out, h8_aq_, h8_asc_);
       h8_out_run("attn_gate_h8r", k, K, Mp);
       block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
