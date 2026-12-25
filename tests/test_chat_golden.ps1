@@ -1,6 +1,7 @@
 # Checks bin\chat_render.exe against committed golden renderings of the chat templates, byte for byte:
 #   render.cases  the native Qwen rendering (src/chat.h), each case with q38 off and on   (14 renderings)
 #   render_q4.cases  Qwen4's (src/chat.h render_qwen4)                                    (5 renderings)
+#   jinja_q4.cases  minja on the Qwen4 "sharp" template (--chat-template), tests\data\qwen4_sharp_template.jinja
 #   jinja.cases   minja (src/chat_jinja.h) on the Gemma 4 templates in tests\data         (9 cases x 3 templates)
 # A case is one line: its name, a tab, the request as chat_render reads it ({messages, tools?, enable_thinking?,
 # reasoning_effort?}); the golden of each rendering is tests\chat_golden\<suite>\<template>.<case>.txt.
@@ -88,6 +89,13 @@ foreach ($t in "gemma4_template", "gemma4_e4b_template", "gemma4_google_template
   if (-not (Test-Path $tp)) { "SKIP jinja / ${t}: $tp missing"; continue }
   foreach ($c in (Read-Cases (Join-Path $gold "jinja.cases"))) { $runs += , @("jinja", $t, $c[0], $c[1].Trim(), @("--jinja", $tp)) }
 }
+# (Qwen4 --chat-template, 2026-12-25: minja on the "sharp" Qwen4 template, jinja_q4.cases, goldens jinja_q4\<template>.<case>.txt;
+#  each rendering was diffed against Python Jinja2's on the same request: all identical, CRLF normalised. preserve_thinking
+#  reaches the template through JinjaChat::render's optional argument: only this suite passes it)
+$q4t = Join-Path $Data "qwen4_sharp_template.jinja"
+if (Test-Path $q4t) {
+  foreach ($c in (Read-Cases (Join-Path $gold "jinja_q4.cases"))) { $runs += , @("jinja_q4", "qwen4_sharp_template", $c[0], $c[1].Trim(), @("--jinja", $q4t)) }
+} else { "SKIP jinja_q4: $q4t missing" }
 
 $ok = $true; $n = 0
 foreach ($r in $runs) {

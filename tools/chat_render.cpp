@@ -27,7 +27,10 @@ int main(int argc, char** argv) {
     ts << tf.rdbuf();
     try {
       JinjaChat j(ts.str(), "<bos>", "<eos>");
-      out = j.render(c["messages"], c["tools"], true, o.enable_thinking, o.reasoning_effort);
+      // (preserve_thinking only when the case names it: Gemma cases never do)
+      std::optional<bool> pt;
+      if (c["preserve_thinking"].is_bool()) pt = c["preserve_thinking"].as_bool();
+      out = j.render(c["messages"], c["tools"], true, o.enable_thinking, o.reasoning_effort, pt);
     } catch (const std::exception& e) {
       zlog::eprintf("template error: %s\n", e.what());
       return 2;

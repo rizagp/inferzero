@@ -34,6 +34,7 @@ struct ServeOpts {
   int think_budget = -1;
   bool preserve_thinking = false;
   std::string system_append_file;  // --system-append
+  std::string chat_template_file;  // --chat-template (Qwen4)
   double sess_gb = 0.0;
   bool prefix_cache = true;
   double prefix_gb = 8.0;  // all models' saved system prompts together (0 = no limit)
@@ -734,6 +735,19 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     ss << f.rdbuf();
     srv.system_append_ = chat::rstrip_nl(ss.str());
     if (!srv.q4_) zlog::eprintf("--system-append: only Qwen4's template takes it, ignored for this model\n");
+  }
+  if (!so.chat_template_file.empty()) {
+    if (!srv.q4_) {
+      zlog::eprintf("--chat-template: only Qwen4's template is replaceable, ignored for this model\n");
+    } else {
+      std::ifstream f(so.chat_template_file, std::ios::binary);
+      if (!f) throw std::runtime_error("--chat-template: cannot read " + so.chat_template_file);
+      std::stringstream ss;
+      ss << f.rdbuf();
+      // (minja parses at construction: a template it cannot read stops the launch here, not at the first request)
+      srv.q4_jinja_ = std::make_unique<JinjaChat>(ss.str(), "", "<|im_end|>");
+      if (!srv.system_append_.empty()) zlog::eprintf("--system-append: not used with --chat-template (the template owns the system turn)\n");
+    }
   }
   srv.default_preserve_ = so.preserve_thinking || srv.q4_ || srv.nemo_;  // (their templates keep the reasoning)
   if (srv.q4_)  // (offered as experimental since 2026-12-04: tools/server_catalog.h)

@@ -423,7 +423,8 @@ class Server {
     if (ocr_) body = ocr_request(body);
     const bool nemo_bos = nemo_ && eng_.gguf().get_int("tokenizer.ggml.add_bos_token", 0) != 0;
     const std::string bos = (glim_ || chonk_ || nemo_bos) && tok_.bos >= 0 ? tok_.piece(tok_.bos) : std::string();
-    return chatinput::render(body, tok_, {.gemma = jinja_.get(), .inkling = ink_, .ds41 = ds41_, .glimmer = glim_,
+    return chatinput::render(body, tok_, {.gemma = jinja_.get(), .qwen4_jinja = q4_jinja_.get(),
+                                          .inkling = ink_, .ds41 = ds41_, .glimmer = glim_,
                                           .chonk = chonk_, .nemotron = nemo_, .bos = bos,
                                           .qwen38 = q38_, .qwen4 = q4_,
                                           .can_preserve = can_preserve_, .default_preserve = default_preserve_,
@@ -1045,6 +1046,7 @@ class Server {
   bool default_preserve_ = false;  // --preserve-thinking (requests can override it: chat_template_kwargs)
   bool nemo_ = false;              // Nemotron-H (src/chat_nemotron.h): the same default
   bool q4_ = false;                // Qwen4's template (src/chat.h render_qwen4): preserve_thinking on by default
+  std::unique_ptr<JinjaChat> q4_jinja_;  // --chat-template FILE (Qwen4 only; set by load_model)
   std::string system_append_;   // --system-append FILE: its text (Qwen4 preamble system turn)
  private:
 
@@ -1375,7 +1377,7 @@ static int server_main(int argc, char** argv) {
       {"--dspark", "a DSpark drafter .gguf"}, {"--no-dflash", ""},
       {"--draft", "auto, mtp or dflash"}, {"--mmproj", "an mmproj .gguf file"}, {"--no-mmproj", ""},
       {"--image-min-tokens", "a number of tokens"}, {"--image-max-tokens", "a number of tokens"},
-      {"--mtp-drafts", "a number, e.g. 3"}, {"--mtp-min-p", "a probability, e.g. 0.5"}, {"--copy-draft", ""}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""}, {"--system-append", "a text file"},
+      {"--mtp-drafts", "a number, e.g. 3"}, {"--mtp-min-p", "a probability, e.g. 0.5"}, {"--copy-draft", ""}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""}, {"--system-append", "a text file"}, {"--chat-template", "a Jinja template file"},
       {"--kernels", "a folder"}, {"--session-cache-gb", "GiB, 0 = off"}, {"--session-dir", "a folder"},
       {"--slots", "1..8"}, {"--gpus", "1..64"}, {"--split", "tensor or layer"}, {"--tensor-split", "shares a GPU, e.g. 3,1"},
       {"--no-swap", ""}, {"--no-web-tools", ""},
@@ -1529,6 +1531,7 @@ static int server_main(int argc, char** argv) {
     else if (a == "--think-budget") so.think_budget = to_int(a, next());
     else if (a == "--preserve-thinking") so.preserve_thinking = true;
     else if (a == "--system-append") so.system_append_file = next();
+    else if (a == "--chat-template") so.chat_template_file = next();
     else if (a == "--kernels") so.eo.kernel_dir = next();
     else if (a == "--session-cache-gb") so.sess_gb = std::clamp(to_double(a, next()), 0.0, 4096.0);
     else if (a == "--session-dir") so.sess_dir = next();
@@ -1806,6 +1809,8 @@ static int server_main(int argc, char** argv) {
             "  --preserve-thinking   earlier turns keep their reasoning (Qwen3.6 template option; requests can override it\n"
             "                        with chat_template_kwargs.preserve_thinking; Qwen3.8 always keeps it)\n"
             "  --system-append FILE  Qwen4: the file's text goes into the first system turn, after the reasoning-effort line\n"
+            "  --chat-template FILE  Qwen4: render prompts with this Jinja template (minja) instead of the built-in one; it gets\n"
+            "                        enable_thinking, reasoning_effort, preserve_thinking; replies are parsed as before\n"
             "  --mmproj FILE         image projector (default: found next to the model); --no-mmproj: none\n"
             "  --image-min-tokens N  an image becomes at least N tokens (smaller images are scaled up; Qwen: 32x32 pixels\n"
             "                        per token, default 256; Gemma 4 12B: 48x48 pixels, default 1120)\n"

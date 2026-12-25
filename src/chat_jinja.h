@@ -4,6 +4,7 @@
 #pragma once
 #include "json.h"
 #include <minja/chat-template.hpp>
+#include <optional>
 #include <string>
 
 class JinjaChat {
@@ -97,9 +98,10 @@ class JinjaChat {
   }
 
   // messages / tools in OpenAI form. Tool-call arguments sent as JSON strings are turned into objects (templates
-  // iterate over them). `enable_thinking` and `reasoning_effort` are passed as template variables.
+  // iterate over them). `enable_thinking` and `reasoning_effort` are passed as template variables, `preserve_thinking`
+  // only when given (Qwen4's --chat-template reads it; Gemma 4's caller leaves it out, so its renderings stay as they were).
   std::string render(const Json& messages, const Json& tools, bool add_generation_prompt, bool enable_thinking,
-                     const std::string& reasoning_effort = "") const {
+                     const std::string& reasoning_effort = "", std::optional<bool> preserve_thinking = std::nullopt) const {
     minja::chat_template_inputs in;
     in.messages = nlohmann::ordered_json::parse(messages.dump());
     for (auto& m : in.messages) {
@@ -117,6 +119,7 @@ class JinjaChat {
     in.extra_context = nlohmann::ordered_json::object();
     in.extra_context["enable_thinking"] = enable_thinking;
     if (!reasoning_effort.empty()) in.extra_context["reasoning_effort"] = reasoning_effort;
+    if (preserve_thinking) in.extra_context["preserve_thinking"] = *preserve_thinking;
     minja::chat_template_options o;
     o.apply_polyfills = false;
     return t_.apply(in, o);

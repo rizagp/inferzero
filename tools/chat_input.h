@@ -123,6 +123,7 @@ namespace chatinput {
 
   struct ModelTemplate {
     const JinjaChat* gemma = nullptr;
+    const JinjaChat* qwen4_jinja = nullptr;  // (Qwen4 --chat-template FILE: rendered by it instead of chat::render_qwen4)
     bool inkling = false, ds41 = false;
     bool glimmer = false;  // (Muse Glimmer, src/chat_glimmer.h)
     bool chonk = false;    // (NemoChonk, src/chat_nemochonk.h)
@@ -221,6 +222,8 @@ namespace chatinput {
         return nemotron::render(msgs, rendered_tools,
                                 {.thinking = co.enable_thinking, .keep_reasoning = co.preserve_thinking,
                                  .bos = model.bos});
+      if (model.qwen4 && model.qwen4_jinja)  // (the wire markers stay Qwen4's: the output parser keys on them, not on the renderer)
+        return model.qwen4_jinja->render(msgs, rendered_tools, true, co.enable_thinking, co.reasoning_effort, co.preserve_thinking);
       if (model.qwen4) return chat::render_qwen4(msgs, rendered_tools, co);
       if (const int k = chat::dropped_system(msgs, model.qwen38))
         LOG_WRN("inferzero: %d system message(s) after the start of the chat left out: this model's template takes "
