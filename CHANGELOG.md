@@ -5,16 +5,16 @@
 - **Nanbeige4.3 has two modes, balanced (its default) and precise** (`--mode`), in both with each head's queries and
   keys rotated before they are rounded to 8 bits (`ARC_KV_QK8R=0`: off). The default runs its prompt products in H8
   (one scale a row) on every GPU whose dense models do: Q6_K, 2,048 tokens of prose / code, KL 0.0107 / 0.0130 and
-  97.2 / 97.3 % the same top token on a B580, 0.0114 / 0.0114 and 96.7 / 97.8 % on an A770. The precise mode (`--mode
-  precise`) keeps H8 to the FFN's gate and up products and gives the output head a second int8 pass: 0.0060 / 0.0068
-  and 98.3 / 98.9 % in the f32 reference with these roundings, not yet seen on a card, with slower prompts. Its cache
-  stays in 8 bits, so conversations can be saved. `--mode fast` runs balanced: nothing faster is known. Without H8 a
-  2,048-token prompt ran at 2,050 for 5,100 tok/s on the B580 and 1,460 for 4,750 on the A770.
+  97.2 / 97.3 % the same top token on a B580, 0.0114 / 0.0114 and 96.7 / 97.8 % on an A770. Prompts of 4,096 tokens ran
+  at 3,941 and 4,351-4,378 tok/s there, as fast as without the rotation. The precise mode (`--mode precise`) runs every
+  product twice, without H8: 98.7 % on 2,048 tokens of code and 99.4 % on 480 of prose before the rotation, with much
+  slower prompts. Its cache stays in 8 bits, so conversations can be saved. `--mode fast` runs balanced: nothing faster
+  is known. Other cards take the same modes; only the B580 and the A770 are measured.
 - **Two switches for the forms between:** `ARC_H8_PARTS` chooses the matrices H8 runs on (`0` all, `1` not the FFN's
   down, `2` the FFN's gate and up only), `ARC_HEAD_Q2=1` gives the output head alone two int8 passes. Unset, a model's
   mode decides.
-- **A closer one-pass form for Nanbeige4.3's precise mode, opt-in** (`ARC_ACT16=1` with `ARC_H8_SB=1`): prompt chunks
-  round their activations with a scale for every 16 values, not 32, and the FFN's gate and up run in H8 with a scale for
+- **A closer one-pass form for Nanbeige4.3's precise mode, opt-in** (`ARC_H8_PARTS=2 ARC_H8_SB=1 ARC_ACT16=1`): prompt
+  chunks round their activations with a scale for every 16 values, not 32, and the FFN's gate and up run in H8 with a scale for
   every 256 values, not one a row. In the f32 reference with these roundings (Q6_K, 2,048 tokens of prose / code) KL is
   0.0041 / 0.0038 and the top token the same 98.2 / 99.2 % of the time with no second pass. No GPU has run it: the
   modes are unchanged. `ARC_H8_SB=1` now rotates in registers, from the f32 rows and with random signs, reads a staged
