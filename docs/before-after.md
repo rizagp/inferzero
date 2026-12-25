@@ -81,6 +81,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-25, Nanbeige4.3: H8 with q and K rotated by default, two passes in its precise mode.** Nanbeige4.3 3B Q6_K,
+  one B580 and one A770 under Linux, `runz --bench-pp 4096 --n 64`, the forms in turns there and back; KL against the
+  f32 reference at 2,048 positions, prose / code, the top token without near-ties.
+
+  | | A770 prompt | B580 prompt | KL, A770 | KL, B580 | Same top token, A770 / B580 |
+  |---|---|---|---|---|---|
+  | before: H8, not rotated | 4,340-4,382 | 3,948 | 0.0154 (simulated) / 0.0209 | - / 0.0158 | 96.0 % (simulated) / 97.0 %; - / 97.0 % |
+  | after: q and K rotated | 4,351-4,378 | 3,941 | 0.0114 / 0.0114 | 0.0107 / 0.0130 | 96.7 / 97.8 %; 97.2 / 97.3 % |
+
+  Generation is the same (A770 50.4-51.3, B580 44.3-44.7 tok/s). The precise mode's two passes read 0.0078, 98.7 % on
+  code before the rotation; its speed is not measured. The forms between are in
+  [design-three-modes.md](design-three-modes.md), section 4.
 - **2026-12-25, the sum of a token's experts in vectors at 128 registers, opt-in** (`ARC_MOE_COMBINE=1`; `moe.cl`
   `moe_combine_vec`, `moe_combine_vec1`, `tp.cl` `tp_moe_combine_vec`; catduckgnaf's PR #313). Before: `moe_combine` at
   256 registers, one value a work-item. After, with =1: 128 registers, so twice the threads, and four values a

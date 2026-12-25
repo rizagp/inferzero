@@ -63,15 +63,16 @@ inline ModeForm mode_form(ModeKind k, int mode) {
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
   // Nanbeige4.3, q and K rotated before int8 (ARC_KV_QK8R) in every mode. Q6_K, 2,048 positions, prose / code, the top
-  // token without near-ties (2026-12-25; docs/design-three-modes.md has the forms not taken):
-  //  2: all in H8, KL 0.0107 / 0.0130, 97.2 / 97.3 % on a B580, 0.0114 / 0.0114, 96.7 / 97.8 % on an A770. H8 off
-  //     altogether, a 2,048-token prompt ran at 2,050 for 5,100 tok/s on a B580, 1,460 for 4,750 on an A770
-  //  1: H8 on gate and up only and the head on two passes: 0.0060 / 0.0068, 98.3 / 98.9 % in the f32 reference with
-  //     these roundings, to be seen on a card. With the head on one pass prose misses 98 %, on both cards (97.4 %) and
-  //     without any H8 (97.8 %, simulated). The int8 cache stays: f16 rows cannot be saved or batched
-  //  0: none faster than 2's is known
+  // token without near-ties; prompts of 4,096 tokens there and back (2026-12-25, a B580 and an A770; the other GPU
+  // kinds take the same rows unmeasured; docs/design-three-modes.md has the forms not taken):
+  //  2: all in H8, one pass: KL 0.0107 / 0.0130, 97.2 / 97.3 % on the B580, 0.0114 / 0.0114, 96.7 / 97.8 % on the A770;
+  //     3,941 and 4,351-4,378 tok/s, as fast as without the rotation (3,948, 4,340-4,382)
+  //  1: two passes, which leave H8 off: 0.0078, 98.7 % on code (2,048), 0.0091, 99.4 % on prose (480), both read before
+  //     the rotation. No one-pass form measured reaches 98 % on prose: H8 but for the FFN's down 96.8 %, on gate and up
+  //     only 97.4 %. The int8 cache stays: f16 rows cannot be saved or batched
+  //  0: 2's form: without the rotation it is less exact and no faster
   constexpr ModeForm kNanbeige[3] = {{2, KvForm::Own, false, false},
-                                     {1, KvForm::Own, false, false, H8Parts::GateUp, true},
+                                     {1, KvForm::Own, true, false},
                                      {2, KvForm::Own, false, false}};
   constexpr ModeForm kOther = {2, KvForm::Own, false, false};
   const int i = mode < 0 || mode > 2 ? 2 : mode;
