@@ -35,8 +35,8 @@ struct AccuracyEnv {
 // themselves, q2_init).
 // Nanbeige4.3, 44 layer runs, Q6_K, 480 positions (2026-12-25), one pass and the int8 attention: code 0.0171 / 0.0101
 // (A770 / B580), 96.5 / 96.9 % the same top token, prose 0.0141, 96.1 % (A770), just over the limits. With q and K
-// rotated one pass is inside them (gemm/modes.h). Two (ARC_NB_Q2=1): 0.0078 / 0.0091, 98.7 / 99.4 % (code_2048 /
-// prose_480); with the float attention as well (ARC_NB_FLOAT=1) 0.0001 / 0.0002, 100 %
+// rotated one pass is inside them (gemm/modes.h). Two (its precise mode, ARC_NB_Q2=1): 0.0078 / 0.0091, 98.7 /
+// 99.4 % (code_2048 / prose_480); with the float attention as well (ARC_NB_FLOAT=1) 0.0001 / 0.0002, 100 %
 inline Accuracy accuracy_of(const AccuracyModel& m) {
   return (m.gemma && !m.gemma_ple) || m.qwen3 ? Accuracy::TwoPass : Accuracy::OnePass;
 }
