@@ -99,7 +99,7 @@ $rules = @(
   @('^(COPY_|DFL_|DSP_|MTP_|SELFTEST_DRAFT)', 'drafting', 'no'),
   @('^(NPU)', 'the NPU', 'yes'),
   @('^(HOST_CPU|HOST_GEMV)', 'the host CPU', 'yes'),
-  @('^(WH_GEMV|WH_Q2|WH_ARSG|WH_RB|WH_FT)', 'the encoders (vision, audio, speech)', 'yes'),
+  @('^(WH_Q2|WH_RB)', 'the encoders (vision, audio, speech)', 'yes'),
   @('^(VIT_F32|VIT_Q2|VIT_XMX|VIT_ATTN_XMX|ASR_Q2)', 'the encoders (vision, audio, speech)', 'yes'),
   @('^(ASR_|WH_|VIT_|VIS_|MEDIA_)', 'the encoders (vision, audio, speech)', 'no'),
   @('^F32_XMX', 'the prompt GEMMs', 'yes'),
@@ -163,14 +163,14 @@ $overrides = @{
   # (aliases of a user flag)
   ZERO_NO_STREAM = "alias of a user option (--no-stream)"; COPY_DRAFT = "alias of a user option (--copy-draft)"
   # (form choices: catalog entries and a tuner setting)
-  DS_ATTN_HPW = $cat; QSA_RT = $cat; FA_ROWS = $cat; FA_GQ = $cat; FA_KB = $cat; FA_SPLIT = $cat; WH_ARSG = $cat
-  WH_FT = $cat; WH_RB = $cat; '140T_MIN' = $cat; GEMM_XW_GRF = $cat; X16_GRF = $cat; GEMM_XW_K128 = $cat
+  DS_ATTN_HPW = $cat; QSA_RT = $cat; FA_ROWS = $cat; FA_GQ = $cat; FA_KB = $cat; FA_SPLIT = $cat
+  WH_RB = $cat; '140T_MIN' = $cat; GEMM_XW_GRF = $cat; X16_GRF = $cat; GEMM_XW_K128 = $cat
   GEMM_XW_SLM = $cat; GEMV_ROWS = $cat; GV_K4 = $cat; GV_SMALL = $cat; GV_SMALL_ANY = $cat; GV4 = $cat
   HOST_GEMV_MB = $cat; G4_RG_GU = $cat; G4_RTILE = $cat; MOE_ASCT = $cat; MOE_RG_MAX = $cat; MOE_RG_NY = $cat
   MOE_G = $cat; FA_FS = $cat; FA_GR = $cat; FA_HL = $cat; FA_QB = $cat; HCF_ROWS = $cat
   GPREP_GRF = "catalog GRF setting, the switch retired"
   # (retired with their old kernels or as aliases)
-  CT = $ret; WH_GEMV = $ret; FA_GH = $ret
+  CT = $ret; FA_GH = $ret
   DS_ATTN_GH = $ret; DS_ATTN1 = $ret; DS_IX1 = $ret; DS_MIX1 = $ret; CONV_GRF = $ret; RG_IMUL = $ret; NVFP4_FOLD = $ret
   NO_GU_FLT = $ret; NO_QKV_FLT = $ret; NO_QZ_FLT = $ret; NO_QZAB16 = $ret; FN_Q2 = $ret
   INK_STACK = "retire (after the pilot)"
@@ -216,7 +216,7 @@ $overrides["MOE_RG_KQ"] = "the default on Xe-LPG, Alchemist, the B-series and Xe
 $overrides["MOE_RG_FOLD"] = (
   "the default on the B-series since 2026-12-08 (bit for bit; a B60 +8 % precise pp4096 on top of XMX) and the " +
   "B390 since 2026-12-16 (+5 %), =0 off; opt-in elsewhere (the laptop's DP4a 2x slower in gate / up)")
-$overrides["MOE_RG_TH"] = "opt-in (=8; bit for bit; removes the 32-byte-register kinds' spills with ocloc 26.40, but the laptop 18 % slower): the 140T / A770 owners to measure, then the default where it wins"
+$overrides["MOE_RG_TH"] = "by kind (=8 halves, =16 whole though it spills; bit for bit): whole on Xe-LPG, Alchemist"
 $overrides["MTP_AUTO"] = "stays: the server's drafting guard, on by default since 2026-12-10 (a slot drafts only while drafting is faster than plain decoding, measured per slot); =0 drafts at every step, as before"
 $overrides["MTP_VOCAB_TIER"] = "opt-in (2-hit non-ASCII full-head fallback for ARC_MTP_VOCAB, per slot; bit for bit)"
 $overrides["DFL_ATTN"] = ("the default since 2026-12-21 (the DFlash2 drafter's attention split over the keys; " +
@@ -284,9 +284,8 @@ $overrides["GV_WORDS"] = "opt-in (16-lane GPUs only, bit for bit): the B70 / B60
 $overrides["HC_CNORM_VEC"] = "on on Xe-LPG (the laptop's 125H, Qwen4 4K prompt fast +8.6 %, bit for bit), the " +
   "B-series since 2026-12-22 (a Pro B60's hc_cnorm -49 %, TTFT -4.3 %, #121) and Alchemist since 2026-12-23 " +
   "(#125), opt-in on the other kinds"
-$overrides["HC_CNORM_ILP"] = "opt-in everywhere (bit for bit, the norm's sums of all streams in one loop; the laptop " +
-  "already at ~95 % of its bandwidth, a little slower): the B70 / B60 to measure hc_cnorm, then the default where " +
-  "it wins"
+$overrides["HC_CNORM_ILP"] = "the default on the B-series but the B70 since 2026-12-25 (bit for bit, the norm's sums " +
+  "of all streams in one loop): =1 on, =0 off; the B70 to measure"
 $overrides["HC_CNORM_SLM"] = "opt-in everywhere (bit for bit, with HC_CNORM_VEC; slower on the laptop): the " +
   "B70 / B60 to measure hc_cnorm, then the default where it wins"
 $overrides["HC_UPMIX_AHEAD"] = "opt-in everywhere (bit for bit, hc_upmix's stream rows read before its products): " +
@@ -301,16 +300,15 @@ $overrides["HC_UPMIX_X8"] = "the default on Alchemist since 2026-12-23 (#284, bi
   "opt-in elsewhere"
 $overrides["HC_DOWN_AHEAD"] = "opt-in everywhere (bit for bit, one token's and a verification pass's hc_down1 with " +
   "its weights read first; the laptop 13 % slower): the B70 / B60 to measure, then the default where it wins"
-$overrides["HC_DEC"] = "opt-in everywhere (bit for bit, hc_down1 with one stream a work-group, hc_up1 with its " +
-  "weights read first; a Pro B70 +2.0-2.7 % generation, #299): the other kinds to measure, then the default " +
-  "where it wins"
+$overrides["HC_DEC"] = "the default on the B-series (3) and Alchemist (2) since 2026-12-25 " +
+  "(bit for bit, hc_down1 with one stream a " +
+  "work-group, hc_up1 with its weights read first): 0..3, 0 the old forms; the other kinds to measure"
 $overrides["GEMV_PAIR64"] = "opt-in everywhere (not bit for bit, a lane of gemv takes 64 values of Q4_K / Q5_K; a " +
   "165U +11-16 % generation, #296): the other kinds to measure, then the default where it wins"
 $overrides["MOE_TILE_TWO"] = "opt-in everywhere (KL-checked: a two-pass model's prompt experts, both passes in one " +
   "launch; a Pro B50 +7.4 %, a B580 +4.6 % pp4096, #301): the other kinds to measure, then the default where it wins"
-$overrides["W8_FAST"] = "opt-in everywhere (bit for bit, the W8 decode of Q4_K / Q5_K / Q2_K with its header first, " +
-  "none for experts without tokens; a Pro B70 +2.6-4.5 %, #304): the other kinds to measure, " +
-  "then the default where it wins"
+$overrides["W8_FAST"] = "the default (3) on Alchemist and the B-series since 2026-12-25 (bit for bit, the W8 decode " +
+  "of Q4_K / Q5_K / Q2_K with its header first, none for experts without tokens): 0..3; the other kinds to measure"
 $overrides["HC_DOWN2"] = "the default on Alchemist since 2026-12-23 (#284, 8-lane XMX, bit for bit; =0 off), " +
   "opt-in elsewhere (=2 16-lane XMX emulated, =3 8-lane XMX emulated, tests; the 140T DP4a was slower, #127)"
 $overrides["GDN_ROWS"] = "opt-in everywhere (bit for bit, 4 rows a sub-group): the B70 / B60 to measure at 4K / 16K, " +
@@ -383,6 +381,8 @@ $overrides["ATTN_FA_GQ"] = "alias of ARC_ATTN_PLAN's gq= (a one-line note); reti
 $overrides["MOE_DN_QIN"] = "alias of ARC_MOE_PLAN's qin= (a one-line note); retire after a release"
 $overrides["MOE_ROUTE_EPI"] = "the experts' routing in the router's own launch (bit for bit): " +
   "the default on Alchemist since 2026-12-24; =1 on, =0 off"
+$overrides["MOE_COMBINE"] = "opt-in everywhere (bit for bit, barrier-free 128-GRF vectorized moe_combine with " +
+  "sub-group broadcast of inv / sgate): the other kinds to measure, then the default where it wins"
 $overrides["F32_XMX"] = "KL-checked, not bit for bit: a prompt chunk's f32 products (Qwen4's precise router, its " +
   "PLE block) on XMX in BF16 halves: the default on the B-series since 2026-12-24; =1 on, =0 off; =2 / =3 " +
   "emulated, tests"

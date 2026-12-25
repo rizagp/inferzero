@@ -54,12 +54,15 @@ struct ServeOpts {
   bool split_layer = false;
   std::vector<double> shares;
   std::string vopt, vval;  // the catalog option selected for this load, if any
-  void select_variant(const ModelInfo& m) {
-    eo.mtp = m.mtp;
-    dflash_auto = m.draft != 1;
-    eo.mtp_block = m.draft != 2;
-    if (m.draft == 1) eo.dflash.clear();
-    mmproj = m.vision ? "" : "-";
+  // own: the entry the server was started with, or a mode of it: the start's own drafter and image options stay
+  void select_variant(const ModelInfo& m, bool own) {
+    if (!own) {
+      eo.mtp = m.mtp;
+      dflash_auto = m.draft != 1;
+      eo.mtp_block = m.draft != 2;
+      if (m.draft == 1) eo.dflash.clear();
+      mmproj = m.vision ? "" : "-";
+    }
     vopt = m.vopt;
     vval = m.vval;
     if (!vopt.empty()) apply_variant(eo, vopt, vval);
@@ -149,6 +152,10 @@ static std::string gguf_arch_peek(const std::string& path) {
 
 namespace plan {
 static void report(const std::string& model, const EngineOptions& eo, const ServeOpts& so);  // (server_plan.h)
+struct Line;
+static Line* line = nullptr;  // (--plan-gpus: measure fills this one in place of report's text)
+static void measure(const std::string& model, const EngineOptions& eo, const ServeOpts& so,
+                    const std::vector<double>& stage_host_gb);
 }
 static std::unique_ptr<Loaded> load_model(const std::string& model, const std::string& alias, ServeOpts so) {
   auto L = std::make_unique<Loaded>();
@@ -221,15 +228,24 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
     // (--split layer: every stage probed on its GPU with its layers; the context is the smallest that every stage
     //  fits, resident only when every stage's weights are, each stage's host-memory weights its own)
     auto probe_pp = [&](EngineOptions o) {
-      PpEngine::open(so.gpus);
+      const bool planned = zrt::plan_as.on;  // (--plan-gpus: each stage as its planned card, no GPU opened)
+      if (!planned) PpEngine::open(so.gpus);
       const std::vector<int> c = PpEngine::cut(model, so.gpus, so.shares);
       zrt::Dev* const saved = zrt::cur;
-      struct Back { zrt::Dev* s; ~Back() { zrt::cur = s; } } back{saved};
+      struct Back {
+        zrt::Dev* s;
+        bool planned;
+        ~Back() {
+          zrt::cur = s;
+          if (planned) zrt::plan_card(0);
+        }
+      } back{saved, planned};
       AutoCtx m;
       double min_budget = -1;
       pp_host_gb.assign(so.gpus, -1.0);
       for (int r = 0; r < so.gpus; ++r) {
-        zrt::cur = zrt::devs[PpEngine::gpu_of(r, so.gpus)];
+        if (planned) zrt::plan_card(PpEngine::gpu_of(r, so.gpus));
+        else zrt::cur = zrt::devs[PpEngine::gpu_of(r, so.gpus)];
         const AutoCtx s = auto_ctx(model, PpEngine::stage_options(o, c, r), so.budget_given, r + 1 == so.gpus ? enc : 0);
         zlog::eprintf("--ctx auto: stage %d (GPU %d, layers %d-%d): %d tokens\n", r, PpEngine::gpu_of(r, so.gpus), c[r],
                       c[r + 1] - 1, s.ctx);
@@ -256,6 +272,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
         try {
           return probe_pp(o);
         } catch (const std::exception& e) {
+          if (zrt::plan_as.on) throw;  // (a plan says what this choice gives, not another)
           LOG_WRN("--ctx auto: the layer split over %d GPUs could not be sized (%s): sized as on one GPU\n", so.gpus, e.what());
           pp_host_gb.clear();
         }
@@ -267,12 +284,13 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
           ClRt rt;
           std::string err;
           if (rt.init() && ClRt::open_devices(so.gpus, false, err) == so.gpus)
-            s.sysman_cap_override = Engine::snapshot_tp_sysman_cap(so.gpus, false);
+            s.sysman_cap_override = Engine::snapshot_tp_sysman_caps(so.gpus, false)[0];
         }
 #endif
         try {
-          return auto_ctx(model, s, so.budget_given, enc);
+          return auto_ctx_tp(model, s, so.budget_given, enc, true);
         } catch (const std::exception& e) {
+          if (zrt::plan_as.on) throw;
           LOG_WRN("--ctx auto: the split over %d GPUs could not be sized (%s): sized as on one GPU\n", so.gpus, e.what());
         }
       }
@@ -418,7 +436,8 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   }
   eo.stream_reserve = encoder_reserve(model, so.mmproj, so.img_max) + so.whisper_bytes;  // (streamed experts' cache)
   if (so.plan_only) {  // (serverz --plan-for: the options chosen, planned by one more dry load; nothing loaded)
-    plan::report(model, eo, so);
+    if (plan::line) plan::measure(model, eo, so, pp_host_gb);
+    else plan::report(model, eo, so);
     return nullptr;
   }
   if (so.gpus > 1) {
