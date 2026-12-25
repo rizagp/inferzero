@@ -928,13 +928,13 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         LOG_WRN("inferzero: this model runs in precise mode only (the fast mode is too coarse for it): "
                 "--fast ignored\n");
     }
-    if ((mode_kind() == gemm::ModeKind::Other || mode_kind() == gemm::ModeKind::Nanbeige) && mode_asked() >= 0 && mode_asked() != mode_form().runs && !opt.dry &&
-        first_for_device("one-form"))
+    if ((mode_kind() == gemm::ModeKind::Other || mode_kind() == gemm::ModeKind::Nanbeige) && mode_asked() >= 0 &&
+        mode_asked() != mode_form().runs && !opt.dry && first_for_device("one-form"))
       LOG_WRN("inferzero: this model has no form of its own for ARC_FN_PRECISE=%d so far: its default runs\n",
               mode_asked());
     if (mode_kind() == gemm::ModeKind::Nanbeige && mode_form().runs == 1 && !opt.dry && first_for_device("nanbeige-1"))
-      LOG_INF("inferzero: Nanbeige4.3's precise mode: H8 on the FFN's gate and up products only, the output head on two "
-              "int8 passes; the K / V cache stays int8\n");
+      LOG_INF("inferzero: Nanbeige4.3's precise mode: H8 on the FFN's gate and up products only, the output head on "
+              "two int8 passes; the K / V cache stays int8\n");
     if (getenv("ARC_KV8_PRECISE") && !opt.dry) {
       static std::atomic<bool> said{false};
       if (!said.exchange(true))
@@ -2279,10 +2279,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   static gemm::AccuracyEnv accuracy_env() {
     return {env01("ARC_G4_ONE"), env01("ARC_G4_Q2MM"), env01("ARC_Q3_Q2"), env01("ARC_NB_Q2")};
   }
-  // The output head alone on two passes, the other products on one (gemm::ModeForm::head_two_pass; ARC_HEAD_Q2=1 / 0 on
-  // any model of the shared layers whose products run on one): the output norm keeps its residual rows too, in buffers of
-  // their own of 16 rows, and one token reads the head's weights once for both passes (-DQ2F). Not with a logit softcap,
-  // ARC_OUTCH's column or an output norm of the model's own (streams, DeepSeek-V4.1)
+  // The output head alone on two passes, the other products on one (gemm::ModeForm::head_two_pass; ARC_HEAD_Q2=1 / 0
+  // on any model of the shared layers whose products run on one): the output norm keeps its residual rows too, in
+  // buffers of their own of 16 rows, and one token reads the head's weights once for both passes (-DQ2F). Not with a
+  // logit softcap, ARC_OUTCH's column or an output norm of the model's own (streams, DeepSeek-V4.1)
   bool head2_ = false;
   size_t head2_oaq_ = 0, head2_osc_ = 0, head2_oab_ = 0;  // (a pass's bytes: the residual's offsets)
   std::string head2_defs_;
@@ -2301,7 +2301,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     head2_defs_ = q2_defines(head2_oaq_, head2_osc_, head2_oab_);
   }
   static std::string q2_defines(size_t aq, size_t sc, size_t ab) {
-    return " -DQ2_AQ=" + std::to_string(aq) + " -DQ2_SC=" + std::to_string(sc / 4) + " -DQ2_AB=" + std::to_string(ab / 2);
+    return " -DQ2_AQ=" + std::to_string(aq) + " -DQ2_SC=" + std::to_string(sc / 4) + " -DQ2_AB=" +
+           std::to_string(ab / 2);
   }
   // (the head's norm and product inside: its own rows and offsets, matmul on two passes; all back after, a throw too)
   struct HeadTwoPass {

@@ -51,7 +51,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 |---|---|---|---|
 | Qwen4 | as today: int8 cache, the fastest inside the limits; today's mode 1 (f16 cache) is a slower candidate | as today | new: a stricter form, 98 % on both texts; first which part costs it |
 | Flash Next | mode 1 until the int8 cache's KL is measured on the real model | as today | as today |
-| Nanbeige | H8 wide with q and K rotated; the parts on H8 chosen by speed per card (being measured) | the same, all of it on H8 | H8 on gate and up only or no H8, q and K rotated; f16 cache if prose still misses 98 % |
+| Nanbeige | H8 wide with q and K rotated, on every GPU kind whose dense models have H8 | the same: nothing faster is known | H8 on gate and up only, q and K rotated, the output head on two passes (written, simulated; to be seen on a card) |
 | Qwen3.6 35B | measure: experts with one scale a column and a token, with or without the 4-bit residual | the same without the residual | today's form if it reads 98 %, else two passes |
 | Qwen3.8 27B, Qwen3.5 9B / 4B | today's form (H8) until a faster one passes | new: 4-bit weights on one scale | today's form (KL 0.0005-0.0014 at 480 positions) |
 | Nemotron-H | measure: both passes in one launch, one scale with the residual | one int8 pass, its speed to be measured | today's form |
@@ -88,15 +88,26 @@ positions (the top token without near-ties; "sim": the CPU reference with that r
 
 | Form | Prose | Code | Where | Mode |
 |---|---|---|---|---|
-| H8 wide, q and K not rotated (the form of before) | 0.0154, 96.0 % (sim) | 0.0209, 97.0 % | A770 | 0 if faster than the next row |
-| H8 wide, q and K rotated | 0.0114, 96.7 % | 0.0114, 97.8 % | A770 | speed being measured |
-| ... without the FFN's down product | 0.0096, 96.8 % | 0.0083, 98.0 % | A770 | speed being measured |
-| ... on gate and up only | 0.0067, 97.4 % | 0.0069, 98.1 % | A770 | speed being measured |
-| ... with a scale per 256 values, weights and activations | 0.0066, 97.5 % (sim) | - | - | 2's candidate; on the wide tile not built |
-| ... with exact weights | 0.0070, 97.5 % (sim) | - | - | none: a scale per 256 gives as much, cheaper |
-| ... with weights and activations in two planes | 0.0027, 99.1 % (sim) | - | - | 1's candidate (`ARC_H8_W2=2`, Qwen4's only today) |
+| H8 wide, q and K not rotated (`ARC_KV_QK8R=0`) | 0.0154, 96.0 % (sim) | 0.0209, 97.0 %; B580 0.0158, 97.0 % | A770 | 0 if it is timed faster than the next row |
+| H8 wide, q and K rotated | 0.0114, 96.7 % | 0.0114, 97.8 % | A770 | **2**, and 0 |
+| the same | 0.0107, 97.2 % | 0.0130, 97.3 % | B580 | **2**, and 0 |
+| ... without the FFN's down product (`ARC_H8_PARTS=1`) | 0.0096, 96.8 % | 0.0083, 98.0 % | both, the same | none: no better on prose, slower |
+| ... on gate and up only (`ARC_H8_PARTS=2`) | 0.0067, 97.4 % | 0.0069, 98.1 % | both, the same | none alone: prose misses 98 % |
+| ... on gate and up only, the head on two passes (`ARC_HEAD_Q2=1` too) | 0.0060, 98.3 % (sim) | 0.0068, 98.9 % (sim) | - | **1**, once a card reads 98 % |
+| ... with a scale per 256 values, weights and activations (the narrow tile, `ARC_H8_SB=1`) | 0.0112, 96.5 % (sim 0.0066, 97.5 %) | 0.0096, 98.4 % | A770 | none: the card does not give what was simulated |
+| ... with exact weights | 0.0070, 97.5 % (sim) | - | - | none |
+| ... with weights and activations in two planes | 0.0027, 99.1 % (sim) | - | - | 1's next candidate (`ARC_H8_W2=2`, Qwen4's only today) |
 | ... with exact activations | 0.0085, 96.9 % (sim) | - | - | none: less gained than by the weights |
-| No H8, q and K rotated | - | 0.0066, 98.3 % | A770 | 1's candidate (its prompts about a third as fast there) |
+| No H8, q and K rotated (`ARC_H8=0 ARC_140T=0`) | 0.0059, 97.8 % (sim) | 0.0066, 98.3 % | A770 | none: prose misses 98 %, slower than 1 |
+| No H8, q and K rotated, the head on two passes | 0.0048, 98.4 % (sim) | - | - | 1's fallback |
+| No H8, two passes, q and K not rotated (`ARC_NB_Q2=1`) | 480: 0.0091, 99.4 % | 0.0078, 98.7 % | both | 1's last fallback: all products twice |
+| No H8, float attention (`ARC_NB_FLOAT=1`) | 480: 0.0067, 97.2 % | 0.0086, 97.9 % | A770 | none: f16 cache, misses 98 % |
+| No H8, two passes and float attention | 480: 0.0002, 100 % | 0.0001, 100 % | both | none: f16 cache; the most exact |
+
+Prompt speeds without the rotation, 2,048 tokens, under the profiler, one form after the other and not in turns
+(2026-12-25): all in H8 5,100 tok/s on a B580 and 4,750 on an A770; no H8 2,050 and 1,460. So H8 is worth 2.5 and 3.2
+times, far more than the forms between can win back: from the same profiles, gate and up only comes to about 2,900 on
+the B580. The turns (`nbg5.sh`, `nbw.sh table`) are still to run.
 
 Qwen4 UD-IQ4_XS at 2,048 positions; the speeds are 4K code prompts of 2026-12-24, tok/s:
 

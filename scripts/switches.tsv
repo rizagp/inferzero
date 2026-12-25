@@ -204,6 +204,7 @@ ARC_H8_INT	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
 ARC_H8_MIN	H8 (rotated int8 prompt GEMMs)	yes	user,sweep	stays: a user option
 ARC_H8_NORM	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
 ARC_H8_OUT	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
+ARC_H8_PARTS	H8 (rotated int8 prompt GEMMs)	yes	kind	the matrices H8 runs on: 0 all, 1 not the FFN's down, 2 its gate and up only (KL-checked); unset, the model's mode (zero/gemm/modes.h)
 ARC_H8_Q2	H8 (rotated int8 prompt GEMMs)	yes	user,kind,test	stays: a user option
 ARC_H8_REUSE	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
 ARC_H8_SB	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
@@ -237,6 +238,7 @@ ARC_HC_W8	a model's own path: Flash Next	yes	kind	the default on the B-series, X
 ARC_HCF_NB	a model's own path: Flash Next	yes	kind	catalog + tuner
 ARC_HCF_ROWS	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_HEAD_Q	the generation GEMVs and the head	yes	docs	registry row
+ARC_HEAD_Q2	the generation GEMVs and the head	yes	kind	1: the output head alone on two int8 passes (KL-checked), 0: on one; unset, the model's mode (zero/gemm/modes.h)
 ARC_HEAD_Q4	the generation GEMVs and the head	yes	docs	registry row
 ARC_HF_RATE	the server and its files	no	userdoc	stays: a user option
 ARC_HOST_CPU	the host CPU	yes	kind	catalog + tuner
@@ -353,7 +355,7 @@ ARC_MTP_TRACE	drafting	no	docs	registry row
 ARC_MTP_VOCAB	drafting	no	user,kind,test	stays: a user option
 ARC_MTP_VOCAB_TIER	drafting	no	kind	opt-in (2-hit non-ASCII full-head fallback for ARC_MTP_VOCAB, per slot; bit for bit)
 ARC_NB_FLOAT	a model's own path: Nanbeige4.3	yes	docs	stays hidden: test / log / profile
-ARC_NB_Q2	a model's own path: Nanbeige4.3	yes	none	stays hidden: test / log / profile
+ARC_NB_Q2	a model's own path: Nanbeige4.3	yes	docs	stays hidden: test / log / profile
 ARC_NO_BATCH	command submission	no	userdoc	stays: a user option
 ARC_NO_GU_FLT	the prompt GEMMs	yes	docs	retire
 ARC_NO_KCACHE	the kernels' build and cache	no	docs	registry row

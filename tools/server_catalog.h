@@ -946,7 +946,8 @@ static bool kv8_model(const std::string& model, const EngineOptions& eo) {
     return false;
   }
 }
-// (Nanbeige4.3's mode 1: other buffers than its default's, and rows a saved conversation of the default must not mix with)
+// (Nanbeige4.3's mode 1: other buffers than its default's, and rows a conversation saved in the default must not
+//  mix with)
 static bool nanbeige_precise(const std::string& model, const EngineOptions& eo) {
   if ((eo.fn_precise >= 0 ? eo.fn_precise : Engine::fn_mode_env()) != 1) return false;
   try {

@@ -380,6 +380,10 @@ $overrides["KV_V4R"] = "opt-in (KL-checked: the int8 cache's V rotated per head 
 # (the same rotation of q and K, kept in int8)
 $overrides["KV_QK8R"] = "Nanbeige4.3's default (KL-checked: the int8 attention's q and K rotated per head); " +
   "=0 off, =1 on for the other models"
+$overrides["H8_PARTS"] = "the matrices H8 runs on: 0 all, 1 not the FFN's down, 2 its gate and up only (KL-checked); " +
+  "unset, the model's mode (zero/gemm/modes.h)"
+$overrides["HEAD_Q2"] = "1: the output head alone on two int8 passes (KL-checked), 0: on one; unset, the model's " +
+  "mode (zero/gemm/modes.h)"
 $overrides["DENSE_FOLD"] = "fewer launches a layer without H8, bit for bit (Nanbeige4.3: q / k / v and gate / up " +
   "stacked, the attention's merge quantizes): on; =0 off"
 # (2026-12-10: with ARC_KV_V4R, the last N keys' V also kept as int8 for the decode attention)
