@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- **Nanbeige4.3 has two modes, balanced (its default) and precise** (`--mode`), in both with each head's queries and
+  keys rotated before they are rounded to 8 bits (`ARC_KV_QK8R=0`: off). The default runs its prompt products in H8
+  (one scale a row) on every GPU whose dense models do: Q6_K, 2,048 tokens of prose / code, KL 0.0107 / 0.0130 and
+  97.2 / 97.3 % the same top token on a B580, 0.0114 / 0.0114 and 96.7 / 97.8 % on an A770. The precise mode (`--mode
+  precise`) keeps H8 to the FFN's gate and up products and gives the output head a second int8 pass: 0.0060 / 0.0068
+  and 98.3 / 98.9 % in the f32 reference with these roundings, not yet seen on a card, with slower prompts. Its cache
+  stays in 8 bits, so conversations can be saved. `--mode fast` runs balanced: nothing faster is known. Without H8 a
+  2,048-token prompt ran at 2,050 for 5,100 tok/s on the B580 and 1,460 for 4,750 on the A770.
+- **Two switches for the forms between:** `ARC_H8_PARTS` chooses the matrices H8 runs on (`0` all, `1` not the FFN's
+  down, `2` the FFN's gate and up only), `ARC_HEAD_Q2=1` gives the output head alone two int8 passes. Unset, a model's
+  mode decides.
+- **Fewer kernel launches in Nanbeige4.3 without H8**: q / k / v and gate / up are one product each, and the
+  attention's merge also quantizes its output. By the code's count 10 launches a layer instead of 14 for a
+  token and 13 for a prompt chunk;
+  `ARC_DENSE_FOLD=0` turns it off.
+- **A wide XMX kernel for prompts without H8 on Alchemist cards** (`gemm_w8x`, `ARC_GEMM_W8X`): Nanbeige4.3's prompt
+  products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
+  A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),
+  takes every weight layout but Q4_1's and Q5_1's, and gives DP4a's results bit for bit. At start it is compared with
+  DP4a and timed, and used only where it is equal and faster. Not measured on a GPU yet. By default it is for
+  Nanbeige's products off H8 only (its precise mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of
+  another shape, `0` turns it off.
+- **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
+  thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
+  split over several. Text only; its DFlash2 drafter is not supported yet. The launchers offer the Q6_K file (`nb3b`,
+  3.4 GB).
+
 ## 2026-12-25: released as 2026.12.25.01
 
 - **A change in the middle of a long chat no longer reads everything again** (Andr010-lang, #239). The server keeps
@@ -40,9 +69,6 @@
   Flash Next's accuracy in Balanced is not measured yet.
 - **zero-server restarts a server when another mode is asked for**, and leaves one alone whose mode was picked in the
   web UI. Before, `-Model flash-fast` with Flash Next already running in precise did nothing.
-- **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
-  every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
-  so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).
 - **The launchers say what a larger or smaller prompt chunk does.** Every size could be chosen before (`--chunk N`,
   **Prompt chunk**), without a word on when. The default is unchanged: with Qwen4 in fast mode 4,096 reads prompts
   faster, 2,048 generates 2-3 % faster (`docs/before-after.md`).
@@ -104,32 +130,6 @@
   (every model but DeepSeek).
 - **Planning a split without loading it no longer copies the weights:** the 27B over two GPUs in 1 s instead of 33 s
   on a laptop. `zero-server` commands answer 2 s sooner while no server runs.
-- **Nanbeige4.3 has two modes, balanced (its default) and precise** (`--mode`), in both with each head's queries and
-  keys rotated before they are rounded to 8 bits (`ARC_KV_QK8R=0`: off). The default runs its prompt products in H8
-  (one scale a row) on every GPU whose dense models do: Q6_K, 2,048 tokens of prose / code, KL 0.0107 / 0.0130 and
-  97.2 / 97.3 % the same top token on a B580, 0.0114 / 0.0114 and 96.7 / 97.8 % on an A770. The precise mode (`--mode
-  precise`) keeps H8 to the FFN's gate and up products and gives the output head a second int8 pass: 0.0060 / 0.0068
-  and 98.3 / 98.9 % in the f32 reference with these roundings, not yet seen on a card, with slower prompts. Its cache
-  stays in 8 bits, so conversations can be saved. `--mode fast` runs balanced: nothing faster is known. Without H8 a
-  2,048-token prompt ran at 2,050 for 5,100 tok/s on the B580 and 1,460 for 4,750 on the A770.
-- **Two switches for the forms between:** `ARC_H8_PARTS` chooses the matrices H8 runs on (`0` all, `1` not the FFN's
-  down, `2` the FFN's gate and up only), `ARC_HEAD_Q2=1` gives the output head alone two int8 passes. Unset, a model's
-  mode decides.
-- **Fewer kernel launches in Nanbeige4.3 without H8**: q / k / v and gate / up are one product each, and the
-  attention's merge also quantizes its output. By the code's count 10 launches a layer instead of 14 for a
-  token and 13 for a prompt chunk;
-  `ARC_DENSE_FOLD=0` turns it off.
-- **A wide XMX kernel for prompts without H8 on Alchemist cards** (`gemm_w8x`, `ARC_GEMM_W8X`): Nanbeige4.3's prompt
-  products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
-  A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),
-  takes every weight layout but Q4_1's and Q5_1's, and gives DP4a's results bit for bit. At start it is compared with
-  DP4a and timed, and used only where it is equal and faster. Not measured on a GPU yet. By default it is for
-  Nanbeige's products off H8 only (its precise mode, `ARC_140T=0`); `1` tries it with any model, `16` a tile of
-  another shape, `0` turns it off.
-- **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
-  thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
-  split over several. Text only; its DFlash2 drafter is not supported yet. The launchers offer the Q6_K file (`nb3b`,
-  3.4 GB).
 - **First step of NemoChonk (Mistral 5 Nano) on the GPU: the text path, on one GPU or split over several.** The
   shared layers gained what it needs: three linear residual streams, a DeltaNet with three updates a token, latent
   experts without a gate, and the sparse attention without rotation. The real UD-IQ2_XXS file on a B580, 480 tokens
