@@ -315,6 +315,11 @@ static const char* glimmer_note() {
          "cards)";
 }
 
+// Nemotron-H's, in the same places
+static const char* nemotron_note() {
+  return "Nemotron-H (Nemotron-Labs Cascade 3): new, text only (its 30B checked on a B580 and an A770)";
+}
+
 // DeepSeek-V4.1's, in the same places
 static const char* ds41_note() {
   return "DeepSeek-V4.1: experimental (its chat format has only run on a tiny test model so far)";
@@ -455,7 +460,8 @@ static std::vector<ModelInfo> scan_models() {
       // (Unsloth's Muse Glimmer 1.5, the file the launchers download: its DFlash2 drafter and projector beside it)
       {"Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf", {"muse-glimmer-1.5-30b", "glimmer"}},
       {"Nanbeige4.3-3B-Q6_K.gguf", {"nanbeige4.3-3b", "nb3b"}},
-      {"Nanbeige4.3-3B-Q4_K_M.gguf", {"nanbeige4.3-3b-q4", "nb3b-q4"}}};
+      {"Nanbeige4.3-3B-Q4_K_M.gguf", {"nanbeige4.3-3b-q4", "nb3b-q4"}},
+      {"Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf", {"nemotron-cascade-3-30b-a3b", "nemotron"}}};
   std::vector<ModelInfo> out;
   for (size_t i = 0; i < cands.size(); ++i) {
     const Cand& c = cands[i];
@@ -546,6 +552,9 @@ static std::vector<ModelInfo> scan_models() {
     m.supported = m.supported || m.arch == "muse-glimmer";
     if (m.arch == "muse-glimmer") m.note = glimmer_note();
     m.supported = m.supported || m.arch == "nanbeige";  // (Nanbeige4.3 looped dense Transformer)
+    // (Nemotron-H MoE, #245: the 30B's KL against f32 and its chats in the server, docs/before-after.md 2026-12-24)
+    m.supported = m.supported || m.arch == "nemotron_h_moe";
+    if (m.arch == "nemotron_h_moe") m.note = nemotron_note();
     (void)gsq;
     m.vision = mmproj;  // (Gemma 4 12B: gemma4uv; E2B / E4B: gemma4v)
     m.audio = audio;
@@ -1602,14 +1611,14 @@ struct ModelVariant {
 static std::map<std::string, bool> model_words(const ModelInfo& m) {
   // (h8: the prompt GEMMs can run H8 on this model, as Engine::h8_auto_wanted's model half: a dense Qwen3.5 / 3.8,
   //  not MoE, Gemma, Flash Next or Qwen3; whether the GPU takes H8 is the launchers' PC words)
-  // (moe_std, 2026-11-22: a standard Qwen MoE (qwen35moe: the 35B-A3B), not Flash Next or Gemma 4's: the layer
-  //  split's model word, which Flash Next's "moe" would wrongly let in)
+  // (moe_std, 2026-11-22: a standard Qwen MoE (qwen35moe: the 35B-A3B), not Flash Next or Gemma 4's)
+  // (by_layers, 2026-12-25: the layer split takes it, Engine::load_weights' rule: every model but DeepSeek)
   // (dflash, 2026-12-21: drafts with a DFlash2 GGUF and has no MTP block (Muse Glimmer): the MTP block's switches are
   //  not its, and its Drafting is Off or DFlash2)
   const bool glim = m.arch == "muse-glimmer";
   return {{"dense", !m.moe}, {"moe", m.moe}, {"moe_std", m.moe && m.arch == "qwen35moe"}, {"qsa", m.qsa},
           {"flashnext", m.flashnext}, {"mtp", m.mtp && !glim}, {"dflash", m.mtp && glim},
-          {"h8", !m.moe && m.arch == "qwen35"}};
+          {"h8", !m.moe && m.arch == "qwen35"}, {"by_layers", m.supported && m.arch != "deepseek41"}};
 }
 static std::vector<ModelVariant> variants_of(const ModelInfo& m, const srvstart::OptionCatalog& cat) {
   std::vector<ModelVariant> out;

@@ -2,14 +2,45 @@
 
 ## Unreleased
 
+- **Word times for Chinese, Japanese, Thai, Lao, Burmese and Khmer speech.** A whole segment came out as one "word";
+  now each one or few characters have their own time, and subtitles are cut there without spaces put between them. The
+  JSON marks such a word with `"glue": true` (no space before it). Languages with spaces are as before. Checked on
+  text; not yet on a recording.
+- **Small repairs:** logits that are not a number no longer reach a sort, which could end the program (a request whose
+  logits are all so gets an error); a thread that Windows or Linux refuses no longer ends the server when it asks the
+  MCP servers for their tools or takes a page's picture; a MoE model that fails to load keeps its saved expert list.
+- **A benchmark no longer changes which experts the next start loads.** A MoE model that does not fit the GPU starts
+  with the experts used last (its `.lru` file). runz's measuring and checking modes (`--bench-pp`, `--kl-ref`,
+  `--dump-logits`, `--perplexity` and the others) now read that list and leave it as it was, so repeated benchmarks
+  start alike and the first prompt of your next chat keeps its experts. Plain prompts, chats and the server save it as
+  before.
+- **A model split by layers over several GPUs no longer counts its own memory twice.** Each part's expert cache was too
+  small, the more so the longer the context. Qwen4 over a B580 and an A770 (Linux): the prompt at 32K 1,114 to about
+  1,420 tok/s, generation 50 to 54; at 262K about 690 to 1,420 and 40 to 54; at 1M 334 to about 730 and 9 to 33-42. The
+  same answers. Models without an expert cache run as before. Not measured on Windows.
+- **Short prompts of MoE models faster on the A770 and on a 245K's iGPU:** 7-22 % at 512 and 1,024 tokens on the
+  A770, 11-25 % on the iGPU (Qwen3.6 and Qwen4 35B, Linux), the same results bit for bit. Chunks of 4,096 tokens as
+  before. Other Alchemist cards and Meteor Lake iGPUs get the same form, not measured there.
+- **The launchers let you choose the GPUs from a list by name** (the window and the Linux menu, with two or more GPUs):
+  each card with its free memory, PCIe speed and where the model would be with the context and prompt chunk above the
+  list. Tick one card, or several and mark the main one, then Tensor or Layer split. The choice is kept for each model.
+  Context and prompt chunk now stand in the open instead of under Advanced. `serverz --list-gpus` and `--plan-gpus` give
+  the same list and plans ([docs/plan-for.md](docs/plan-for.md)).
+  A card that is only busy now (another program holds its memory) says "not now" and leaves Start on.
+- **`ARC_GPU_ORDER` and `--gpu-order` reach every card when the driver lists each one apart** (Linux with an unlike pair
+  of cards): a number past the first driver's cards was ignored. A number that no card has is now said.
+- **The launchers offer the layer split for every model the engine splits by layers,** Gemma 4 included
+  (every model but DeepSeek).
+- **Planning a split without loading it no longer copies the weights:** the 27B over two GPUs in 1 s instead of 33 s
+  on a laptop. `zero-server` commands answer 2 s sooner while no server runs.
 - **Nanbeige4.3 runs in one more precise 8-bit form by default.** Its prompt products keep a scale for every 32 values
   (H8, with one scale a row, is off for it but on Alchemist cards and the Arc 140T, below), and each head's queries
   and keys go through a fixed rotation before they are rounded to 8 bits (`ARC_KV_QK8R`, `0` off; `1` turns it on for
-  other models). In the f32 reference with these roundings (Q6_K, 2,048 tokens of code) the KL goes from 0.0211 to 0.0062, the same top
-  token from 97.0 to 98.4 %; an A770 gives 0.0066 and 98.3 %. Alchemist and the 140T keep H8, with the rotation: an
-  A770's 2,048-token prompt ran at 4,870 tok/s with H8 (without the rotation, an earlier run) and 1,527 without, on
-  DP4a; the KL with H8 and the rotation is 0.0114, the same top token 97.8 %. The forms are still to be timed in turns.
-  `ARC_H8=1` has H8 on every GPU, `ARC_140T=0` turns it off on those two.
+  other models). In the f32 reference with these roundings (Q6_K, 2,048 tokens of code) the KL goes from 0.0211 to
+  0.0062, the same top token from 97.0 to 98.4 %; an A770 gives 0.0066 and 98.3 %. Alchemist and the 140T keep H8,
+  with the rotation: an A770's 2,048-token prompt ran at 4,870 tok/s with H8 (without the rotation, an earlier run)
+  and 1,527 without, on DP4a; the KL with H8 and the rotation is 0.0114, the same top token 97.8 %. The forms are
+  still to be timed in turns. `ARC_H8=1` has H8 on every GPU, `ARC_140T=0` turns it off on those two.
 - **Fewer kernel launches in that form**: q / k / v and gate / up are one product each, and the attention's merge also
   quantizes its output. By the code's count 10 launches a layer instead of 14 for a token and 13 for a prompt chunk;
   `ARC_DENSE_FOLD=0` turns it off.
@@ -40,12 +71,15 @@
 - **First step of Nemotron-H MoE on the GPU (#245): the text path, checked on small random models and on 30B files.**
   Mamba-2 has kernels of its own (`ops_mamba.cl`); attention, the shared expert and the experts are the shared layers.
   Its width of 2,688 is padded with zeros to 2,816, which leaves the results unchanged. Q8_0, Q4_0, Q4_K, IQ4_XS and
-  IQ2_XXS models are within KL 0.00001 of the f32 reference in precise mode. The real 30B file has not run in the
-  server yet, nor split over several GPUs, and the model is not in the catalog. On the small models (Q8_0, IQ4_NL) a
+  IQ2_XXS models are within KL 0.00001 of the f32 reference in precise mode. Not split over several GPUs yet with the
+  real 30B file. On the small models (Q8_0, IQ4_NL) a
   generated token takes 75 kernel launches, from 83, with the same results bit for bit; `ARC_MOE_ROUTE_EPI=1` makes it
   71. The model has the precise mode only, with its attention in float (the shared form of Qwen3 and Gemma 4, f16 K /
   V): the 30B IQ4_XS file on a B580 is within KL 0.001 of the f32 reference on four texts, where int8 attention gave
   up to 0.0099. `--fast` is ignored with a message: one int8 pass gave KL 0.0405 on code.
+- **Nemotron-Labs Cascade 3 30B-A3B is in the catalog and both launchers** (`nemotron`: mradermacher's i1-IQ4_XS, 18 GB,
+  text only; #245). The real file ran in the server on a B580 and an A770: thinking on and off, tool calls, a
+  conversation loaded from disk after a restart, two conversations at once.
 - **The server writes Nemotron-H's chat format** (thinking, tools, its text split, llama.cpp's `tekken`). Checked with
   the published file's header: the prompts equal its own template's, and 28,847 tokens of prose, code and mixed
   scripts are llama.cpp's. Its splits (`--gpus N`, `--split layer`) give one GPU's
@@ -69,6 +103,10 @@
 - **The expert file and packages (`serverz --pack`) take experts without a gate matrix** (NemoChonk's: up and down
   only). A record is then the up rows and the down rows; other models' files keep their layout, so none is written
   again.
+- **A MoE model in several GGUF files no longer runs on old experts after one of its files changed.** The expert file
+  was matched to the first part alone. When a later part, where the experts are, was replaced or finished downloading
+  after the first start, the old expert file stayed in use and the text could be garbage. It is written again now, with
+  a line that names the part.
 
 ## 2026-12-24: released as 2026.12.24.01
 

@@ -667,6 +667,7 @@
                       (tp_moe() ? ".gpu" + std::to_string(opt.tp_rank) + "of" + std::to_string(opt.tp_size) : std::string()) +
                       (opt.pp_size > 1 ? ".layers" + std::to_string(std::max(0, opt.pp_begin)) + "-" + std::to_string(opt.pp_end) : std::string()) +
                       ".lru";
+    xc_->state_fixed = opt.expert_list_fixed;
     fit_tier_to_complement(*xc_);
     if (XCache::xhost_mode() < 0 && xc_->xhost_hyb() && (!tp_on() || opt.tp_rank == 0))
       zlog::eprintf("inferzero: experts in the RAM tier read in place on their first use (ARC_XHOST=2): the tier holds "
@@ -1011,7 +1012,8 @@
     std::vector<int> ord(NE);
     for (int e = 0; e < NE; ++e) ord[e] = e;
     const int k16 = std::min(16, NE);
-    std::partial_sort(ord.begin(), ord.begin() + k16, ord.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+    const auto at = [&](int i) { return logit_scan::ordered(lg[i]); };
+    std::partial_sort(ord.begin(), ord.begin() + k16, ord.end(), [&](int a, int b) { return at(a) > at(b); });
     ord.resize(k16);
     xp_ord_[h] = std::move(ord);
     xp_ord_l_[h] = lay;
