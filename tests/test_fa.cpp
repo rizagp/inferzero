@@ -605,13 +605,14 @@ int main(int argc, char** argv) {
         cl_mem bs[4];  // (the merged rows, aq, asc, absum)
         for (cl_mem& x : bs) x = cl.buffer(CL_MEM_READ_WRITE, z.size(), z.data());
         int nss = ns, nn = heads, h = hd, KK = K, MM = M, ld = ldg, a32 = 1;
-        for (int row = 0; row < M; ++row) {
+        for (int row = 0, rows; row < M; row += rows) {  // (attn_combine_q: two rows in one launch, then one)
           int prow = (row + 1) % M;
+          rows = v && row == 0 ? 2 : 1;
           if (v && c.gate) set_args(kq, 0, bp, nss, nn, bs[0], row, prow, KK, MM, bs[1], bs[2], bs[3], a32, bg, ld);
           else if (v) set_args(kq, 0, bp, nss, nn, bs[0], row, prow, KK, MM, bs[1], bs[2], bs[3], a32);
           else set_args(kc, 0, bp, nss, nn, bs[0], row, h, prow);
-          size_t g = v ? (size_t)K / 16 : (size_t)K, l = v ? 16 : 64;
-          CL_CHECK(clEnqueueNDRangeKernel(cl.queue, v ? kq : kc, 1, nullptr, &g, &l, 0, nullptr, nullptr));
+          size_t g[2] = {v ? (size_t)K / 16 : (size_t)K, (size_t)rows}, l[2] = {(size_t)(v ? 16 : 64), 1};
+          CL_CHECK(clEnqueueNDRangeKernel(cl.queue, v ? kq : kc, rows, nullptr, g, l, 0, nullptr, nullptr));
         }
         if (!v) {
           set_args(kg, 0, bs[0], bg, ld, KK, MM, MM, bs[1], bs[2], bs[3], a32);

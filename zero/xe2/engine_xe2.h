@@ -669,6 +669,7 @@
   // (a chunk inside a longer prompt); the words past a row's last whole block hold ones, which neither may read as keys
   double attnfx_check(int qr = 0) {
     zrt::LaunchReal real_;  // (run for real under runz --spill-dry: attn_fxq's check comes at its first use)
+    const zrt::OomThrows oom_;  // (no room for its small buffers on a full card: attn_q8 kept, not the process's end)
     const char* name = qr ? "attn_fxq" : attnfx_name();
     const int hpg = hp.n_head / hp.n_head_kv, hd = attn_hd(), nh = hpg;
     const int tpw = attn_tpw(), lsz = attn_lsz();
@@ -741,7 +742,7 @@
       for (cl_mem& m : bufs) free_buf(m);
       throw;
     } catch (const std::exception& e) {
-      zlog::eprintf("inferzero: %s does not build here (%s): attn_q8\n", name, e.what());
+      zlog::eprintf("inferzero: %s not used here, its check did not run (%s): attn_q8\n", name, e.what());
       worst = -1;
     }
     for (cl_mem& m : bufs) free_buf(m);
