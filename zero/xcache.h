@@ -374,7 +374,11 @@ struct XCache {
   // (never in complement mode, 2026-12-18: the tier is then smaller than the experts, its records come and go with the
   //  cache, and one the load read in at its own size was given back at the slot's (ExpertStore::tier_bytes), over its
   //  neighbour. The load says so, zero/engine_stream.h)
-  bool xhost() const { return xhost_env() && !comp(); }
+  bool xhost() const { return xhost_env() && !comp() && !dev_only_; }
+  // (ARC_XACC_DEV=1, opt-in: this load's expert kernels may reach the GPU's own memory only (ClRt::indirect_access), so
+  //  no address of host memory may enter xaddr any more. Every one that can comes through xhost() or xhost_hyb(), both
+  //  off from here on; the engine sets it only where both are off already, Engine::narrow_expert_access)
+  bool dev_only_ = false;
   // (ARC_XHOST=2: hybrid zero-copy in complement mode; 1st RAM-tier hit reads over PCIe, 2nd promotes to VRAM.
   //  Lifetime: a published record handed to xaddr is pinned in xh_pin_ for the active layer and never unhooked by
   //  tier_evict / commit_front / settle_pf / queue_copy until the next blocking routing read / zrt::sync() calls
@@ -387,7 +391,7 @@ struct XCache {
   //  Flash Next over two A770s from a cold start 3.9 % (#237).
   bool xh_auto_ = false;
   bool xhost_hyb() const {
-    return (xhost_mode() == 2 || (xhost_mode() < 0 && xh_auto_)) && comp() && st.ram_capacity() > 0;
+    return (xhost_mode() == 2 || (xhost_mode() < 0 && xh_auto_)) && comp() && st.ram_capacity() > 0 && !dev_only_;
   }
   std::vector<uint8_t> ram_seen_;
   uint64_t xaddr_def_ = 0;

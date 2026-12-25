@@ -92,7 +92,7 @@ $rules = @(
   @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|ROPE_TAB)', 'attention', 'yes'),
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|G4_RG_GU|G4_RTILE|NVFP4_FOLD)', 'the experts', 'yes'),
-  @('^XHOST', 'the expert cache and its file', 'no'),
+  @('^(XHOST|XACC_DEV)', 'the expert cache and its file', 'no'),
   @('^(XCACHE_GB|XRAM_|XBUF|XBUILD_|XCOPY|XPF_MIN|XPLACE|XSTAGE|XTMP_DAYS|XWARM|XLIST_SYNC|ZERO_NO_STREAM|XSPLIT|XALL|XCPU|XDEEP_MIN|XTIER_|XPREDICT)', 'the expert cache and its file', 'no'),
   @('^(TP_|PP_|GPU_ORDER)', 'multi-GPU', 'no'),
   @('^(DIST_KEEP)', 'packaging and setup', 'no'),
@@ -408,6 +408,8 @@ $overrides["XTIER_SCAN"] = "the default since 2026-12-09 with XTIER_COMP (#123: 
 $overrides["XPREDICT"] = "opt-in everywhere (qwen35moe only, an allow-list; =stats any standard-router MoE): a B580 / B60 with the RAM tier full to measure"
 $overrides["XPREDICT_MIN"] = "stays with ARC_XPREDICT: its engage threshold (misses a token over the last 8 tokens)"
 $overrides["XPREDICT_BATCH"] = "stays with ARC_XPREDICT: records a read-ahead batch (2)"
+$overrides["XACC_DEV"] = "opt-in since 2026-12-25: not measured on a card yet; ignored where experts are read in " +
+  "place from the RAM tier (ARC_XHOST)"
 $overrides["INK_O_CONV"] = "the default on Alchemist since 2026-12-15 (bit for bit, single tokens; an A770 +0.7 %), " +
   "=0 off; =1 elsewhere to try (a Pro B60 flat)"
 $overrides["ZE_UNORDERED"] = "the default on Alchemist since 2026-12-22, each GPU by its own kind (bit for bit; an " +

@@ -354,6 +354,27 @@
   bool has_expert_stream() const { return xc_ != nullptr; }
   uint64_t ram_tier_cap_bytes() const { return xc_ ? xc_->st.ram_capacity() : 0; }
  private:
+  // ARC_XACC_DEV=1 (opt-in, 2026-12-25): the expert kernels are made with access to device memory only. By default they
+  // may reach host memory too, and the driver then keeps every host allocation resident for each of their launches, the
+  // whole RAM tier included, although they read it only where experts are read in place (ARC_XHOST=1, or =2 and its
+  // automatic form). There the switch is ignored: a kernel without the access would fault. Decided once a load, before
+  // the cache's fill and the first expert kernel; the table itself and every other buffer are kernel arguments
+  void narrow_expert_access() {
+    static const bool on = getenv("ARC_XACC_DEV") && atoi(getenv("ARC_XACC_DEV")) != 0;
+    if (!on) return;
+    const bool say = !tp_on() || opt.tp_rank == 0;
+    if (xc_->xhost() || xc_->xhost_hyb()) {
+      if (say)
+        zlog::eprintf("inferzero: ARC_XACC_DEV=1 ignored: experts are read in place from the RAM tier (ARC_XHOST=0 "
+                      "turns that off)\n");
+      return;
+    }
+    xc_->dev_only_ = true;
+    cl_.indirect_access = kIndirectDevice;
+    if (say)
+      zlog::eprintf("inferzero: the expert kernels reach the GPU's own memory only (ARC_XACC_DEV=1), %d made before "
+                    "with access to all\n", cl_.indirect_all.load());
+  }
   void fit_tier_to_complement(XCache& x) {
     ExpertStore& st = x.st;
     x.xh_auto_ = false;  // (ARC_XHOST unset: =2 only where the tier is found to hold every expert the cache lacks)
@@ -674,6 +695,7 @@
                       ".lru";
     xc_->state_fixed = opt.expert_list_fixed;
     fit_tier_to_complement(*xc_);
+    narrow_expert_access();
     if (XCache::xhost_mode() < 0 && xc_->xhost_hyb() && (!tp_on() || opt.tp_rank == 0))
       zlog::eprintf("inferzero: experts in the RAM tier read in place on their first use (ARC_XHOST=2): the tier holds "
                     "every expert the GPU's cache does not; ARC_XHOST=0 turns it off\n");

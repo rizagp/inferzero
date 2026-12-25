@@ -496,6 +496,9 @@
         const int s = xc_->where[r0 + e];
         const void* rm = s < 0 && xc_->xh_busy(r0 + e) ? xc_->st.ram_src(L.il, e) : nullptr;
         const uint64_t want = s >= 0 ? (uint64_t)xc_->pools[xc_->pool_of[L.il]].addr[s] : (uint64_t)rm;
+        if (rm && xc_->dev_only_)  // (ARC_XACC_DEV: a fault on the GPU, said before the launch)
+          throw std::runtime_error("ARC_CHECK_ROUTES: layer " + std::to_string(L.il) + ": expert " + std::to_string(e) +
+                                   " is in host memory, which its kernels cannot reach (ARC_XACC_DEV=1)");
         if (!cpu && ((s < 0 && !rm) || xc_->xaddr[r0 + e] != want))
           throw std::runtime_error("ARC_CHECK_ROUTES: layer " + std::to_string(L.il) + ", token " +
                                    std::to_string(j / NU) + " at position " + std::to_string(pos) + ": expert " +

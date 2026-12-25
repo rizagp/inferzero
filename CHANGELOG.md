@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A switch to measure: `ARC_XACC_DEV=1`** (off by default). For MoE models larger than the GPU's cache: the expert
+  kernels get access to the GPU's own memory only, so the driver need not keep the experts held in RAM ready for each of
+  their launches. Ignored, with a line, where the kernels read experts in RAM directly (`ARC_XHOST`).
+
 ## 2026-12-25: released as 2026.12.25.01
 
 - **A change in the middle of a long chat no longer reads everything again** (Andr010-lang, #239). The server keeps

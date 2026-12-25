@@ -479,6 +479,7 @@ ARC_X16_GRF	the f16 GEMM	yes	docs	catalog + tuner
 ARC_X16_TM	the f16 GEMM	yes	kind	catalog + tuner
 ARC_X16_TRY	the f16 GEMM	yes	kind	stays hidden: test / log / profile
 ARC_X8_W	the wide-tile XMX GEMM and the GPU kind	yes	kind	catalog + tuner
+ARC_XACC_DEV	the expert cache and its file	no	kind	opt-in since 2026-12-25: not measured on a card yet; ignored where experts are read in place from the RAM tier (ARC_XHOST)
 ARC_XALL	the expert cache and its file	no	sweep,kind	registry row
 ARC_XBUF	the expert cache and its file	no	user,test	stays: a user option
 ARC_XBUILD_POOL	the expert cache and its file	no	docs	registry row

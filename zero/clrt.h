@@ -106,6 +106,7 @@ struct ZKernel {
 struct ZProg {
   ze_module_handle_t m;
   bool indirect = false;
+  const uint32_t* access = nullptr;  // (the memory its kernels reach without an argument, ClRt::indirect_access)
   std::string opts;
   size_t bin_bytes = 0;
   std::string src;
@@ -121,6 +122,11 @@ struct ZProg {
   std::map<std::string, dep::Args> dep;  // (ARC_LAUNCH_STATS=2: its kernels' buffers, from the binary)
   ZProg* narrow = nullptr;  // (its narrower form's build, zrt::narrow_form, made by ClRt::spill_rebuild)
 };
+// ze_kernel_indirect_access_flags_t: host 1, device 2, shared 4
+constexpr uint32_t kIndirectAll = 7, kIndirectDevice = 2;
+inline void set_indirect(const ZProg* p, ze_kernel_handle_t k) {
+  if (p->indirect) zeKernelSetIndirectAccess(k, p->access ? *p->access : kIndirectAll);
+}
 typedef ZMem* cl_mem;
 typedef ZKernel* cl_kernel;
 typedef ZProg* cl_program;
@@ -2371,7 +2377,7 @@ inline void grf_refuse(ZKernel* k, uint32_t asked) {
       LOG_WRN("inferzero: ARC_GRF: %s: its own build could not be made; the override stays\n", k->name.c_str());
       return;
     }
-    if (own->indirect) zeKernelSetIndirectAccess(k->alt, 7);
+    set_indirect(own, k->alt);
     for (size_t i = 0; i < k->grf_args.size(); ++i) {
       const ZKernel::GrfArg& ga = k->grf_args[i];
       if (ga.set) zeKernelSetArgumentValue(k->alt, (uint32_t)i, ga.sz, ga.local ? nullptr : ga.v.data());
@@ -2672,6 +2678,10 @@ struct ClRt {
   std::string device_id;
   std::filesystem::path cache_dir;
   bool sg8 = true;  // (sub-groups of 8 lanes: Xe-LPG yes; Xe2 / Xe3 (Lunar Lake, Battlemage, Panther Lake) only 16 / 32)
+  // The memory the expert kernels (-DXCACHE) reach through the addresses in the experts' table. Read when a kernel is
+  // made, so one made before the engine narrowed it keeps the wider access (indirect_all counts those)
+  uint32_t indirect_access = kIndirectAll;
+  std::atomic<int> indirect_all{0};
   bool soft_fail = false;  // (a failed compile, module or kernel creation throws instead of ending the process: XMX check)
   // (the rebuild on spill: each distinct source of a 128-register program, kept once, zrt::spill_rebuild_on)
   std::mutex src_mu;
@@ -3441,6 +3451,7 @@ struct ClRt {
     p->bin_bytes = bin.size();
     if (zrt::dep_stats || zrt::kit) p->dep = dep::read_args({(const char*)bin.data(), bin.size()});
     p->indirect = opts.find("-DXCACHE") != std::string::npos;
+    p->access = &indirect_access;
     p->opts = opts;
     if (!grf.by_name.empty()) p->src = src;  // (ARC_GRF's per-kernel list: built again at the other register file)
     if (opts != opts_in) {  // (ARC_GRF=all= changed the register file: the engine's own build made if a launch is refused)
@@ -3539,7 +3550,7 @@ struct ClRt {
         if (!better(np.spillMemSize)) {
           zeKernelDestroy(nk);  // (no better at 256: the 128 build stays)
         } else {
-          if (a->indirect) zeKernelSetIndirectAccess(nk, 7);
+          set_indirect(a, nk);
           k->alt = k->k;
           k->k = nk;
           k->grf_ovr = 256;
@@ -3577,7 +3588,7 @@ struct ClRt {
       zeKernelDestroy(nk);  // (no better: the kernel stays, and its spill is said below as before)
       return;
     }
-    if (n->indirect) zeKernelSetIndirectAccess(nk, 7);
+    set_indirect(n, nk);
     zeKernelDestroy(k->k);  // (the build it replaces; k->alt, a 128 build kept for ARC_GRF's failsafe, stays)
     k->k = nk;
     if (k->spill_rb)
@@ -3618,7 +3629,7 @@ struct ClRt {
     }
     if (grf_want) {
       if (zeKernelCreate(prog0->m, &kd, &k->alt) != ZE_RESULT_SUCCESS) k->alt = nullptr;
-      if (k->alt && prog0->indirect) zeKernelSetIndirectAccess(k->alt, 7);
+      if (k->alt) set_indirect(prog0, k->alt);
       ze_kernel_properties_t kp{};
       kp.stype = ZE_STYPE_KERNEL_PROPERTIES;
       if (zeKernelGetProperties(k->k, &kp) == ZE_RESULT_SUCCESS)
@@ -3636,7 +3647,9 @@ struct ClRt {
     // a table): with indirect access the driver keeps every allocation resident for them; without it an expert in a
     // piece of the cache that Windows had paged out was a page fault ("device lost" now and then, in the server).
     // Only for them: on every kernel it made the driver touch every allocation per launch (27B: slower).
-    if (prog->indirect) zeKernelSetIndirectAccess(k->k, 7 /* device | host | shared */);
+    // (device, host and shared memory; ARC_XACC_DEV=1: device memory only, indirect_access)
+    set_indirect(prog, k->k);
+    if (prog->indirect && indirect_access == kIndirectAll) ++indirect_all;
     spill_rebuild(k, prog);
     // (ARC_ZE_KPROPS=1: every kernel's private and spill memory. Since 2026-11-24 a spill is said by default, one warning
     //  a kernel and build options, so every contributor's log shows one without being asked (the user: "make sure no
