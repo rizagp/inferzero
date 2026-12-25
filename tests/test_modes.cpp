@@ -51,9 +51,12 @@ int main() {
   for (const auto& t : models) {
     check(mode_kind(t.m) == t.k, t.name, "its kind", -1, 0);
     for (int env = -1; env <= kOwn; ++env)
-      for (int s = 0; s < 4; ++s)
-        check(before(t.m, env, s & 1, s & 2) == now(t.m, env, s & 1, s & 2), t.name, "differs from before",
+      for (int s = 0; s < 4; ++s) {
+        // (NemoChonk's default, and mode 2, run what mode 0 did since 2026-12-26; its modes 0 and 1 are as before)
+        const int was = t.k == ModeKind::NemoChonk && env != 1 ? 0 : env;
+        check(before(t.m, was, s & 1, s & 2) == now(t.m, env, s & 1, s & 2), t.name, "differs from before",
               env, s);
+      }
     for (int mode = 0; mode <= 2; ++mode) {
       // (the mode a row names has the same form: a substitute is never itself one)
       const ModeForm f = mode_form(t.k, mode), r = mode_form(t.k, f.runs);

@@ -918,15 +918,17 @@ static std::string ctx_cache_file() {
 //  worked out in one mode is not reused in the other. Audit 2026-11-14. Only these files: the mode is theirs, and
 //  the other models' keys stay as they were now that it is on by default)
 static bool precise_model(const std::string& model, int opt_precise = -1) {  // (opt_precise: EngineOptions::fn_precise)
-  static const bool env = Engine::fn_mode_env() != 0;
+  static const int env = Engine::fn_mode_env();
+  const int m = opt_precise >= 0 ? opt_precise : env;
   try {
     const GgufFile g(model);
     const std::string arch = g.get_str("general.architecture", "");
-    if (arch != "qwen4exp" && arch != "nemochonk") return false;
+    if (arch == "nemochonk") return m == 1;  // (its default is one int8 pass with the int8 cache, zero/gemm/modes.h)
+    if (arch != "qwen4exp") return false;
   } catch (const std::exception&) {
     return false;
   }
-  return opt_precise >= 0 ? opt_precise != 0 : env;
+  return m != 0;
 }
 // (Flash Next's HC mixer rows, BF16 by default since 2026-11-19 (0.73 GiB more than the Q8_0 rows of before): in its
 //  context key, so a size worked out with the smaller rows is not reused; the other models' keys are unchanged)
@@ -1702,11 +1704,12 @@ static std::map<std::string, bool> model_words(const ModelInfo& m) {
           {"h8", !m.moe && m.arch == "qwen35"}, {"by_layers", m.supported && m.arch != "deepseek41"}};
 }
 // The modes a model really has, by Engine::mode_name's names (docs/design-three-modes.md): Qwen4 and Flash Next all
-// three; NemoChonk one int8 pass (fast) or two with its K/V cache in f16 (precise); the others one form, so none
+// three; NemoChonk one int8 pass (balanced, its default) or two with its K/V cache in f16 (precise); the others one
+// form, so none
 static std::vector<int> model_modes(const ModelInfo& m) {
   if (!m.supported) return {};
   if (m.flashnext) return {0, 2, 1};
-  if (m.arch == "nemochonk") return {0, 1};
+  if (m.arch == "nemochonk") return {2, 1};
   return {};
 }
 // the mode an entry loads in: `opt` (EngineOptions::fn_precise), else the server's --mode, else the model's own
@@ -1714,7 +1717,7 @@ static std::vector<int> model_modes(const ModelInfo& m) {
 static int model_mode(const ModelInfo& m, int opt = -1) {
   const int v = opt >= 0 ? opt : Engine::fn_mode_env();
   const int r = v >= 0 && v != Engine::kFnPreciseOwn ? v : m.qwen4 || Engine::fn_qwen4_env() ? 2 : 1;
-  return m.flashnext ? r : r == 0 ? 0 : 1;
+  return m.flashnext ? r : v == 1 ? 1 : 2;  // (NemoChonk: fast is its balanced)
 }
 static std::vector<ModelVariant> variants_of(const ModelInfo& m, const srvstart::OptionCatalog& cat) {
   std::vector<ModelVariant> out;

@@ -47,8 +47,13 @@ inline ModeForm mode_form(ModeKind k, int mode) {
   // (not one_scale: its experts are padded to 768 rows, which that tile does not take)
   constexpr ModeForm kFlashNext[3] = {
       {0, KvForm::Own, false, false}, {1, KvForm::F16, true, false}, {2, KvForm::Int8Blocks, true, false}};
+  // NemoChonk, UD-IQ2_XXS against the f32 reference, prose / code, the top token without near-ties, a B580 and an A770:
+  //  2: one int8 pass, int8 cache: 0.0027 / 0.0029, 99.0 / 98.9 % at 2,304 positions, both cards; 0.0030-0.0046,
+  //     98.0-99.1 % at 480; a B60's 4K prompt 1,015 tok/s against 337, generation 36.1 against 30.9 (#283)
+  //  1: two passes, f16 cache: 0.0002 / 0.0004, 99.9 % at 2,304
+  //  0: 2's form: nothing faster has been measured
   constexpr ModeForm kNemoChonk[3] = {
-      {0, KvForm::Own, false, false}, {2, KvForm::F16, true, false}, {2, KvForm::F16, true, false}};
+      {2, KvForm::Own, false, false}, {1, KvForm::F16, true, false}, {2, KvForm::Own, false, false}};
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
   constexpr ModeForm kOther = {2, KvForm::Own, false, false};

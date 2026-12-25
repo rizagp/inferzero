@@ -162,7 +162,7 @@ LAUNCHER OPTIONS
                                  (Qwen3.8 27B +15 %, Gemma 4 12B +10 %; other models stay off). Kept when you switch
                                  models (/model, zero-pi on another model) and on a restart; off after zero-server stop
   --mode <name>, -Mode           speed against accuracy, for the models with more than one mode (Qwen4 and Flash Next;
-                                 NemoChonk: fast or precise). Kept when you switch models and on a restart; /model
+                                 NemoChonk: balanced or precise). Kept when you switch models and on a restart; /model
                                  changes it for one model (its id with -fast or -precise)
                                    fast      about 1.7x the prompt speed, less exact on code and tables
                                    balanced  Pi's default: nearly as exact as precise, faster, with less memory (on
@@ -260,7 +260,7 @@ bin\serverz.exe --help all)
   --slots <N>                    hold N conversations at once, taking turns step by step
   --gpus <N>                     one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2,
                                  DeepSeek-V4.1)
-  --mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: fast or precise)
+  --mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: balanced or precise)
   --npu on|off|force             the NPU next to the GPU for prompt chunks (on: 27B, Gemma 4 12B; force: all)
   --whisper auto|on|<dir>|off    speech to text (Whisper large-v3; turbo when large-v3 is not cached; <dir>: the
                                  folder that holds model.bin)

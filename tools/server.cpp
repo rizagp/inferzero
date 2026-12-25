@@ -1836,8 +1836,8 @@ static int server_main(int argc, char** argv) {
             "  --act256              one activation scale per 256 values in the prompt GEMMs (not 32; faster on XMX\n"
             "                        GPUs perhaps, less accurate: check the KL first)\n"
             "  --mode fast|balanced|precise   speed against accuracy, for the models with more than one mode: Qwen4\n"
-            "                        and Flash Next (all three) and NemoChonk (fast and precise; balanced is its\n"
-            "                        precise); the others have one. Kept over a model switch. The web UI's model menu\n"
+            "                        and Flash Next (all three) and NemoChonk (balanced and precise; fast is its\n"
+            "                        balanced); the others have one. Kept over a model switch. The web UI's model menu\n"
             "                        changes it for one model; an API client writes -fast, -balanced or -precise\n"
             "                        after the model's id.\n"
             "                        fast: one int8 pass, about 1.7x the prompt speed, less exact on code and tables\n"
@@ -2073,7 +2073,7 @@ static int server_main(int argc, char** argv) {
     if (started)
       if (const ModelInfo* e = variant_entry(*started, want)) return e;
     // (a mode after the name of a model that has no such mode, "qwen3.5-4b-fast": that model in the form it has, not
-    //  the loaded one; and after an org/repo or a file name. NemoChonk's balanced is its precise, as in serverz --mode)
+    //  the loaded one; and after an org/repo or a file name. NemoChonk's fast is its balanced, as in serverz --mode)
     for (const char* mode : {"fast", "balanced", "precise"}) {
       const std::string suffix = std::string("-") + mode;
       if (want.size() <= suffix.size() || want.compare(want.size() - suffix.size(), suffix.size(), suffix)) continue;
@@ -2083,8 +2083,8 @@ static int server_main(int argc, char** argv) {
         if (!b && m.supported && (alias_is(m, name) || m.name == name || m.file == name || m.shortcut == name)) b = &m;
       if (!b) continue;
       if (const ModelInfo* e = variant_entry(*b, b->alias + suffix)) return e;
-      if (suffix == "-balanced")
-        if (const ModelInfo* e = variant_entry(*b, b->alias + "-precise")) return e;
+      if (suffix == "-fast")
+        if (const ModelInfo* e = variant_entry(*b, b->alias + "-balanced")) return e;
       return b;
     }
     return nullptr;

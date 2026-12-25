@@ -547,7 +547,7 @@ Common options for start / restart:
   -Slots <N>         conversations at once          -Host 0.0.0.0   reachable from other computers
   -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1;
                      not Gemma 4)
-  -Mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: fast or precise)
+  -Mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: balanced or precise)
   -DryRun           check the options, print the server's command line and a GPU memory estimate; start nothing
 
 More: zero-server help options (every option) | help writing (values, paths) | help errors (what a message means)
@@ -653,7 +653,7 @@ Options for start / restart:
                                  (Qwen3.8 27B +15 %, Gemma 4 12B +10 %, 0.4 GB of RAM; other models stay off). Kept when
                                  the model changes (zero-pi, Pi's /model) and on a restart; off again after stop
   -Mode fast|balanced|precise    speed against accuracy, for the models with more than one mode: Qwen4 and Flash Next
-                                 (all three), NemoChonk (fast and precise; balanced is its precise). The others are
+                                 (all three), NemoChonk (balanced and precise; fast is its balanced). The others are
                                  unchanged. Kept like -Npu; the web UI's model menu changes it too
                                    fast      about 1.7x the prompt speed, less exact on code and tables (Flash Next's
                                              KL on markdown 0.0033 -> 0.0415, prose 0.0073 -> 0.0109)
@@ -1605,8 +1605,8 @@ $re = Get-RunningEntry
 $runMode = "$($re.mode)"
 $same = ($running -eq $m.alias -or ($runMode -and $running -eq "$($m.alias)-$runMode")) -and
   (-not $modeAsked -or -not $runMode -or $runMode -eq $modeAsked -or
-    ($modeAsked -eq "balanced" -and @($re.modes | ForEach-Object { $_.mode }) -notcontains "balanced" -and
-      $runMode -eq "precise")) -and
+    ($modeAsked -eq "fast" -and @($re.modes | ForEach-Object { $_.mode }) -notcontains "fast" -and
+      $runMode -eq "balanced")) -and
   (-not $Ctx -or ($st -and "$($st.ctx)" -eq $ctxArg)) -and
   ($Chunk -eq 0 -or ($st -and "$($st.chunk)" -eq "$Chunk")) -and (-not $PSBoundParameters.ContainsKey("SessionCacheGb") -or ($st -and "$($st.sess)" -eq "$SessionCacheGb")) -and
   (-not $extraGiven -or ($st -and "$(if ($st.extra) { $st.extra } else { '|think 8192' })" -eq $extraKey)) -and

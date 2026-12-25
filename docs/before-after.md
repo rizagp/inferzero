@@ -81,6 +81,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-26, NemoChonk's default is one int8 pass with the int8 cache, its fast mode of before
+  (feat/nemochonk-one-pass).** By the rule for a default: the fastest form with KL <= 0.015 and about 97 % the same top
+  token. UD-IQ2_XXS. Speed: one Pro B60, real text, a 4K prompt and 128 tokens, in the order before, after, after,
+  before (catduckgnaf, #283, build 399004bd). KL against the f32 reference, prose / code, 2,304 positions, a B580 and an
+  A770 (2026-12-23), the top token without near-ties.
+
+  | | Prompt, tok/s | Generation, tok/s | KL | Same top token |
+  |---|---|---|---|---|
+  | before: two passes, f16 cache (now `--mode precise`) | 337, 337 | 30.97, 30.82 | 0.0002 / 0.0004 | 99.9 / 99.9 % |
+  | after: one pass, int8 cache | 1,015, 1,015 | 36.11, 36.13 | 0.0027 / 0.0029 | 99.0 / 98.9 % |
+
+  Not measured: other weight types, tokens one by one, the A770's and the iGPUs' speed.
 - **2026-12-25, the sum of a token's experts in vectors at 128 registers, opt-in** (`ARC_MOE_COMBINE=1`; `moe.cl`
   `moe_combine_vec`, `moe_combine_vec1`, `tp.cl` `tp_moe_combine_vec`; catduckgnaf's PR #313). Before: `moe_combine` at
   256 registers, one value a work-item. After, with =1: 128 registers, so twice the threads, and four values a

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **NemoChonk's default is one int8 pass: prompts three times as fast.** On a Pro B60 a 4K prompt runs at 1,015 tok/s
+  instead of 337 and generation at 36 instead of 31 (catduckgnaf, #283). KL against full precision is 0.003, 99 % the
+  same top token (UD-IQ2_XXS). It was `--mode fast`; the default of before is `--mode precise`.
 - **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
   every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
   so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).

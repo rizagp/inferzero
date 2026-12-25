@@ -55,7 +55,7 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 | Qwen3.6 35B | measure: experts with one scale a column and a token, with or without the 4-bit residual | the same without the residual | today's form if it reads 98 %, else two passes |
 | Qwen3.8 27B, Qwen3.5 9B / 4B | today's form (H8) until a faster one passes | new: 4-bit weights on one scale | today's form (KL 0.0005-0.0014 at 480 positions) |
 | Nemotron-H | measure: both passes in one launch, one scale with the residual | one int8 pass, its speed to be measured | today's form |
-| NemoChonk | measure: both passes in one launch | today's (`--fast`: one int8 pass), its KL to be measured | today's form |
+| NemoChonk | one int8 pass (the fast mode of before): KL 0.0027 / 0.0029, 99.0 / 98.9 % | the same | two passes, f16 cache (the default of before) |
 | Inkling 2 | today's form (97.8-98.5 %) | new: the one-scale tile for its experts | today's form where it reads 98 %, else no H8 |
 | Qwen3 dense (text) | measure: one int8 pass (72 tokens: KL 0.0064 prompt, 0.0093 decode; a 2K prompt 901 -> 1,376 tok/s) | the same | today's form (two passes) |
 | Spark-X | with its merge, from its own measurements | the same | the same |
@@ -147,6 +147,16 @@ Nemotron-H 30B IQ4_XS, 480 tokens of code: one int8 pass, attention in float: 0.
   context measured before is worked out again.
 - **Memory**: mode 1's f16 cache takes about twice the int8 one. The automatic context counts it, and the log names it.
 - Each step is off by its switch, with logits bit for bit as before.
+NemoChonk UD-IQ2_XXS at 2,304 positions, a B580 and an A770 (the same figures: at that length both run the same
+attention kernel); speed on a Pro B60 (catduckgnaf, #283), real text, prompts of 4,096:
+
+| Form | Prose | Code | Prompt, tok/s | Generation, tok/s | Mode |
+|---|---|---|---|---|---|
+| One int8 pass, int8 cache | 0.0027, 99.0 % | 0.0029, 98.9 % | 1,015 | 36.1 | **2** and 0 |
+| Two passes, f16 cache | 0.0002, 99.9 % | 0.0004, 99.9 % | 337 | 30.9 | **1** |
+
+At 480 positions the first form reads 0.0030-0.0046 and 98.0-99.1 % on the two cards. Not measured: other weight types,
+and its tokens one by one.
 
 ## 6. The order
 
@@ -154,7 +164,7 @@ Nemotron-H 30B IQ4_XS, 480 tokens of code: one int8 pass, attention in float: 0.
    KL column is from 480.
 2. The table with every model's form of today in it: no logits change, checked bit for bit.
 3. Qwen3.6 35B's experts on one scale, on a B580 and an A770.
-4. Nemotron-H's and NemoChonk's two passes in one launch.
+4. Nemotron-H's two passes in one launch (NemoChonk's, mode 1's only now, after it).
 5. Mode 1 for the one-pass models that miss 98 % today (H8's parts off, then the f16 cache).
 6. The 27B's faster form for mode 0, if the kit shows one; the forms dropped before today (`docs/before-after.md`, "not
    merged" and "off") looked through once for ones a mode can use.
