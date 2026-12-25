@@ -53,8 +53,9 @@ int main() {
     check(mode_kind(t.m) == t.k, t.name, "its kind", -1, 0);
     for (int env = -1; env <= kOwn; ++env)
       for (int s = 0; s < 4; ++s)
-        check(before(t.m, env, s & 1, s & 2) == now(t.m, env, s & 1, s & 2), t.name, "differs from before",
-              env, s);
+        if (t.k != ModeKind::Nanbeige || env != 1)  // (its two passes came with the table: checked below)
+          check(before(t.m, env, s & 1, s & 2) == now(t.m, env, s & 1, s & 2), t.name, "differs from before",
+                env, s);
     for (int mode = 0; mode <= 2; ++mode) {
       // (the mode a row names has the same form: a substitute is never itself one)
       const ModeForm f = mode_form(t.k, mode), r = mode_form(t.k, f.runs);
@@ -66,14 +67,17 @@ int main() {
       check(mode_form(t.k, mode_default(t.k, q)).runs == mode_default(t.k, q), t.name,
             "its default is a substitute", -1, q);
   }
-  // (Nanbeige4.3's precise mode keeps H8 to gate and up and gives the head its second pass; no other row does either)
+  // (H8 on part of the matrices and the head alone on two passes: switches so far, no row takes them)
   for (const auto& t : models)
     for (int mode = 0; mode <= 2; ++mode) {
       const ModeForm f = mode_form(t.k, mode);
-      const bool nb1 = t.k == ModeKind::Nanbeige && mode == 1;
-      check(f.h8 == (nb1 ? H8Parts::GateUp : H8Parts::All) && f.head_two_pass == nb1, t.name, "H8's parts, the head",
-            mode, 0);
+      check(f.h8 == H8Parts::All && !f.head_two_pass, t.name, "H8's parts, the head", mode, 0);
     }
+  // (Nanbeige4.3: one pass by default, two in its precise mode only; the int8 cache in both, for its saved states)
+  for (int mode = 0; mode <= 2; ++mode) {
+    const ModeForm f = mode_form(ModeKind::Nanbeige, mode);
+    check(f.two_pass == (mode == 1) && f.kv == KvForm::Own, "Nanbeige4.3", "its passes, its cache", mode, 0);
+  }
   // (Nemotron-H on one pass: KL 0.0405, so never in modes 1 and 2; its class is OnePass, the table asks for two)
   for (int mode = 1; mode <= 2; ++mode)
     check(mode_form(ModeKind::NemotronH, mode).two_pass, "Nemotron-H", "one pass outside mode 0", mode, 0);
