@@ -15,6 +15,9 @@
 - **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
   every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
   so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).
+- **The launchers say what a larger or smaller prompt chunk does.** Every size could be chosen before (`--chunk N`,
+  **Prompt chunk**), without a word on when. The default is unchanged: with Qwen4 in fast mode 4,096 reads prompts
+  faster, 2,048 generates 2-3 % faster (`docs/before-after.md`).
 - **Whisper transcribes faster on a B580 and on a desktop iGPU:** a 58-second recording at 27.3x real time instead of 24.2x
   on a B580 (its encoder now on XMX) and at 5.7x instead of 5.4x on a 245K's iGPU; an A770 as before (19.5x). It runs on
   the engine the chat models use, and takes its choices for each GPU. The text is the same on the A770 and the iGPU. On
@@ -139,6 +142,12 @@
   was matched to the first part alone. When a later part, where the experts are, was replaced or finished downloading
   after the first start, the old expert file stayed in use and the text could be garbage. It is written again now, with
   a line that names the part.
+- **For testers: `pp_kit narrow` times new forms of the expert tile (catduckgnaf).** On cards with 16-lane XMX
+  (B-series, Lunar Lake, Panther Lake) it runs the tile with 4- and 2-bit weights and with one scale for a whole
+  column and token, against today's tile on the same values. On a B50 the one-scale form ran the tile about twice as
+  fast. Nothing in the engine uses these forms yet: their accuracy on long prompts is not measured.
+  `bench/dpas_narrow` (built from the sources) checks the narrow products themselves, and `ref_forward` takes
+  `REF_EXPW` to measure what such weights cost in accuracy.
 
 ## 2026-12-24: released as 2026.12.24.01
 
