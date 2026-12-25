@@ -37,6 +37,7 @@ declare -A SRC=([runz]=zero/runz.cpp [serverz]=zero/serverz.cpp [mgpu_probe]=zer
                 [make_tiny_nemochonk]=tools/make_tiny_nemochonk.cpp
                 [make_tiny_nemotron]=tools/make_tiny_nemotron.cpp
                 [make_tiny_gemma4]=tools/make_tiny_gemma4.cpp [make_tiny_nanbeige]=tools/make_tiny_nanbeige.cpp
+                [make_tiny_spark]=tools/make_tiny_spark.cpp
                 [make_tiny_flashnext]=tools/make_tiny_flashnext.cpp [coop_probe]=bench/coop_probe.cpp
                 [asr_testz]=zero/asr_testz.cpp [transcribez]=zero/transcribez.cpp
                 [ref_whisper]=tools/ref_whisper.cpp

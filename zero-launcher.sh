@@ -42,7 +42,7 @@ SERVERZ="$ROOT/bin/serverz"
 # ---- the catalog: key|name|repo|GB|disk GB|RAM GB|mtp|files (space-separated)|drafter repo|drafter file|extra repo|extra file|extra into|words
 # (words: the model's, as serverz --list-models "opts" gives them (dense moe moe_std qsa flashnext mtp h8;
 #  by_layers is m_words'), vision and
-#  dspark (Inkling 2's drafter), dflash (a DFlash2 GGUF in the model's repository and no MTP block: Muse Glimmer),
+#  dspark (Inkling 2's drafter), dflash (a DFlash2 / DSpark GGUF beside the model, no MTP block: Glimmer, Spark-X2.6),
 #  for the switches; df=NAME: a DFlash2 drafter for it is a cache repository whose name holds NAME and DFlash)
 CATALOG=(
 "4b|Qwen3.5 4B (fastest; MTP, reads images)|unsloth/Qwen3.5-4B-MTP-GGUF|3.7||16|1|Qwen3.5-4B-UD-Q4_K_XL.gguf mmproj-F16.gguf||||||dense mtp h8 vision"
@@ -55,8 +55,12 @@ CATALOG=(
 "Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf "\
 "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"\
 "||||||dense dflash vision"
-"nb3b|Nanbeige4.3 3B (small and new; text only)|Xylolabs/Nanbeige4.3-3B-GGUF|3.4||16|0|"\
-"Nanbeige4.3-3B-Q6_K.gguf||||||dense"
+"nb3b|Nanbeige4.3 3B (small and new; text only; drafter)|Xylolabs/Nanbeige4.3-3B-GGUF|4.4||16|1|"\
+"Nanbeige4.3-3B-Q6_K.gguf Nanbeige4.3-3B-Dflash2-Q8_0.gguf"\
+"|Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF|Nanbeige4.3-3B-Dflash2-Q8_0.gguf||||dense dflash"
+"spark|Spark-X2.6 4B (small and new; text only; drafter)|XHToken/Spark-X2.6-4B-GGUF|4.8||16|1|"\
+"Spark-X2.6-4B-Q4_K_M.gguf Spark-X2.6-4B-DSpark.gguf|XHToken/Spark-X2.6-4B-DSpark-GGUF|Spark-X2.6-4B-DSpark.gguf"\
+"||||dense dflash"
 "nemotron|Nemotron Cascade 3 30B-A3B (new; mixture of experts; text only)|"\
 "mradermacher/Nemotron-Labs-Cascade-3-30B-A3B-i1-GGUF|18.0|35|32|0|"\
 "Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf||||||moe"

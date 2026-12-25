@@ -198,7 +198,7 @@
     uint32_t ex_type[3] = {};  // (standard expert tensors: their GGUF types; ex_q = the GPU raw form)
     std::vector<cl_mem> ex_sub[3];  // views of ex_q per group of moe_group_ experts (prompt GEMM path, made on use)
     gemm::AttnLayer att;  // (its window, ring and RoPE, Hparams::attn_layers: layer_attn passes them on)
-    GpuWeight wg;       // (the attention's output gate as a matrix of its own, gemm::AttnGate::Own)
+    GpuWeight wg;       // (the attention's output gate as a matrix of its own, gemm::AttnGate::Own / Head)
     // (the attention's and the FFN's output norms before the residual add, Hparams::post_norms: block_out)
     cl_mem attn_out_norm = nullptr, ffn_out_norm = nullptr;
     // Gemma 4
@@ -632,6 +632,7 @@
   cl_kernel k_post_norm_ = nullptr;  // (ops.cl post_norm_add: Hparams::post_norms' output norms, block_out)
   // the Qwen hybrids' RoPE table (ARC_ROPE_TAB) and the rows it holds: rotary positions from qrt_pos_, qrt_T_ of them
   cl_kernel k_attn_prep_t_ = nullptr, k_rope_tab_q_ = nullptr;
+  cl_kernel k_attn_prep_b_ = nullptr;  // (ARC_KV_BLK: the prompt chunks' attn_prep, K / V a 16-key block at a time)
   cl_mem qrope_tab_ = nullptr;
   int qrt_pos_ = -1, qrt_T_ = 0;
   // Gemma 4 RoPE tables (sliding, global) and the rows they hold (pos, T)

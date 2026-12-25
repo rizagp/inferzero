@@ -114,7 +114,9 @@ struct Hparams {
   // (the shared attention's model description, read by the attention plan, zero/gemm/attn_plan.h: RoPE on consecutive
   //  pairs, LLAMA_ROPE_TYPE_NORM, not NEOX's halves; q and k RMS-normed per head or as projected, qk_norm; the output
   //  gate's form; each layer's window, ring and RoPE, attn_layers, Layer::att (empty: every layer full, with RoPE))
-  bool rope_norm = false, qk_norm = true;
+  // (rope_halves: NEOX's halves over any 32 x 2^k dims, each layer's own count and base, AttnLayer::n_rot / rope_base;
+  //  without it the prep is built for the 64 dims of Qwen3.5's)
+  bool rope_norm = false, rope_halves = false, qk_norm = true;
   bool float_attn = false;  // (the float attention in place of the int8 one, Engine::float_attn_model)
   gemm::AttnGate attn_gate = gemm::AttnGate::Joined;
   std::vector<gemm::AttnLayer> attn_layers;
@@ -123,7 +125,8 @@ struct Hparams {
   //  Layer::attn_out_norm / ffn_out_norm, before the residual add, post_norms (block_out); the logits times
   //  logit_scale before the softcap, folded into output_norm's weights (load_head))
   bool embd_norm = false, post_norms = false;
-  bool geglu = false;  // (the FFN's gate through gelu instead of silu: Gemma 4)
+  // (the FFN's gate through gelu instead of silu: Gemma 4's tanh form, or gelu_erf, the exact one: Spark-X)
+  bool geglu = false, gelu_erf = false;
   float post_eps = 0.0f, logit_scale = 1.0f;
   // Gemma 4 (head_dim above = the largest head size, for buffer sizing)
   int n_swa = 0, hd_swa = 0, hd_full = 0;
@@ -231,8 +234,8 @@ struct EngineOptions {
   //  another model) a line saying so, and the head or drafter next to the model as without it. Audit 2026-11-17)
   bool mtp_model_soft = false;
   std::string dspark;         // Inkling 2's DSpark drafter (dspark-*.gguf, zero/engine_dspark.h): set, it drafts (greedy)
-  std::string dflash;         // DFlash2 block drafter (a z-lab DFlash2 folder or its model.safetensors): with mtp, it
-                              // drafts instead of the MTP block (Qwen3.8 27B)
+  std::string dflash;         // DFlash2 block drafter (a z-lab DFlash2 folder or its model.safetensors, or a GGUF;
+                              // Spark-X2.6's DSpark GGUF too): with mtp, it drafts instead of the MTP block
   bool mtp_block = true;      // with dflash: false = the MTP block is not loaded, DFlash2 drafts every step (--draft
                               // dflash); true = both, picked per step by how many DFlash2 drafts were taken
   std::string kernel_dir = "zero/kernels";  // (inferzero: its own copy, with the -DXCACHE kernels)
@@ -966,7 +969,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       opt.mtp_block = true;
     }
     if (!opt.dspark.empty() && !hp.inkling)  // (the DSpark drafter is Inkling 2's: loaded only there)
-      LOG_WRN("--dspark: this model is not Inkling 2; the drafter is not loaded\n");
+      LOG_WRN("--dspark: this model is not Inkling 2; the drafter is not loaded (Spark-X2.6's: --dflash FILE)\n");
     if (opt.mtp_drafts <= 0) opt.mtp_drafts = !opt.dspark.empty() && hp.inkling ? dsp_drafts_default() : !opt.dflash.empty() ? 7 : xe2_mtp_drafts(mtp_block_drafts());
     auto t0 = std::chrono::steady_clock::now();
     plan_weights();
@@ -2361,7 +2364,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   int aq_max_k() const {
     return std::max({hp.n_embd, 2 * hp.n_embd, std::max(hp.n_ff, mtp_g_ff_), hp.ssm_d_inner,
                      std::max(hp.n_head, mtp_g_nh_) * hp.head_dim, hp.hce(), hp.n_ff_exp_pad, hp.n_ff_shexp,
-                     dfl_ ? std::max(dfl_F_, dfl_nh_ * 128) : 0});
+                     dfl_ ? std::max(dfl_F_, dfl_nh_ * dfl_hd_) : 0});
   }
   // (ARC_ZE_UNORDERED=1 launch groups, #135: a dense product of T rows is one GEMV launch, plan_dense's Gemv or GemvMt
   //  route: one token, or 2-8 rows with the one-pass activations. With two passes at 2-8 rows matmul runs a second
@@ -2979,6 +2982,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "engine_ds41.h"  // (DeepSeek-V4.1-Flash)
 #include "engine_inkling.h"  // (Inkling 2, docs/inkling2.md)
 #include "engine_nanbeige.h"  // (Nanbeige4.3: layers that run more than once)
+#include "engine_spark.h"     // (Spark-X2.6)
 #include "engine_dspark.h"  // (its DSpark drafter, I2 step 6)
 
 #include "engine_qwen.h"  // (Qwen layers)

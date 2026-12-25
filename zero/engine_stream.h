@@ -1708,15 +1708,21 @@
       //  them, one GEMV for the three)
       // (dense_fold(), Nanbeige: every type, and q and k alone where v has another type: L.wv stays, after the stack.
       //  With H8 the matrices are views of the stack L.wqs)
-      const bool qk = f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type;
-      const bool stack = (hp.qwen3 || dense_stack() ||
-                          (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))) &&
-                         !hp.n_embd_file && qk &&
-                         f_.get(p + "attn_q.weight").type == f_.get(p + "attn_v.weight").type;
+      // (one matrix in the file, attn_qkv: Spark-X; the same rows)
+      const bool fused = f_.find(p + "attn_qkv.weight") != nullptr;
+      const bool qk = !fused && f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type;
+      const bool stack = fused ||
+                         ((hp.qwen3 || dense_stack() ||
+                           (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))) &&
+                          !hp.n_embd_file && qk &&
+                          f_.get(p + "attn_q.weight").type == f_.get(p + "attn_v.weight").type);
       const bool stack2 = !stack && dense_stack() && !hp.n_embd_file && qk;
       const std::string nq = p + "attn_q.weight", nk = p + "attn_k.weight", nv = p + "attn_v.weight";
       {
-        if (stack) {
+        if (fused) {
+          L.wq = load_w(p + "attn_qkv.weight");
+          expect(L.wq, (hp.n_head + 2 * hp.n_head_kv) * hp.head_dim, hp.n_embd, p + "attn_qkv.weight");
+        } else if (stack) {
           L.wq = load_w_stack({p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"});
         } else if (stack2) {
           L.wq = load_w_stack({p + "attn_q.weight", p + "attn_k.weight"});
@@ -1737,6 +1743,9 @@
         if (hp.attn_gate == gemm::AttnGate::Own) {
           L.wg = load_w(p + "attn_gate.weight");
           expect(L.wg, hp.n_head * hp.head_dim, hp.n_embd, p + "attn_gate.weight");
+        } else if (hp.attn_gate == gemm::AttnGate::Head) {  // (one row a head; a split's shard holds every head's)
+          L.wg = load_w(p + "attn_gate.weight");
+          expect(L.wg, tp_on() ? tpg_.nh : hp.n_head, hp.n_embd, p + "attn_gate.weight");
         }
         expect(L.wq, -1, hp.n_embd, p + "attn_q.weight");
         if (!stack && !stack2) expect(L.wk, -1, hp.n_embd, p + "attn_k.weight");

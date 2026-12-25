@@ -73,7 +73,7 @@
       if (!tabs_) tabs_ = buf(tabs.size() * 4, tabs.data());  // (once: a second build_kernels, H8 off, reuses it)
       return;
     }
-    k_swiglu_ = kernel("ops", h8f_defs_, "swiglu_quant");
+    k_swiglu_ = kernel("ops", h8f_defs_ + (hp.gelu_erf ? " -DGELU_ERF" : ""), "swiglu_quant");
     if (getenv("ARC_CT")) conv_ct_ = std::max(1, atoi(getenv("ARC_CT")));
     {
       const char* g = getenv("ARC_CONV_GRF");
@@ -123,16 +123,19 @@
                                   [](const gemm::AttnLayer& a) { return a.ring; });
     if (ring && kv_v4r())  // (attn_prep: V4R's window copy follows the position, not a ring)
       throw std::runtime_error("ARC_KV_V4R: not built for a model whose layers keep K / V in a ring");
-    // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v (the sized prep
-    //  alone); no gate, -DGATE_NONE: q's rows the same, and attn_gate_quant only quantizes; -DNO_QKNORM: q and k as
-    //  projected)
+    // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v, one value a
+    //  head with -DGATE_HEAD (the sized prep alone); no gate, -DGATE_NONE: q's rows the same, and attn_gate_quant only
+    //  quantizes; -DNO_QKNORM: q and k as projected; -DROPE_HALVES: NEOX RoPE over each layer's own count of dims)
     const std::string gate = hp.attn_gate == gemm::AttnGate::Own    ? " -DGATE_SEP"
                              : hp.attn_gate == gemm::AttnGate::None ? " -DGATE_NONE"
+                             : hp.attn_gate == gemm::AttnGate::Head ? " -DGATE_HEAD"
                                                                     : "";
     const std::string attn_form = gate + (hp.qk_norm ? "" : " -DNO_QKNORM");
     const std::string prep_defs = sized ? " -DPREP_HD=" + std::to_string(hp.head_dim) +
-                                              (hp.rope_norm ? " -DROPE_NORM" : "") + (ring ? " -DPREP_RING" : "") +
-                                              attn_form
+                                              (hp.rope_norm     ? " -DROPE_NORM"
+                                               : hp.rope_halves ? " -DROPE_HALVES"
+                                                                : "") +
+                                              (ring ? " -DPREP_RING" : "") + attn_form
                                         : attn_form;
     k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + qk8r_opt() + prep_defs, "attn_prep");
     // (ARC_ROPE_TAB=1 / 0, else the kind's, gemm::GpuDefaults::rope_tab: the rotary angles from one table a pass,
@@ -148,10 +151,20 @@
       k_rope_tab_q_ = p("rope_table_q");
       qrope_tab_ = buf((size_t)max_chunk * hp.n_rot * 4);  // (n_rot 64: 256 bytes a row, 2 MB at a chunk of 8,192)
     }
+    // (ARC_KV_BLK=1, opt-in, bit-identical: a prompt chunk's K and V written a 16-key block at a time, attn_prep
+    //  -DKV_BLK, by prep_blocks' rule in layer_attn. Built as the text rows' attn_prep is, the angles' table included;
+    //  not with ARC_KV_V4R, whose V is in blocks of its own)
+    static const bool kv_blk = getenv("ARC_KV_BLK") && atoi(getenv("ARC_KV_BLK")) != 0;
+    if (kv_blk && opt.attn_int8 && !kv_v4r()) {
+      const std::string o = sb_opt(256) + kv8_ring_opt() + prep_defs + (k_attn_prep_t_ ? " -DROPE_TAB" : "");
+      k_attn_prep_b_ = kernel("ops", chunk_grf(9) + o + " -DKV_BLK", "attn_prep");
+      static std::atomic<bool> said{false};
+      if (!opt.dry && !said.exchange(true))
+        LOG_INF("inferzero: ARC_KV_BLK=1: a prompt chunk's K and V written a 16-key block at a time\n");
+    }
     // (the sized prep's heads: the gate read at their size, -DGATE_HD)
-    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() +
-                                     (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") +
-                                     gate, "attn_gate_quant");
+    gate_defs_ = (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") + gate;
+    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() + gate_defs_, "attn_gate_quant");
     k_gdn_gates_ = kernel("ops", gdn_defs_, "gdn_gates");
     const std::string big = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq());
     k_attn_ = kernel("ops", "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + fa_vb_def() + fa_u1_def() + attn_fa_defs(), "attn_fa");
