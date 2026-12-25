@@ -14,6 +14,7 @@ struct ChatOptions {
   bool enable_thinking = true;
   std::string reasoning_effort;  // Qwen3.8 template: "xhigh" (default), "medium", "low"
   bool preserve_thinking = false;  // Qwen3.6 template option: earlier turns keep their reasoning (Qwen3.8: always)
+  std::string system_append;  // Qwen4 --system-append: text after the effort line in the preamble system turn (empty: none)
 };
 
 namespace chat {
@@ -200,6 +201,8 @@ inline std::string render_qwen4(const Json& messages, const Json& tools, const C
     effort = e == "xhigh" || e == "max" ? "xhigh" : e == "low" ? "low" : "high";
   }
   std::string out = "<|im_start|>system\nReasoning effort is set to " + effort + ".";
+  // (operator text, blank-line separated; the wire format after it is untouched)
+  if (!opt.system_append.empty()) out += "\n\n" + opt.system_append;
   if (tools.is_array() && tools.size() > 0) {
     out += "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with "
            "function signatures within <tools></tools> XML tags:\n<tools>\n";

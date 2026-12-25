@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
   } else {
     // (q4: Qwen4's template, preserve_thinking true unless the case says false; the others' default stays false)
     o.preserve_thinking = c["preserve_thinking"].as_bool(c["q4"].as_bool());
+    o.system_append = c["system_append"].str();  // (Qwen4 --system-append)
     if (c["glimmer"].as_bool()) {
       glimmer::Options go;
       go.thinking = o.enable_thinking;

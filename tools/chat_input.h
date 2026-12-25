@@ -130,6 +130,7 @@ namespace chatinput {
     std::string bos;       // (Muse Glimmer, NemoChonk, Nemotron-H: the BOS token's text, first in their prompts)
     bool qwen38 = false, qwen4 = false;
     bool can_preserve = false, default_preserve = false;
+    std::string system_append;  // (Qwen4 --system-append: ChatOptions::system_append)
   };
 
   inline Prompt render(const Json& body, const Tokenizer& tokenizer, const ModelTemplate& model) {
@@ -178,6 +179,7 @@ namespace chatinput {
     }
     // earlier turns keep their reasoning: only where the model's template offers it (Qwen3.6)
     co.preserve_thinking = model.can_preserve && kw["preserve_thinking"].as_bool(model.default_preserve);
+    if (model.qwen4) co.system_append = model.system_append;
     // Gemma 4: an assistant message with tool calls goes in without its reasoning. The template keeps that reasoning
     // while the turn's tool rounds go on and drops it once the user writes again, so the next turn's prompt differed
     // right before the tool results: a 20K-token result processed again for a one-line question (E4B: 38 s). Without

@@ -33,6 +33,7 @@ struct ServeOpts {
   std::string webui, mmproj, sess_dir;
   int think_budget = -1;
   bool preserve_thinking = false;
+  std::string system_append_file;  // --system-append
   double sess_gb = 0.0;
   bool prefix_cache = true;
   double prefix_gb = 8.0;  // all models' saved system prompts together (0 = no limit)
@@ -726,6 +727,14 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   }
   L->projector = mmproj;
   srv.default_think_budget_ = so.think_budget;
+  if (!so.system_append_file.empty()) {  // (trailing newlines cut: the template's own blank line follows)
+    std::ifstream f(so.system_append_file, std::ios::binary);
+    if (!f) throw std::runtime_error("--system-append: cannot read " + so.system_append_file);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    srv.system_append_ = chat::rstrip_nl(ss.str());
+    if (!srv.q4_) zlog::eprintf("--system-append: only Qwen4's template takes it, ignored for this model\n");
+  }
   srv.default_preserve_ = so.preserve_thinking || srv.q4_ || srv.nemo_;  // (their templates keep the reasoning)
   if (srv.q4_)  // (offered as experimental since 2026-12-04: tools/server_catalog.h)
     LOG_WRN("Qwen4-35B-A3B is experimental: it runs on today's Flash Next path (speed untuned; a faster version comes with the shared GEMM layer). Please report problems on GitHub\n");

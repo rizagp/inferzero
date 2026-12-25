@@ -426,7 +426,8 @@ class Server {
     return chatinput::render(body, tok_, {.gemma = jinja_.get(), .inkling = ink_, .ds41 = ds41_, .glimmer = glim_,
                                           .chonk = chonk_, .nemotron = nemo_, .bos = bos,
                                           .qwen38 = q38_, .qwen4 = q4_,
-                                          .can_preserve = can_preserve_, .default_preserve = default_preserve_});
+                                          .can_preserve = can_preserve_, .default_preserve = default_preserve_,
+                                          .system_append = system_append_});
   }
 
   void send_input_tokens(const HttpRequest& rq, HttpResponse& rs, Json chat_body) {
@@ -1044,6 +1045,7 @@ class Server {
   bool default_preserve_ = false;  // --preserve-thinking (requests can override it: chat_template_kwargs)
   bool nemo_ = false;              // Nemotron-H (src/chat_nemotron.h): the same default
   bool q4_ = false;                // Qwen4's template (src/chat.h render_qwen4): preserve_thinking on by default
+  std::string system_append_;   // --system-append FILE: its text (Qwen4 preamble system turn)
  private:
 
   void serve_ui(HttpResponse& rs) {
@@ -1373,7 +1375,7 @@ static int server_main(int argc, char** argv) {
       {"--dspark", "a DSpark drafter .gguf"}, {"--no-dflash", ""},
       {"--draft", "auto, mtp or dflash"}, {"--mmproj", "an mmproj .gguf file"}, {"--no-mmproj", ""},
       {"--image-min-tokens", "a number of tokens"}, {"--image-max-tokens", "a number of tokens"},
-      {"--mtp-drafts", "a number, e.g. 3"}, {"--mtp-min-p", "a probability, e.g. 0.5"}, {"--copy-draft", ""}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""},
+      {"--mtp-drafts", "a number, e.g. 3"}, {"--mtp-min-p", "a probability, e.g. 0.5"}, {"--copy-draft", ""}, {"--think-budget", "a number of tokens"}, {"--preserve-thinking", ""}, {"--system-append", "a text file"},
       {"--kernels", "a folder"}, {"--session-cache-gb", "GiB, 0 = off"}, {"--session-dir", "a folder"},
       {"--slots", "1..8"}, {"--gpus", "1..64"}, {"--split", "tensor or layer"}, {"--tensor-split", "shares a GPU, e.g. 3,1"},
       {"--no-swap", ""}, {"--no-web-tools", ""},
@@ -1526,6 +1528,7 @@ static int server_main(int argc, char** argv) {
     else if (a == "--mtp-min-p") so.eo.mtp_min_p = (float)to_double(a, next());
     else if (a == "--think-budget") so.think_budget = to_int(a, next());
     else if (a == "--preserve-thinking") so.preserve_thinking = true;
+    else if (a == "--system-append") so.system_append_file = next();
     else if (a == "--kernels") so.eo.kernel_dir = next();
     else if (a == "--session-cache-gb") so.sess_gb = std::clamp(to_double(a, next()), 0.0, 4096.0);
     else if (a == "--session-dir") so.sess_dir = next();
@@ -1802,6 +1805,7 @@ static int server_main(int argc, char** argv) {
             "  --think-budget N      default reasoning budget in tokens (default: none; requests can override it)\n"
             "  --preserve-thinking   earlier turns keep their reasoning (Qwen3.6 template option; requests can override it\n"
             "                        with chat_template_kwargs.preserve_thinking; Qwen3.8 always keeps it)\n"
+            "  --system-append FILE  Qwen4: the file's text goes into the first system turn, after the reasoning-effort line\n"
             "  --mmproj FILE         image projector (default: found next to the model); --no-mmproj: none\n"
             "  --image-min-tokens N  an image becomes at least N tokens (smaller images are scaled up; Qwen: 32x32 pixels\n"
             "                        per token, default 256; Gemma 4 12B: 48x48 pixels, default 1120)\n"
