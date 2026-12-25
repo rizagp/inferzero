@@ -841,10 +841,12 @@
     const int a_in = act32_for(false);
     // (without q / k norms, attn_prep -DNO_QKNORM: the weights a stand-in, never read)
     const cl_mem qnw = hp.qk_norm ? L.q_norm : qsc_, knw = hp.qk_norm ? L.k_norm : qsc_;
-    if (!L.wk.N) {  // (q, k, v stacked: float weights, dense_fold(), see load_attn; a gate of its own after them)
+    // (q, k, v stacked: float weights, dense_fold(), see load_attn; a gate of its own after them)
+    if (const GpuWeight* s = !L.wk.N ? &L.wq : takes_stack(L.wqs, T) ? &L.wqs : nullptr) {
+      const bool v_apart = L.wv.N && s->N == qn + nkv * hd;  // (of another type than q and k)
       if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
-      linear(L.wv.N ? "gemm_qk" : "gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
-      if (L.wv.N) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);  // (of another type than q and k)
+      linear(v_apart ? "gemm_qk" : "gemm_qkv", *s, Mp, big_, ldq, 0, false, a_in);
+      if (v_apart) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
       if (own_gate) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
     } else {
       H8Share sh(this);  // (one rotation of the input for the three, engine_h8.h; with ARC_H8_NORM made by the norm)
@@ -1059,6 +1061,8 @@
     if (npu_gemma_ffn(L, T, Mp, a_in)) return ffn_out(L, T, Mp);  // (--npu: Gemma's matmuls shared with the NPU)
     if (!L.up.N) {  // (gate and up stacked, rows [gate | up] as below: one matmul; Qwen3 dense, see load_weights)
       linear("gemm_gateup", L.gate, Mp, big_, 2 * F, 0, 0, a_in);
+    } else if (takes_stack(L.gus, T)) {  // (up to 8 rows with H8: the same rows, dense_fold())
+      linear("gemm_gateup", L.gus, Mp, big_, 2 * F, 0, 0, a_in);
     } else if (fused) {
       H8Share sh(this);  // (one rotation of the input for both, engine_h8.h; with ARC_H8_NORM made by the norm)
       rmsnorm_h8(x_, 0, L.post_norm, E, Mp, T, a_in, L.gate);

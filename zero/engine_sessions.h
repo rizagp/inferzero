@@ -179,6 +179,9 @@
     cl_mem S_next = nullptr, conv_pre = nullptr, xin = nullptr, abin = nullptr, qkvin = nullptr;
     // attention
     GpuWeight wq, wk, wv, wo;
+    // up to 8 rows with H8: q | k | v (or q | k) and gate | up as one GEMV each; the matrices are views of them
+    // (dense_fold(), zero/engine_nanbeige.h)
+    GpuWeight wqs, gus;
     cl_mem q_norm = nullptr, k_norm = nullptr, kc = nullptr, vc = nullptr, kq = nullptr, ksc = nullptr,
            vq = nullptr, vsc = nullptr;
     cl_mem vwin = nullptr;  // (ARC_KV_V4R_WIN: the recent keys' int8 V, engine_setup.h kv_v4w)

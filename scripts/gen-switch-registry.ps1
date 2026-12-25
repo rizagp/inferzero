@@ -384,8 +384,8 @@ $overrides["H8_PARTS"] = "the matrices H8 runs on: 0 all, 1 not the FFN's down, 
   "unset, the model's mode (zero/gemm/modes.h)"
 $overrides["HEAD_Q2"] = "1: the output head alone on two int8 passes (KL-checked), 0: on one; unset, the model's " +
   "mode (zero/gemm/modes.h)"
-$overrides["DENSE_FOLD"] = "fewer launches a layer without H8, bit for bit (Nanbeige4.3: q / k / v and gate / up " +
-  "stacked, the attention's merge quantizes): on; =0 off"
+$overrides["DENSE_FOLD"] = "fewer launches a layer, bit for bit (Nanbeige4.3: q / k / v and gate / up stacked, with " +
+  "H8 up to 8 rows only; the attention's merge quantizes): on; =0 off"
 # (2026-12-10: with ARC_KV_V4R, the last N keys' V also kept as int8 for the decode attention)
 $overrides["KV_V4R_WIN"] = "opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R"
 $overrides["QWEN_PS"] = "alias of ARC_ATTN_PLAN's ps keys (a one-line note); retire after a release"

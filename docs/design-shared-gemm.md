@@ -330,6 +330,10 @@ It is an ops part in front of `ops_attn.cl` (`KernelParts::kOps`) and is put in 
 - **Layers that run twice (2026-12-24, Nanbeige4.3).** `Hparams::loop_layers`: the file has that many layers and the
   engine runs them again as further `Layer`s, whose weights are the first run's GPU buffers (`share_loop_weights`) and
   whose KV caches are their own. Slots, snapshots, context sizing and the splits see plain layers.
+- **One stack, two uses (2026-12-25, Nanbeige4.3).** H8 wants a prompt's q, k, v, gate and up apart (one rotation of
+  the input for each group, fused epilogues); a token wants them in as few launches as it can. `load_w_stack` with its
+  parts stores the raw rows once: up to 8 rows run the stack (`Layer::wqs`, `gus`), a prompt chunk's products read
+  views of it, as the DeltaNet's `qz` does. `takes_stack` keeps the parts for a stack in host memory.
 - **The rings (2026-12-19, Muse Glimmer's G4).** A ring layer's K / V rows are its window and a prompt chunk
   (`Engine::att_cap`, 16-aligned, at most the context: 6,144 at chunks of 4,096, 4,096 at 2,048), so a chunk's first
   query still sees its whole window while the chunk's keys are written. `load_attn` allocates them, `ctx_bytes` counts

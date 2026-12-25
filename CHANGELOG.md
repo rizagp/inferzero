@@ -72,10 +72,10 @@
 - **Two switches for the forms between:** `ARC_H8_PARTS` chooses the matrices H8 runs on (`0` all, `1` not the FFN's
   down, `2` the FFN's gate and up only), `ARC_HEAD_Q2=1` gives the output head alone two int8 passes. Unset, a model's
   mode decides.
-- **Fewer kernel launches in Nanbeige4.3 without H8**: q / k / v and gate / up are one product each, and the
-  attention's merge also quantizes its output. By the code's count 10 launches a layer instead of 14 for a
-  token and 13 for a prompt chunk;
-  `ARC_DENSE_FOLD=0` turns it off.
+- **Fewer kernel launches in Nanbeige4.3**: q / k / v and gate / up are one product each, and the attention's merge
+  also quantizes its output. By the code's count 10 launches a layer instead of 14 for a token, with H8 or without
+  it, and 10 instead of 13 for a prompt chunk without H8. The weights are stored once either way, and the values are
+  meant to be the same bit for bit (with H8 not run on a GPU yet). `ARC_DENSE_FOLD=0` turns it off.
 - **A wide XMX kernel for prompts without H8 on Alchemist cards** (`gemm_w8x`, `ARC_GEMM_W8X`): Nanbeige4.3's prompt
   products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
   A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),

@@ -490,10 +490,14 @@ int main(int argc, char** argv) {
   }
   // attn_combine_q (dense_fold(): a model without an output gate) against attn_combine, then attn_gate_quant
   // -DGATE_NONE: the merged rows and the int8 rows, scales and sums byte for byte, with splits that hold no key (max
-  // -inf), 1 to 37 splits, a row's partials in any of 3 places
-  for (int hd : {128, 256}) {
+  // -inf), 1 to 37 splits, a row's partials in any of 3 places; with H8's float copy of the rows (-DH8F) too
+  for (int hd : {128, 256, -128}) {
+    const bool h8f = hd < 0;
+    hd = std::abs(hd);
+    const size_t h8f_off = (size_t)3 * 6 * hd;  // (after the int8 rows: M x K)
     cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -DGATE_NONE -DGATE_HD=" + std::to_string(hd) +
-                                      " -DCOMB_HD=" + std::to_string(hd));
+                                      " -DCOMB_HD=" + std::to_string(hd) +
+                                      (h8f ? " -DH8F=" + std::to_string(h8f_off) : std::string()));
     cl_kernel kc = cl.kernel(pr, "attn_combine"), kg = cl.kernel(pr, "attn_gate_quant");
     cl_kernel kq = cl.kernel(pr, "attn_combine_q");
     for (int ns : {1, 5, 16, 37}) {
@@ -505,7 +509,7 @@ int main(int argc, char** argv) {
         part[r * (hd + 2) + 1] = 0.5f + std::fabs(nd(rng));
       }
       cl_mem bp = cl.buffer(CL_MEM_READ_ONLY, part.size() * 4, part.data()), none = bp;
-      std::vector<uint8_t> z((size_t)M * K * 4, 0), res[2][4];
+      std::vector<uint8_t> z((size_t)M * K * (h8f ? 5 : 4), 0), res[2][4];
       for (int v = 0; v < 2; ++v) {
         cl_mem bs[4];  // (the merged rows, aq, asc, absum)
         for (cl_mem& x : bs) x = cl.buffer(CL_MEM_READ_WRITE, z.size(), z.data());
@@ -532,7 +536,8 @@ int main(int argc, char** argv) {
       for (uint8_t c : res[0][1]) nz += c != 0;
       bool ok = nz > (size_t)M * K / 2;
       for (int x = 0; x < 4; ++x) ok = ok && res[0][x] == res[1][x];
-      printf("attn_combine_q HD %d, %d splits: %s\n", hd, ns, ok ? "byte for byte the two launches', OK" : "FAIL");
+      printf("attn_combine_q HD %d%s, %d splits: %s\n", hd, h8f ? " with H8F" : "", ns,
+             ok ? "byte for byte the two launches', OK" : "FAIL");
       fails += !ok;
       clReleaseMemObject(bp);
     }

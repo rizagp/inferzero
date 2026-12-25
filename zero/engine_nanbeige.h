@@ -63,19 +63,27 @@
       throw std::runtime_error("unsupported Nanbeige dimensions");
   }
 
-  // Fewer launches a layer without H8 (docs/design-shared-gemm.md 3.7), the same values bit for bit; ARC_DENSE_FOLD=0:
-  // every product on its own, as with H8, whose rotation and fused forms want them apart:
+  // Fewer launches a layer (docs/design-shared-gemm.md 3.7), the same values bit for bit; ARC_DENSE_FOLD=0: every
+  // product on its own:
   //  - q, k and v as one stack of rows (q and k alone where v has another type), and gate and up (load_attn,
-  //    load_weights);
+  //    load_weights). With H8, whose rotation and fused forms want them apart, the prompt's products read views of the
+  //    stack (Layer::wqs, gus) and up to 8 rows run it whole: stored once;
   //  - up to 8 rows: the attention's merge also quantizes the row for the output product (attn_decode_rows).
-  // One token 14 -> 10 launches a layer, a prompt chunk 13 -> 10
-  bool dense_fold() const { return hp.arch == "nanbeige" && !h8_ && env01("ARC_DENSE_FOLD") != 0; }
+  // One token 14 -> 10 launches a layer, a prompt chunk without H8 13 -> 10
+  bool dense_fold() const { return hp.arch == "nanbeige" && env01("ARC_DENSE_FOLD") != 0; }
+  // the stack alone, for every product; else, with H8, the stack and its views (load_w_stack's parts)
+  bool dense_stack() const { return dense_fold() && !h8_; }
+  // a pass of up to 8 rows takes the stack `s` in place of its parts (not from host memory, whose GEMVs run in pieces
+  // of one matrix, nor with ARC_OUTCH's column a matrix)
+  bool takes_stack(const GpuWeight& s, int T) const {
+    return s.raw && !s.host && T <= 8 && cur_T_ <= 8 && outch_ < 0;
+  }
 
   // Layer L's weights from the layer S that ran them before (Hparams::loop_layers): the same GPU buffers, each with its
   // chosen kernels; L keeps its own number, caches and attention form (load_attn's caches: alloc_kv)
   static void share_loop_weights(Layer& L, const Layer& S) {
     for (GpuWeight Layer::* w : {&Layer::wq, &Layer::wk, &Layer::wv, &Layer::wg, &Layer::wo, &Layer::gate, &Layer::up,
-                                 &Layer::down}) {
+                                 &Layer::down, &Layer::wqs, &Layer::gus}) {
       L.*w = S.*w;
       (L.*w).first = (S.*w).own();
     }

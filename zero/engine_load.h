@@ -543,7 +543,7 @@
     return w8_variant(type) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(type);
   }
   GpuWeight make_weight(uint32_t type, const uint8_t* data, size_t nbytes, int N, int K, int role = kRoles - 1,
-                        const cl_mem* view = nullptr) {
+                        const cl_mem* view = nullptr, bool view_iq3t = false) {
     // (QUEUE Q2, 2026-11-21 to 2026-11-23: Q4_1, Q5_0 and Q8_1 were decoded here on the CPU and stored as Q8_0, 1.7x
     //  Q4_1's bytes; #88's B580 ran out of memory partly from that copy. Since 2026-11-23 they run on the GPU in their
     //  own form, decode.cl decode32)
@@ -552,9 +552,10 @@
     w.type = type;
     w.N = N;
     w.K = K;
+    w.iq3t = view_iq3t;  // (a view: its stack's layout, which a resident copy below is decoded from)
     if (view) up_name_.clear();  // (a view uploads nothing: no name left over for the next upload)
-    w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);  // (a view: its stack's flag, set there)
-    w.host = !view && up_host_;  // (a view: its stack's, set by the caller as iq3t is)
+    w.raw = view ? *view : upload_padded(type, data, nbytes, K % 512 == 0, &w.iq3t);
+    w.host = !view && up_host_;  // (a view: its stack's, set by the caller)
     // Q8_0 (per-32 float scales) is fastest in its own repacked kernel; everything else goes through W8. The
     // repacked copy is kept only with resident weights of a dense model; otherwise (MoE: ~1.5 GB of Q8_0 matrices
     // stored twice, or just-in-time models) prompt chunks decode the raw rows into the same form (decode_w8, PER32).
@@ -741,22 +742,11 @@
     L.qz.raw = upload_padded(type, cat.data(), cat.size(), E % 512 == 0, &L.qz.iq3t);
     L.qz.host = up_host_;
     has_qz_ = true;
-    const size_t sbr = (size_t)E / 256 * raw_padded_sb_bytes(type);
-    auto view = [&](int row0, int N) -> cl_mem {
-      if (!L.qz.raw) return nullptr;  // (dry load; a stack gemm_check's load left out gives views left out, clrt.h)
-      cl_buffer_region reg{(size_t)row0 * sbr, (size_t)N * sbr + kRawSlack};  // (the slack upload_padded leaves: the
-                                                                               //  GEMV reads up to BBP + 63 past a row)
-      cl_int err;
-      cl_mem m = clCreateSubBuffer(L.qz.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
-      CL_CHECK(err);
-      mems_.push_back(m);
-      return m;
-    };
+    auto view = [&](int row0, int N) { return stack_view(L.qz, row0, N); };
     const cl_mem vq = view(0, C), vz = view(C, Di);
-    L.qkv = make_weight(type, tq.data, tq.nbytes, C, E, weight_role(p + "attn_qkv.weight"), &vq);
-    L.z = make_weight(type, tz.data, tz.nbytes, Di, E, weight_role(p + "attn_gate.weight"), &vz);
-    L.qkv.iq3t = L.z.iq3t = L.qz.iq3t;  // (views of the stack: its layout; rows start at whole pairs)
-    L.qkv.host = L.z.host = L.qz.host;  // (and its memory)
+    L.qkv = make_weight(type, tq.data, tq.nbytes, C, E, weight_role(p + "attn_qkv.weight"), &vq, L.qz.iq3t);
+    L.z = make_weight(type, tz.data, tz.nbytes, Di, E, weight_role(p + "attn_gate.weight"), &vz, L.qz.iq3t);
+    L.qkv.host = L.z.host = L.qz.host;  // (views of the stack: its memory)
     if (L.qz_ab) {
       const cl_mem va = view(C + Di, nab);
       L.ab = make_weight(GGML_Q8_0, ab.data(), ab.size(), nab, E, weight_role(p + "ssm_alpha.weight"), &va);  // (nab % 64 == 0: not padded)
@@ -765,11 +755,36 @@
       L.ab = make_weight(GGML_Q8_0, ab.data(), ab.size(), tp_rows(nab), E, weight_role(p + "ssm_alpha.weight"));
     }
   }
+  // rows [row0, row0 + N) of a stack's raw rows as a buffer of their own
+  cl_mem stack_view(const GpuWeight& s, int row0, int N) {
+    if (!s.raw) return nullptr;  // (dry load; a stack gemm_check's load left out gives views left out, clrt.h)
+    const size_t sbr = (size_t)s.K / 256 * raw_padded_sb_bytes(s.type);
+    cl_buffer_region reg{(size_t)row0 * sbr, (size_t)N * sbr + kRawSlack};  // (the slack upload_padded leaves: the
+                                                                             //  GEMV reads up to BBP + 63 past a row)
+    cl_int err;
+    cl_mem m = clCreateSubBuffer(s.raw, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &reg, &err);
+    CL_CHECK(err);
+    mems_.push_back(m);
+    return m;
+  }
+  // whether matrices can be loaded as views of one stack: one type and row length, every view starting at a multiple
+  // of 64 rows (the block reads' alignment, IQ3_S's pairs of planes)
+  bool can_view(std::initializer_list<std::string> names) {
+    if (hp.n_embd_file) return false;  // (padded one by one, load_w_pad)
+    const GgufTensor& t0 = mat(T(*names.begin()));
+    for (const std::string& n : names) {
+      const GgufTensor& t = mat(T(n));
+      if (t.type != t0.type || t.dims[0] != t0.dims[0] || t.dims[0] % 256 || t.dims[1] % 64) return false;
+    }
+    return true;
+  }
   // Two matrices with the same K stacked by rows, requantized to Q8_0 (the tiny DeltaNet gate projections).
   // Matrices of one quantized type and row length as one stack of rows, their GGUF blocks copied as they are (the
   // values unchanged; a row's result does not depend on the others): one GEMV / GEMM instead of one per matrix.
   // BF16 / F16 / F32 matrices (Qwen3-ASR's BF16 file) are requantized to Q8_0 row by row, as a single one is.
-  GpuWeight load_w_stack(std::initializer_list<std::string> names) {
+  // parts, one a name (can_view): the stack holds the raw rows for the GEMVs only, each part is a view of its rows with
+  // its own role and GEMM form, as load_w makes it.
+  GpuWeight load_w_stack(std::initializer_list<std::string> names, std::initializer_list<GpuWeight*> parts = {}) {
     const GgufTensor& t0 = T(*names.begin());
     const bool flt = float_type(t0.type);
     if (flt) note_requant(t0.type);
@@ -799,8 +814,26 @@
     });
     up_name_.clear();
     for (const std::string& n : names) up_name_ += (up_name_.empty() ? "" : " + ") + n;
-    if (flt) return make_weight(GGML_Q8_0, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
-    return make_weight(t0.type, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
+    const uint32_t type = flt ? (uint32_t)GGML_Q8_0 : t0.type;
+    if (!parts.size()) return make_weight(type, cat.data(), cat.size(), N, K, weight_role(*names.begin()));
+    if (parts.size() != names.size()) throw std::logic_error("load_w_stack: a part for each matrix");
+    GpuWeight s;
+    s.type = type, s.N = N, s.K = K, s.role = kRoles - 1;
+    s.raw = upload_padded(type, cat.data(), cat.size(), K % 512 == 0, &s.iq3t);
+    s.host = up_host_;
+    size_t off = 0;
+    int row = 0;
+    auto part = parts.begin();
+    for (const std::string& n : names) {
+      const int Np = (int)T(n).dims[1];
+      const size_t nb = matrix_bytes(type, Np, K);
+      const cl_mem v = stack_view(s, row, Np);
+      GpuWeight& w = **part++;
+      w = make_weight(type, cat.data() ? cat.data() + off : nullptr, nb, Np, K, weight_role(n), &v, s.iq3t);
+      w.host = s.host;
+      row += Np, off += nb;
+    }
+    return s;
   }
   GpuWeight load_q8_concat(const std::string& a, const std::string& b) {
     const GgufTensor &ta = mat(T(a)), &tb = mat(T(b));
@@ -1326,15 +1359,19 @@
           expect(L.up, hp.n_ff, hp.n_embd, p + "ffn_up.weight");
           expect(L.down, hp.n_embd, hp.n_ff, p + "ffn_down.weight");
         }
-      } else if ((hp.qwen3 || dense_fold() ||
+      } else if ((hp.qwen3 || dense_stack() ||
                   (float_type(f_.get(p + "ffn_gate.weight").type) && !getenv("ARC_NO_GU_FLT"))) &&
                  f_.get(p + "ffn_gate.weight").type == f_.get(p + "ffn_up.weight").type) {
         L.gate = load_w_stack({p + "ffn_gate.weight", p + "ffn_up.weight"});  // (rows [gate | up], L.up empty: layer_ffn)
         L.down = load_w(p + "ffn_down.weight");
         expect(L.gate, 2 * hp.n_ff, hp.n_embd, p + "ffn_gate.weight + ffn_up.weight");
       } else {
-        L.gate = load_w(p + "ffn_gate.weight");
-        L.up = load_w(p + "ffn_up.weight");
+        if (dense_fold() && can_view({p + "ffn_gate.weight", p + "ffn_up.weight"})) {
+          L.gus = load_w_stack({p + "ffn_gate.weight", p + "ffn_up.weight"}, {&L.gate, &L.up});
+        } else {
+          L.gate = load_w(p + "ffn_gate.weight");
+          L.up = load_w(p + "ffn_up.weight");
+        }
         L.down = load_w(p + "ffn_down.weight");
         expect(L.gate, hp.n_ff, hp.n_embd, p + "ffn_gate.weight");
         expect(L.up, hp.n_ff, hp.n_embd, p + "ffn_up.weight");

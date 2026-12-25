@@ -331,10 +331,13 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
     # (the stacked products and the merge that quantizes: the logits of every step bit for bit those without them; then
     #  with v of another type than q and k, which stays a product of its own)
     Run-Exe .\bin\make_tiny_nanbeige.exe @("$tiny.v", "--tensor-type", "attn_v=Q6_K") | Out-Null
-    # (without H8, where neither the stacks nor the wide tile run: ARC_H8=0, and ARC_140T=0 for that preset)
+    # (without H8, where the stacks run in every product and the wide tile runs: ARC_H8=0, ARC_140T=0 for that preset)
     $env:ARC_140T = "0"
     $env:ARC_H8 = "0"
-    foreach ($m in @($tiny, "$tiny.v")) {
+    # (then with H8, whose prompt products read views of the stacks that the decoded tokens run whole)
+    foreach ($c in @(@($tiny, "0"), @("$tiny.v", "0"), @($tiny, "1"), @("$tiny.v", "1"))) {
+      $m = $c[0]
+      $env:ARC_H8 = $c[1]
       foreach ($v in @("0", "1")) {
         $env:ARC_DENSE_FOLD = $v
         Run-Exe .\bin\runz.exe @($m, "--tokens", $tids, "--n", "8", "--dump-logits", "$tiny.l$v") | Out-Null
@@ -342,10 +345,11 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
       Remove-Item Env:ARC_DENSE_FOLD
       $same = (Test-Path "$tiny.l0") -and (Test-Path "$tiny.l1") -and
         (Get-FileHash "$tiny.l0").Hash -eq (Get-FileHash "$tiny.l1").Hash
-      $what = $(if ($m -eq $tiny) { "one type" } else { "v of another type" })
+      $what = $(if ($m -eq $tiny) { "one type" } else { "v of another type" }) + $(if ($c[1] -eq "1") { ", H8" })
       Check "tiny Nanbeige4.3, ${what}: fewer launches a layer, bit for bit" $same "ARC_DENSE_FOLD=0 and 1"
       Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
     }
+    $env:ARC_H8 = "0"
     # (the wide 8-lane XMX prompt tile, its DPAS emulated: the DP4a tile's logits bit for bit, in each weight layout.
     #  A GPU with 16-lane sub-groups never takes it: the same logits there too)
     foreach ($q in @("Q8_0", "Q6_K", "Q4_K", "IQ3_S")) {
