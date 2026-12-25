@@ -61,6 +61,11 @@
     asc_ = buf(M * (maxK / 32) * 4 * (q2mm_ ? 2 : 1));
     if (hp.moe) asct_ = buf(M * (hp.n_embd / 32) * 4);
     absum_ = buf(M * (maxK / 16) * 2 * (q2mm_ ? 2 : 1));
+    if (head2_) {  // (16 rows, the norm's row stride, of each pass)
+      head2_aq_ = buf(head2_oaq_ * 2);
+      head2_asc_ = buf(head2_osc_ * 2);
+      head2_absum_ = buf(head2_oab_ * 2);
+    }
     big_ = buf(M * big_w * 4);
     // MoE: the expert activations / outputs (mh_ [slots][F], my_ [slots][E] f32) share memory with buffers that are
     // only used inside the attention / DeltaNet part of a layer (z_; conv_out_, o_, qrope_): never live at the same time

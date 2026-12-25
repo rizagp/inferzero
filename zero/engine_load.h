@@ -58,6 +58,7 @@
     const bool rq256 = !h8f_defs_.empty() && zrt::integrated() && zrt::xe_lpg() && !cl_.xmx;
     if (outch_ < 0) outch_find();  // (ARC_OUTCH=1, zero/engine_outch.h)
     const std::string oc = outch_ < 0 ? std::string() : " -DOUTCH=" + std::to_string(outch_);
+    if (head2_) k_rmsnorm_head_ = kernel("ops", head2_defs_, "rmsnorm_quant");  // (the output norm, both passes' rows)
     k_rmsnorm_ = kernel("ops", (rq256 ? std::string("-cl-intel-256-GRF-per-thread ") : std::string()) + h8f_defs_ + oc,
                         "rmsnorm_quant");
     if (hp.inkling) {  // (Inkling 2: its own kernels, built as used, zero/engine_inkling.h; quant_rows' k_swiglu_)
@@ -907,7 +908,9 @@
   // (Nemotron-H has the precise mode only: one int8 pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top
   //  token, with its attention in float already; the two passes 0.00045 and 100 %. IQ4_XS, 2026-12-24)
   // (the table: zero/gemm/modes.h, a model's kind and mode -> its form; every other model has one form so far, mode 2)
-  gemm::ModeKind mode_kind() const { return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer}); }
+  gemm::ModeKind mode_kind() const {
+    return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer, hp.arch == "nanbeige"});
+  }
   // the mode asked for: 0 / 1 / 2, or -1 for the model's own
   int mode_asked() const {
     const int m = opt.fn_precise >= 0 ? opt.fn_precise : fn_mode_env();  // (EngineOptions::fn_precise: a variant's)

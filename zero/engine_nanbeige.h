@@ -7,10 +7,11 @@
 //    unless skip_loop_final_norm);
 //  - attention: q, k and v alone, no norms of q and k (Hparams::qk_norm), no output gate (gemm::AttnGate::None); RoPE
 //    on consecutive pairs over the whole 128-dim head (rope_norm); a SwiGLU FFN.
-// By default its prompt products run without H8 but on Alchemist and the 140T (accuracy.h h8_default_ok), and q and K
-// are rotated per head before their int8 rounding (ARC_KV_QK8R, engine_setup.h). Two more precise forms, off until
-// they are measured (2026-12-25), each alone or both: ARC_NB_FLOAT=1 (or --attn-f32) the float attention on f16 K / V
-// (layer_float_attn), ARC_NB_Q2=1 two int8 passes a product (zero/gemm/accuracy.h).
+// Its modes (ARC_FN_PRECISE) are rows of gemm/modes.h: by default its prompt products run in H8 where the GPU kind has it;
+// 1 keeps H8 to the FFN's gate and up and gives the output head a second int8 pass. In both, q and K are rotated per
+// head before their int8 rounding (ARC_KV_QK8R, engine_setup.h). Two slower forms, each alone or both, by switch only:
+// ARC_NB_FLOAT=1 (or --attn-f32) the float attention on f16 K / V (layer_float_attn), ARC_NB_Q2=1 two int8 passes a
+// product (zero/gemm/accuracy.h).
 // llama.cpp's graph (src/models/nanbeige.cpp) and the model's modeling_nanbeige.py are the references;
 // tools/ref_nanbeige.h follows them in f32 for the KL. From PR #250 (chaples55).
 

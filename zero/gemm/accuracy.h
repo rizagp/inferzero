@@ -34,8 +34,9 @@ struct AccuracyEnv {
 // speech has a limit of 0.01. The other models: one pass (Flash Next's and Qwen4's precise modes ask for two
 // themselves, q2_init).
 // Nanbeige4.3, 44 layer runs, Q6_K, 480 positions (2026-12-25), one pass and the int8 attention: code 0.0171 / 0.0101
-// (A770 / B580), 96.5 / 96.9 % the same top token, prose 0.0141, 96.1 % (A770), just over the limits. One pass until
-// two (ARC_NB_Q2=1) and the float attention (ARC_NB_FLOAT=1) are measured
+// (A770 / B580), 96.5 / 96.9 % the same top token, prose 0.0141, 96.1 % (A770), just over the limits. With q and K
+// rotated one pass is inside them (gemm/modes.h). Two (ARC_NB_Q2=1): 0.0078 / 0.0091, 98.7 / 99.4 % (code_2048 /
+// prose_480); with the float attention as well (ARC_NB_FLOAT=1) 0.0001 / 0.0002, 100 %
 inline Accuracy accuracy_of(const AccuracyModel& m) {
   return (m.gemma && !m.gemma_ple) || m.qwen3 ? Accuracy::TwoPass : Accuracy::OnePass;
 }
@@ -64,15 +65,6 @@ inline Accuracy accuracy_run(const AccuracyModel& m, const AccuracyEnv& e) {
 // Whether H8 may run with these switches: not on Nanbeige4.3 with two passes either (Gemma 4 E2B / E4B: never)
 inline bool h8_run_ok(const AccuracyModel& m, const AccuracyEnv& e) {
   return h8_model_ok(m) && !(m.nanbeige && accuracy_run(m, e) == Accuracy::TwoPass);
-}
-
-// Whether a GPU kind's default may turn H8 on. lanes8: the preset of the 8-lane XMX kinds (Alchemist, the Arc 140T).
-// Nanbeige4.3's 44 layer runs add up H8's one scale a row, so it has H8 on those kinds only (the user, 2026-12-25): an
-// A770, Q6_K, q and K rotated (ARC_KV_QK8R), 2,048 positions of code: KL 0.0114 with H8, 0.0066 without; but its
-// 2,048-token prompt 4,870 tok/s with H8 (another run, no rotation) and 1,527 without, on DP4a; to be timed in turns.
-// ARC_H8=1 has H8 everywhere, ARC_140T=0 none there
-inline bool h8_default_ok(const AccuracyModel& m, const AccuracyEnv& e, bool lanes8) {
-  return h8_run_ok(m, e) && (lanes8 || !m.nanbeige);
 }
 
 // Whether a planned dense product is precise enough. passes: how many the engine runs it with (the GEMVs and the tile

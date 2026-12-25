@@ -2,12 +2,12 @@
 // tiles (zero/kernels/gemm_w8x.cl, 2026-12-25), the TileParams form 2: which engines use it, its shape for a product,
 // its kernel, and its check and timing at start.
 //
-// Why: a prompt product without H8 (Nanbeige with ARC_140T=0 or resident weights) needs the weights'
+// Why: a prompt product without H8 (Nanbeige's precise mode, ARC_140T=0 or resident weights) needs the weights'
 // scales, and its only 8-lane XMX kernel was gemm_x8, 1.7x slower than DP4a on an A770, so those products ran
 // on DP4a. gemm_w8x is the same product with ~5x fewer instructions and ~8x fewer loads a DPAS (ocloc 26.40,
 // dg2-g10).
 //
-// ARC_GEMM_W8X: unset, on discrete 8-lane cards for Nanbeige where H8 is off (the other models as before until a card
+// ARC_GEMM_W8X: unset, on discrete 8-lane cards for Nanbeige's products off H8 (the other models as before until a card
 // measures it), where it equals DP4a bit for bit and beats it by 3 % on a model-sized product, both seen at start; 0
 // off; 1 every model on any 8-lane GPU with DPAS, without the timing; 16 the same with 16 tokens x 32 columns a
 // sub-group, not 32 x 16 (for an A B on a card). Whatever the switch, a layout that differs from DP4a stays on DP4a.
@@ -25,7 +25,8 @@ static int w8x_try() {  // (ARC_XMX_TRY=2 / 3: the DPAS emulated)
 bool w8x_wanted() const {
   if (!cl_.sg8 || w8x_env() == 0) return false;
   if (w8x_env() > 0) return cl_.xmx || w8x_try() != 0;
-  return cl_.xmx && !zrt::integrated() && hp.arch == "nanbeige" && !h8_;
+  return cl_.xmx && !zrt::integrated() && hp.arch == "nanbeige" &&
+         (!h8_ || h8_parts() != gemm::H8Parts::All);
 }
 static uint32_t w8x_bit(int qtype, bool act32) {
   const int q = qtype == (int)GGML_Q8_0 ? 4 : qtype >= 100 && qtype <= 103 ? qtype - 100 : -1;

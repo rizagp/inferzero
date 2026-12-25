@@ -946,6 +946,15 @@ static bool kv8_model(const std::string& model, const EngineOptions& eo) {
     return false;
   }
 }
+// (Nanbeige4.3's mode 1: other buffers than its default's, and rows a saved conversation of the default must not mix with)
+static bool nanbeige_precise(const std::string& model, const EngineOptions& eo) {
+  if ((eo.fn_precise >= 0 ? eo.fn_precise : Engine::fn_mode_env()) != 1) return false;
+  try {
+    return GgufFile(model).get_str("general.architecture", "") == "nanbeige";
+  } catch (const std::exception&) {
+    return false;
+  }
+}
 static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
   namespace fs = std::filesystem;
   std::error_code ec;
@@ -975,6 +984,7 @@ static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
          std::string(getenv("ARC_Q3_KF32") ? getenv("ARC_Q3_KF32") : "") +  // (the float K rows' size)
          // (Nanbeige4.3's float K / V and two-pass buffers, only when set: the keys of before stay as they were)
          (Engine::env01("ARC_NB_FLOAT") > 0 ? "|nbf" : "") + (Engine::env01("ARC_NB_Q2") > 0 ? "|nbq2" : "") +
+         (nanbeige_precise(model, eo) ? "|nb1" : "") +
          hc_rows_tag(model) +
          // (the GPU memory kept free, in MiB: a row worked out with another margin is not this plan's. The laptop's 27B
          //  got a row of the old plan back, "kept free 1.17" and "left -0.59", #117 review, 2026-12-01)

@@ -903,8 +903,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     q2_sc_ = b.act / 32 * 4;
     q2_ab_ = b.act / 16 * 2;
     if (q2mm_)
-      q2_defs_ = " -DQ2_AQ=" + std::to_string(q2_aq_) + " -DQ2_SC=" + std::to_string(q2_sc_ / 4) + " -DQ2_AB=" +
-                 std::to_string(q2_ab_ / 2);
+      q2_defs_ = q2_defines(q2_aq_, q2_sc_, q2_ab_);
     const size_t passes = q2mm_ ? 2 : 1;
     aq_ = buf(q2_aq_ * passes);
     asc_ = buf(q2_sc_ * passes);
@@ -929,10 +928,13 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         LOG_WRN("inferzero: this model runs in precise mode only (the fast mode is too coarse for it): "
                 "--fast ignored\n");
     }
-    if (mode_kind() == gemm::ModeKind::Other && mode_asked() >= 0 && mode_asked() != mode_form().runs && !opt.dry &&
+    if ((mode_kind() == gemm::ModeKind::Other || mode_kind() == gemm::ModeKind::Nanbeige) && mode_asked() >= 0 && mode_asked() != mode_form().runs && !opt.dry &&
         first_for_device("one-form"))
-      LOG_WRN("inferzero: this model has one form for all modes so far: %s runs its default\n",
-              mode_asked() == 0 ? "--fast (ARC_FN_PRECISE=0)" : "--precise-f16 (ARC_FN_PRECISE=1)");
+      LOG_WRN("inferzero: this model has no form of its own for ARC_FN_PRECISE=%d so far: its default runs\n",
+              mode_asked());
+    if (mode_kind() == gemm::ModeKind::Nanbeige && mode_form().runs == 1 && !opt.dry && first_for_device("nanbeige-1"))
+      LOG_INF("inferzero: Nanbeige4.3's precise mode: H8 on the FFN's gate and up products only, the output head on two "
+              "int8 passes; the K / V cache stays int8\n");
     if (getenv("ARC_KV8_PRECISE") && !opt.dry) {
       static std::atomic<bool> said{false};
       if (!said.exchange(true))
@@ -1020,6 +1022,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                        : (w8_resident && !res_long ? 512 : 4096);
     max_chunk = (std::max(max_chunk, o.min_chunk) + 127) / 128 * 128;
     q2_init();
+    head2_init();
     // (also in a dry run, --ctx auto's memory plan: H8's buffers and the float copy in aq_ are counted then; self audit
     //  2026-11-08, ~0.35 GB on the 27B)
     p140_ = p140_wanted();  // (the Arc 140T preset, zero/xe2/engine_xe2.h: it needs H8)
@@ -2276,6 +2279,46 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   static gemm::AccuracyEnv accuracy_env() {
     return {env01("ARC_G4_ONE"), env01("ARC_G4_Q2MM"), env01("ARC_Q3_Q2"), env01("ARC_NB_Q2")};
   }
+  // The output head alone on two passes, the other products on one (gemm::ModeForm::head_two_pass; ARC_HEAD_Q2=1 / 0 on
+  // any model of the shared layers whose products run on one): the output norm keeps its residual rows too, in buffers of
+  // their own of 16 rows, and one token reads the head's weights once for both passes (-DQ2F). Not with a logit softcap,
+  // ARC_OUTCH's column or an output norm of the model's own (streams, DeepSeek-V4.1)
+  bool head2_ = false;
+  size_t head2_oaq_ = 0, head2_osc_ = 0, head2_oab_ = 0;  // (a pass's bytes: the residual's offsets)
+  std::string head2_defs_;
+  cl_mem head2_aq_ = nullptr, head2_asc_ = nullptr, head2_absum_ = nullptr;
+  void head2_init() {
+    static const int env = env01("ARC_HEAD_Q2");
+    static const bool outch = getenv("ARC_OUTCH") && atoi(getenv("ARC_OUTCH")) != 0;
+    head2_ = (env >= 0 ? env == 1 : mode_form().head_two_pass) && !q2mm_ && !hp.gemma && !hp.ds41 && !hp.streams() &&
+             hp.softcap <= 0.0f && !outch;
+    if (env == 1 && !head2_ && !opt.dry && first_for_device("head2_no"))
+      LOG_WRN("inferzero: ARC_HEAD_Q2=1 ignored: %s\n",
+              q2mm_ ? "every product of this model runs on two passes" : "not for this model's output head");
+    if (!head2_) return;
+    const size_t E = hp.n_embd, M = 16;
+    head2_oaq_ = M * E, head2_osc_ = M * (E / 32) * 4, head2_oab_ = M * (E / 16) * 2;
+    head2_defs_ = q2_defines(head2_oaq_, head2_osc_, head2_oab_);
+  }
+  static std::string q2_defines(size_t aq, size_t sc, size_t ab) {
+    return " -DQ2_AQ=" + std::to_string(aq) + " -DQ2_SC=" + std::to_string(sc / 4) + " -DQ2_AB=" + std::to_string(ab / 2);
+  }
+  // (the head's norm and product inside: its own rows and offsets, matmul on two passes; all back after, a throw too)
+  struct HeadTwoPass {
+    Engine& e;
+    const bool on;
+    HeadTwoPass(Engine& en, bool two) : e(en), on(two) { swap(); }
+    ~HeadTwoPass() { swap(); }
+    HeadTwoPass(const HeadTwoPass&) = delete;
+    HeadTwoPass& operator=(const HeadTwoPass&) = delete;
+    void swap() {
+      if (!on) return;
+      e.q2mm_ = !e.q2mm_;
+      std::swap(e.aq_, e.head2_aq_), std::swap(e.asc_, e.head2_asc_), std::swap(e.absum_, e.head2_absum_);
+      std::swap(e.q2_aq_, e.head2_oaq_), std::swap(e.q2_sc_, e.head2_osc_), std::swap(e.q2_ab_, e.head2_oab_);
+      std::swap(e.q2_defs_, e.head2_defs_);
+    }
+  };
   void q2_init() {
     q2_ = hp.gemma;  // (Gemma 4's only mode since 2026-10-22: KL < 0.01 against f32, the one-pass mode removed)
     if (fn_precise()) q2_ = true;  // (Flash Next's precise mode: two passes, the experts too)
@@ -2303,9 +2346,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     q2_aq_ = M * maxK;
     q2_sc_ = M * (maxK / 32) * 4;
     q2_ab_ = M * (maxK / 16) * 2;
-    q2_defs_ = " -DQ2_AQ=" + std::to_string(q2_aq_) + " -DQ2_SC=" + std::to_string(q2_sc_ / 4) + " -DQ2_AB=" +
-               std::to_string(q2_ab_ / 2);
-
+    q2_defs_ = q2_defines(q2_aq_, q2_sc_, q2_ab_);
   }
   // (models of one head size whose attention runs in float, f16 K / V rows without an int8 copy, layer_float_attn:
   //  Qwen3 dense and Nemotron-H. Nemotron-H 30B IQ4_XS, 480 tokens of code: with int8 attention KL 0.0099 and 96.9 %
@@ -2966,7 +3007,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  head_defs, at most 8 rows: more would take a GEMM route without it. So more rows go in passes of 8, each
     //  into its own logits rows (and hout rows): the same GEMV a row as one pass, bit for bit. Muse Glimmer's slots
     //  verifying drafts together reach 4 x 8 rows; they threw here until 2026-12-21, runz --bench-batch --dflash)
-    if (hp.softcap > 0.0f && !hp.gemma && n > 8) {
+    const bool two = head2_ && !hw;  // (its rows fit 16, and the GEMVs run both passes: 8 at a time too)
+    if (((hp.softcap > 0.0f && !hp.gemma) || two) && n > 8) {
       const cl_mem lg0 = logits_;
       const size_t hrow = (size_t)(hp.streams() ? hp.hce() : hp.n_embd) * 4;
       for (int c = 0; c < n; c += 8) {
@@ -2997,14 +3039,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       cur_T_ = saved;
       return;
     }
+    const HeadTwoPass both(*this, two);
+    const cl_kernel kn = two ? k_rmsnorm_head_ : k_rmsnorm_;
     float eps = hp.eps;
     int E = hp.n_embd, M = 16, nn = n, wh = hout ? 1 : 0, a32 = 1;
-    set_args(k_rmsnorm_, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, hout ? hout : big_, wh, a32);
+    set_args(kn, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, hout ? hout : big_, wh, a32);
     size_t gws[2] = {256, (size_t)n}, lws[2] = {256, 1};
     // (--prof's bytes, as rmsnorm_quant's: the rows and the norm weight read, the int8 rows, per-32 scales and per-16
     //  sums written, and the f32 rows to hout when asked)
     launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
-    run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
+    run("rmsnorm_quant", kn, 2, gws, lws);
     linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;

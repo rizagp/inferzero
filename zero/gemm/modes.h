@@ -14,6 +14,7 @@ enum class ModeKind : int {
   FlashNext,  // Qwen3.8 Flash Next
   NemoChonk,  // residual streams with small matrices
   NemotronH,  // one mixer a layer
+  Nanbeige,   // Nanbeige4.3, its 22 layers run twice
   Other,      // one form for every mode so far
 };
 struct ModeModel {
@@ -21,12 +22,14 @@ struct ModeModel {
   bool qwen4 = false;      // ... at Qwen4's shapes
   bool hc_lin = false;     // NemoChonk
   bool one_mixer = false;  // Nemotron-H
+  bool nanbeige = false;   // Nanbeige4.3
 };
 inline ModeKind mode_kind(const ModeModel& m) {
   return m.one_mixer ? ModeKind::NemotronH
          : m.hc      ? (m.qwen4 ? ModeKind::Qwen4 : ModeKind::FlashNext)
          : m.hc_lin  ? ModeKind::NemoChonk
-                     : ModeKind::Other;
+         : m.nanbeige ? ModeKind::Nanbeige
+                      : ModeKind::Other;
 }
 
 enum class KvForm : int {
@@ -34,11 +37,19 @@ enum class KvForm : int {
   Int8Blocks,  // int8, four scale blocks a row, and the last 128 tokens in f16 as well
   F16,         // f16 rows and float scores
 };
+// The matrices whose prompt products may run in H8, where the GPU kind has it (ARC_H8_PARTS: the same numbers)
+enum class H8Parts : int {
+  All,     // every one it takes
+  NoDown,  // not the FFN's down product
+  GateUp,  // the FFN's gate and up products only
+};
 struct ModeForm {
   int runs;        // the mode whose form this is
   KvForm kv;
   bool two_pass;   // every product twice, the second on what int8 rounded off; the small rows as the file has them
   bool one_scale;  // the prompt's experts with one weight scale a column, where the GPU kind's defaults have it
+  H8Parts h8 = H8Parts::All;
+  bool head_two_pass = false;  // the output head alone on two passes, in a form with one pass for the rest
 };
 
 inline ModeForm mode_form(ModeKind k, int mode) {
@@ -51,6 +62,17 @@ inline ModeForm mode_form(ModeKind k, int mode) {
       {0, KvForm::Own, false, false}, {2, KvForm::F16, true, false}, {2, KvForm::F16, true, false}};
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
+  // Nanbeige4.3, q and K rotated before int8 (ARC_KV_QK8R) in every mode. Q6_K, 2,048 positions, prose / code, the top
+  // token without near-ties (2026-12-25; docs/design-three-modes.md has the forms not taken):
+  //  2: all in H8, KL 0.0107 / 0.0130, 97.2 / 97.3 % on a B580, 0.0114 / 0.0114, 96.7 / 97.8 % on an A770. H8 off
+  //     altogether, a 2,048-token prompt ran at 2,050 for 5,100 tok/s on a B580, 1,460 for 4,750 on an A770
+  //  1: H8 on gate and up only and the head on two passes: 0.0060 / 0.0068, 98.3 / 98.9 % in the f32 reference with
+  //     these roundings, to be seen on a card. With the head on one pass prose misses 98 %, on both cards (97.4 %) and
+  //     without any H8 (97.8 %, simulated). The int8 cache stays: f16 rows cannot be saved or batched
+  //  0: none faster than 2's is known
+  constexpr ModeForm kNanbeige[3] = {{2, KvForm::Own, false, false},
+                                     {1, KvForm::Own, false, false, H8Parts::GateUp, true},
+                                     {2, KvForm::Own, false, false}};
   constexpr ModeForm kOther = {2, KvForm::Own, false, false};
   const int i = mode < 0 || mode > 2 ? 2 : mode;
   switch (k) {
@@ -58,6 +80,7 @@ inline ModeForm mode_form(ModeKind k, int mode) {
     case ModeKind::FlashNext: return kFlashNext[i];
     case ModeKind::NemoChonk: return kNemoChonk[i];
     case ModeKind::NemotronH: return kNemotronH;
+    case ModeKind::Nanbeige: return kNanbeige[i];
     default: return kOther;
   }
 }

@@ -40,6 +40,7 @@ int main() {
       {"Flash Next", {true, false, false, false}, ModeKind::FlashNext},
       {"NemoChonk", {false, false, true, false}, ModeKind::NemoChonk},
       {"Nemotron-H", {false, false, false, true}, ModeKind::NemotronH},
+      {"Nanbeige4.3", {false, false, false, false, true}, ModeKind::Nanbeige},
       {"the other models", {}, ModeKind::Other},
   };
   auto check = [&](bool ok, const char* model, const char* what, int env, int more) {
@@ -57,13 +58,22 @@ int main() {
     for (int mode = 0; mode <= 2; ++mode) {
       // (the mode a row names has the same form: a substitute is never itself one)
       const ModeForm f = mode_form(t.k, mode), r = mode_form(t.k, f.runs);
-      check(r.runs == f.runs && r.kv == f.kv && r.two_pass == f.two_pass && r.one_scale == f.one_scale, t.name,
+      check(r.runs == f.runs && r.kv == f.kv && r.two_pass == f.two_pass && r.one_scale == f.one_scale &&
+                r.h8 == f.h8 && r.head_two_pass == f.head_two_pass, t.name,
             "the row it names is another form", mode, f.runs);
     }
     for (int q = 0; q < 2; ++q)
       check(mode_form(t.k, mode_default(t.k, q)).runs == mode_default(t.k, q), t.name,
             "its default is a substitute", -1, q);
   }
+  // (Nanbeige4.3's precise mode keeps H8 to gate and up and gives the head its second pass; no other row does either)
+  for (const auto& t : models)
+    for (int mode = 0; mode <= 2; ++mode) {
+      const ModeForm f = mode_form(t.k, mode);
+      const bool nb1 = t.k == ModeKind::Nanbeige && mode == 1;
+      check(f.h8 == (nb1 ? H8Parts::GateUp : H8Parts::All) && f.head_two_pass == nb1, t.name, "H8's parts, the head",
+            mode, 0);
+    }
   // (Nemotron-H on one pass: KL 0.0405, so never in modes 1 and 2; its class is OnePass, the table asks for two)
   for (int mode = 1; mode <= 2; ++mode)
     check(mode_form(ModeKind::NemotronH, mode).two_pass, "Nemotron-H", "one pass outside mode 0", mode, 0);

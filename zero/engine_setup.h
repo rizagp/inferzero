@@ -390,8 +390,8 @@
   // ARC_KV_QK8R (KL-checked): q and K rotated per head by V4R's rotation after RoPE, before they are rounded to int8
   // (attn_prep -DQK8R, kernels/ops_attn.cl). q . K does not change, so every reader and the cache's size stay as they
   // are. Where the cache is the int8 attention's with one scale a row, at heads of 64, 128 or 256. On by default for
-  // Nanbeige4.3 (the user, 2026-12-25; the f32 reference with these roundings, Q6_K, 2,048 positions of code: KL 0.0211
-  // -> 0.0062 with H8 off too, gemm::h8_default_ok; V rotated as well gained nothing, 0.0069), =0 off; elsewhere =1
+  // Nanbeige4.3 (the user, 2026-12-25; an A770, Q6_K, 2,048 positions of code, H8 on: KL 0.0209 -> 0.0114, 97.0 -> 97.8 %
+  // the same top token; V rotated as well gained nothing), =0 off; elsewhere =1
   static int qk8r_env() {
     static const int v = env01("ARC_KV_QK8R");
     return v;

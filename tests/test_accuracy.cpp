@@ -47,9 +47,6 @@ int main() {
           check(test ? run == Accuracy::OnePass : (int)run >= (int)t.need, "its passes", t.name, e);
           check((run == Accuracy::TwoPass) == (two_before(t.m, e) || nb_two), "differs from before", t.name, e);
           check(h8_run_ok(t.m, e) == (t.h8 && !nb_two), "H8 with these switches", t.name, e);
-          // (a kind's default H8: every model that may run it, but Nanbeige4.3 on the 8-lane kinds alone)
-          check(h8_default_ok(t.m, e, false) == (t.h8 && !t.m.nanbeige), "H8 by default", t.name, e);
-          check(h8_default_ok(t.m, e, true) == (t.h8 && !nb_two), "H8 by default, 8 lanes", t.name, e);
           const bool one_ok = t.need == Accuracy::OnePass;
           // (the class matmul1 holds the routes to: one pass under a test switch)
           check(accuracy_ok(t.m, run, false, (int)run), "its own tile or GEMV refused", t.name, e);

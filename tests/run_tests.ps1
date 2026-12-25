@@ -312,7 +312,7 @@ elseif (Test-Path .\bin\test_ink_attn.exe) {
 }
 # Nanbeige4.3 on a small model of random weights (tools/make_tiny_nanbeige.cpp), in each of its forms: the int8
 # attention (q and K rotated or not) or the float one (ARC_NB_FLOAT=1), one int8 pass a product or two (ARC_NB_Q2=1),
-# with H8, with every product on its own; one GPU, then two shards on it. Each form: the prompt's and the decode's KL vs
+# with H8 (on part of the matrices, the head on two passes: its precise mode), with every product on its own; one GPU, then two shards on it. Each form: the prompt's and the decode's KL vs
 # the f32 reference, slots, snapshots
 if ($SkipGpu) { Skip "Nanbeige4.3 on a small model, every form" "-SkipGpu" }
 elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\ref_forward.exe)) {
@@ -360,10 +360,14 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
     }
     foreach ($f in @(@("the default", @{}), @("no H8 preset", @{ ARC_140T = "0" }),
                      @("no rotation", @{ ARC_KV_QK8R = "0" }), @("H8", @{ ARC_H8 = "1" }),
+                     @("the precise mode", @{ ARC_FN_PRECISE = "1" }),
+                     @("the precise mode with H8", @{ ARC_FN_PRECISE = "1"; ARC_H8 = "1" }),
+                     @("H8 but for down", @{ ARC_H8 = "1"; ARC_H8_PARTS = "1" }),
                      @("products apart", @{ ARC_DENSE_FOLD = "0" }), @("float attention", @{ ARC_NB_FLOAT = "1" }),
                      @("two passes", @{ ARC_NB_Q2 = "1" }),
                      @("float attention, two passes", @{ ARC_NB_FLOAT = "1"; ARC_NB_Q2 = "1" }))) {
-      Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_140T `
+      Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_140T, `
+        Env:ARC_FN_PRECISE, Env:ARC_H8_PARTS `
         -ErrorAction SilentlyContinue
       foreach ($e in $f[1].GetEnumerator()) { Set-Item "Env:$($e.Key)" $e.Value }
       foreach ($g in @(1, 2)) {
@@ -389,7 +393,7 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
     }
   } finally {
     Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_TP_SIM, `
-      Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY, Env:ARC_140T `
+      Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY, Env:ARC_140T, Env:ARC_FN_PRECISE, Env:ARC_H8_PARTS `
       -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tiny, $tref, "$tiny.v", "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
   }

@@ -127,15 +127,10 @@
   // Researcher's audit, 2026-11-26). ARC_H8=0: off; ARC_H8=1 still forces H8 anywhere
   // (no Gemma 4, no Qwen3 dense, no Nanbeige4.3 on two passes)
   bool h8_model_ok() const { return gemm::h8_run_ok(accuracy_model(), accuracy_env()); }
-  // (the kinds' own choice of H8, the presets below; ARC_H8=1 has them as the other models' everywhere. lanes8: the
-  //  8-lane preset, p140_)
-  bool h8_kind_ok(bool lanes8 = false) const {
-    return h8_env() ? h8_model_ok() : gemm::h8_default_ok(accuracy_model(), accuracy_env(), lanes8);
-  }
   bool h8_dp4a_ = false;
   bool h8_dp4a_wanted() const {
     if (getenv("ARC_H8")) return false;  // (=0 off; =1 H8 as before, which is the same path)
-    if (cl_.xmx || !zrt::integrated() || !zrt::xe_lpg() || hp.moe || !h8_kind_ok() || hp.hc || hp.ds41 ||
+    if (cl_.xmx || !zrt::integrated() || !zrt::xe_lpg() || hp.moe || !h8_model_ok() || hp.hc || hp.ds41 ||
         hp.inkling || !h8_row())
       return false;
     if (w8_resident) return true;
@@ -144,7 +139,7 @@
   }
   bool h8_auto_wanted() const {
     if (getenv("ARC_H8") && atoi(getenv("ARC_H8")) == 0) return false;
-    return cl_.xmx && !cl_.sg8 && !hp.moe && !hp.hc && h8_kind_ok();
+    return cl_.xmx && !cl_.sg8 && !hp.moe && !hp.hc && h8_model_ok();
   }
   // the H8 GEMM's column groups: 4 with h8_auto_ on a discrete card (unless ARC_GEMM_CG is set), else tile_cg_for (the
   // B390's measured H8 run had 1: iGPUs keep it; audit 2026-11-17)
@@ -164,14 +159,14 @@
     //  The start-time checks still turn it off if its kernels differ or do not build)
     // (the models it was measured on: Qwen dense, as h8_auto_; not MoE, Gemma, Flash Next or Qwen3 dense, and not with
     //  ARC_H8_SB=1, whose staged form it does not track. Self audit 2026-11-08)
-    return (cl_.xmx || test) && cl_.sg8 && (!w8_resident || p140_res_) && !hp.moe && !hp.hc && h8_kind_ok(true) &&
+    return (cl_.xmx || test) && cl_.sg8 && (!w8_resident || p140_res_) && !hp.moe && !hp.hc && h8_model_ok() &&
            h8_row();
   }
   // (the preset would apply but for the resident weights: the reason the log gives, hansong80's A770, issue #35)
   bool p140_off_resident() const {
     const char* e = getenv("ARC_140T");
     return !(e && atoi(e) == 0) && cl_.xmx && cl_.sg8 && w8_resident && !p140_res_ && !hp.moe && !hp.hc &&
-           h8_kind_ok(true) && h8_row();
+           h8_model_ok() && h8_row();
   }
   // ---- ARC_H8_DENSE=1 (2026-12-16; QUEUE, Qwen4 and Inkling 2 on the A770 and the B390, A1): the larger dense
   // products of a Qwen4 / Flash Next fast-mode or an Inkling 2 prompt in H8 on the 8-lane wide tile (gemm_xw8), on
