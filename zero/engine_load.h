@@ -527,6 +527,13 @@
     if (w8_part_n_ == 0)
       zlog::eprintf("inferzero: ARC_W8_PARTIAL_GB=auto: no room for resident W8 (%.2f GiB left after the context)\n", room0 / GiB);
   }
+  // the prompt layout (gemm.cl QTYPE) of a type that is decoded to W8
+  int w8_gemm_qtype(uint32_t type) const {
+    if (per32_min_type(type) && w8_mins_on()) return kGemmQ8M;  // (kernel() builds their decode -DPMIN)
+    // (the values, scales and mins as the file has them: variant 102 / 103)
+    if (w8_requant(type) && w8_mins_on()) return 100 + w8_variant_mins(type);
+    return w8_variant(type) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(type);
+  }
   GpuWeight make_weight(uint32_t type, const uint8_t* data, size_t nbytes, int N, int K, int role = kRoles - 1,
                         const cl_mem* view = nullptr) {
     // (QUEUE Q2, 2026-11-21 to 2026-11-23: Q4_1, Q5_0 and Q8_1 were decoded here on the CPU and stored as Q8_0, 1.7x
@@ -564,12 +571,8 @@
     if (!is_w8_type(type)) throw std::runtime_error(std::string("unsupported weight type ") + ggml_type_name(type));
     // per-32-scale types (Q4_0, IQ4_NL, Q2_0) decode into the native Q8_0 GEMM form (per-32 f32 scales; there is no
     // such W8 variant)
-    w.gemm_qtype = w8_variant(type) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(type);
-    if (w8_requant(type) && w8_mins_on()) {  // (the values, scales and mins as the file has them: variant 102 / 103)
-      w.w8_mins = true;
-      w.gemm_qtype = 100 + w8_variant_mins(type);
-    }
-    if (per32_min_type(type) && w8_mins_on()) w.gemm_qtype = kGemmQ8M;  // (kernel() builds their decode -DPMIN)
+    w.gemm_qtype = w8_gemm_qtype(type);
+    w.w8_mins = w8_requant(type) && w8_mins_on();
     const size_t qb = w8_bytes_q(N, K), hb = w8_bytes_h(N, K);
     if (!absent && (w8_resident || w8_part_take(role, qb + hb))) {
       w.wq = buf(qb);

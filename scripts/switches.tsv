@@ -121,6 +121,7 @@ ARC_GEMM_RG	the prompt GEMMs	yes	sweep,kind	the H8 / XMX prompt GEMMs' row group
 ARC_GEMM_SHARED	the prompt GEMMs	yes	test	retire at Phase 4 (the shared layer's gate, design 6.0a point 2)
 ARC_GEMM_SPLIT	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_TM	the prompt GEMMs	yes	sweep,kind	catalog + tuner
+ARC_GEMM_W8X	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_WGY	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_WPF	the prompt GEMMs	yes	sweep,kind	catalog + tuner
 ARC_GEMM_XW	the wide-tile XMX GEMM and the GPU kind	yes	kind	catalog + tuner

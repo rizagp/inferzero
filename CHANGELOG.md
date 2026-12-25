@@ -10,6 +10,12 @@
 - **Fewer kernel launches in that form**: q / k / v and gate / up are one product each, and the attention's merge also
   quantizes its output. By the code's count 10 launches a layer instead of 14 for a token and 13 for a prompt chunk;
   `ARC_DENSE_FOLD=0` turns it off.
+- **A wide XMX kernel for prompts without H8 on Alchemist cards** (`gemm_w8x`, `ARC_GEMM_W8X`): Nanbeige4.3's prompt
+  products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
+  A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),
+  takes every weight layout but Q4_1's and Q5_1's, and gives DP4a's results bit for bit. At start it is compared with
+  DP4a and timed, and used only where it is equal and faster. Not measured on a GPU yet. For Nanbeige only by default;
+  `1` tries it with any model, `16` a tile of another shape, `0` turns it off.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only; its DFlash2 drafter is not supported yet. The launchers offer the Q6_K file (`nb3b`,

@@ -336,6 +336,23 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
       Check "tiny Nanbeige4.3, ${what}: fewer launches a layer, bit for bit" $same "ARC_DENSE_FOLD=0 and 1"
       Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
     }
+    # (the wide 8-lane XMX prompt tile, its DPAS emulated: the DP4a tile's logits bit for bit, in each weight layout.
+    #  A GPU with 16-lane sub-groups never takes it: the same logits there too)
+    foreach ($q in @("Q8_0", "Q6_K", "Q4_K", "IQ3_S")) {
+      Run-Exe .\bin\make_tiny_nanbeige.exe @("$tiny.v", "--mats-type", $q) | Out-Null
+      $env:ARC_XMX_TRY = "2"
+      $said = ""
+      foreach ($v in @("0", "1")) {
+        $env:ARC_GEMM_W8X = $v
+        $said = Run-Exe .\bin\runz.exe @("$tiny.v", "--tokens", $tids, "--n", "8", "--dump-logits", "$tiny.l$v")
+      }
+      Remove-Item Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY
+      $same = (Test-Path "$tiny.l0") -and (Test-Path "$tiny.l1") -and
+        (Get-FileHash "$tiny.l0").Hash -eq (Get-FileHash "$tiny.l1").Hash
+      Check "tiny Nanbeige4.3, ${q}: the wide 8-lane XMX prompt tile, bit for bit" `
+        ($same -and $said -notmatch "prompt tile \(ARC_GEMM_W8X\):") "ARC_GEMM_W8X=0 and 1"
+      Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
+    }
     foreach ($f in @(@("the default", @{}), @("no rotation", @{ ARC_KV_QK8R = "0" }), @("H8", @{ ARC_H8 = "1" }),
                      @("products apart", @{ ARC_DENSE_FOLD = "0" }), @("float attention", @{ ARC_NB_FLOAT = "1" }),
                      @("two passes", @{ ARC_NB_Q2 = "1" }),
@@ -365,7 +382,8 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
       }
     }
   } finally {
-    Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_TP_SIM `
+    Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_TP_SIM, `
+      Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY `
       -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tiny, $tref, "$tiny.v", "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
   }
