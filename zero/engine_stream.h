@@ -438,11 +438,27 @@
     const double free_ram = (double)plat::ram_available(), after = free_ram - (double)st.ram_cap() * N - 8.0 * GiB;
     // (the rule on discrete cards only, as the tier: an iGPU's cache is that RAM already, and the rule untested there;
     //  ARC_XBUF=1 still forces it. The Researcher's review)
-    const bool on = forced >= 0 ? forced == 1 : !zrt::integrated() && all > held && after >= 16.0 * GiB;
+    // (ARC_XRAM_PLAIN=1, opt-in: the engine's own copy in ordinary RAM instead, zero/plain_tier.h, where the same free
+    //  RAM holds all that is left over; up to every expert, as the cache's change places with it. Then unbuffered
+    //  reads: the file cache would hold them twice. Not on a layer split, whose stages do not see each other's)
+    static const bool plain_sw = getenv("ARC_XRAM_PLAIN") && atoi(getenv("ARC_XRAM_PLAIN")) != 0;
+    const double pl = std::min((double)all, (after - 16.0 * GiB) / N);
+    const bool plain = plain_sw && forced != 1 && !zrt::integrated() && opt.pp_size <= 1 && all > held &&
+                       pl >= (double)(all - held);
+    if (plain)
+      st.plain.init(st.layers.size() * (size_t)st.n_expert, (uint64_t)pl, std::clamp(plat::physical_cores() / N, 1, 8));
+    const bool on = !plain && (forced >= 0 ? forced == 1 : !zrt::integrated() && all > held && after >= 16.0 * GiB);
     if (on) st.reopen_buffered();
     // (one line a load: the engine of GPU 0 of a split model and the first stage of a layer split says it, so a second
     //  model loaded in the same process (serverz's model menu) says its own; the Researcher's review of 697b21c)
     if ((tp_on() && opt.tp_rank != 0) || (opt.pp_size > 1 && opt.pp_begin > 0)) return;
+    if (plain)
+      zlog::eprintf("inferzero: experts that neither the GPU's cache nor the RAM tier holds stay in ordinary RAM once "
+                    "read, up to %.1f GiB%s (ARC_XRAM_PLAIN=1)\n", pl / GiB, N > 1 ? " a GPU" : "");
+    else if (plain_sw)
+      zlog::eprintf("inferzero: ARC_XRAM_PLAIN=1 not used: %s\n",
+                    all <= held ? "the GPU's cache and the RAM tier hold every expert"
+                                : "it needs a discrete card, no layer split, no ARC_XBUF=1 and free RAM for the rest");
     const char* how = on ? "reads through the OS file cache" : "reads unbuffered";
     if (forced >= 0)
       zlog::eprintf("inferzero: expert file %s (ARC_XBUF=%d)\n", how, forced);
@@ -1250,6 +1266,12 @@
              (unsigned long long)x.p_hits, (unsigned long long)x.p_reads, (unsigned long long)x.pf_reads,
              x.st.bytes_read / 1e9, x.read_ms, rate);
     std::string r = b;
+    if (x.st.plain.on()) {
+      char m[96];
+      snprintf(m, sizeof m, " | ordinary RAM %.2f GB, %llu records from it", x.st.plain.bytes() / 1e9,
+               (unsigned long long)x.st.plain.hits.load());
+      r += m;
+    }
     if (x.st.ram_bytes()) {
       char m[256];
       snprintf(m, sizeof m, " | RAM tier %.2f GB, %llu records from it", x.st.ram_bytes() / 1e9, (unsigned long long)x.st.ram_hits.load());

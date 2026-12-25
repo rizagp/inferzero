@@ -515,6 +515,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_XPREDICT_MIN",
     "ARC_XRAM_FILL",
     "ARC_XRAM_GB",
+    "ARC_XRAM_PLAIN",
     "ARC_XSPLIT",
     "ARC_XSPLIT_TAB",
     "ARC_XSPLIT_TP",

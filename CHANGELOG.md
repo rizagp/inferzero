@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`ARC_XRAM_PLAIN=1` (opt-in): experts that fit neither the GPU nor the pinned RAM tier stay in ordinary RAM** (#131).
+  On discrete cards, where the free RAM holds all of them; they came from the SSD or the OS file cache on every use.
+  Meant for split MoE models on Windows, which limits the RAM that GPUs may map: DeepSeek-V4.1 1017 Q8_K_XL on four
+  B60s had a tier 11.5 GiB a GPU short with 973 GiB free. Not measured there yet.
 - **Word times for Chinese, Japanese, Thai, Lao, Burmese and Khmer speech.** A whole segment came out as one "word";
   now each one or few characters have their own time, and subtitles are cut there without spaces put between them. The
   JSON marks such a word with `"glue": true` (no space before it). Languages with spaces are as before. Checked on
