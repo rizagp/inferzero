@@ -292,6 +292,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_KV8_PRECISE",
     "ARC_KV_V4R",
     "ARC_KV_V4R_WIN",
+    "ARC_KV_V8R",
     "ARC_LAUNCH_STATS",
     "ARC_LOGITS_FULL",
     "ARC_LOG_DIR",

@@ -36,6 +36,13 @@
       static std::once_flag once;
       std::call_once(once, [&] { note_kernel_dir(dir); });
     }
+    if (kv8r_env() && first_for_device("kv8r")) {
+      if (const char* why = kv8r_refused())
+        LOG_WRN("inferzero: ARC_KV_V8R=%d ignored: %s\n", kv8r_env(), why);
+      else
+        LOG_INF("inferzero: ARC_KV_V8R=%d: the int8 KV cache with %s rotated per head\n", kv8r_env(),
+                kv8r_env() == 1 ? "V" : kv8r_env() == 2 ? "q and K" : "q, K and V");
+    }
     gemm_src_ = read_file(dir + "/gemm.cl");
     ops_.load(dir, KernelParts::kOps);
     dec_.load(dir, KernelParts::kDecode);
@@ -125,7 +132,7 @@
                                               (hp.attn_plain ? " -DPREP_PLAIN" : "") +
                                               gate_sep
                                         : hp.attn_plain ? " -DPREP_PLAIN" : "";
-    k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + prep_defs, "attn_prep");
+    k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + kv8r_prep_opt() + prep_defs, "attn_prep");
     // (ARC_ROPE_TAB=1 / 0, else the kind's, gemm::GpuDefaults::rope_tab: the rotary angles from one table a pass,
     //  qrope_table, in place of every layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an
     //  image's, which have their own positions. Only where n_rot is a multiple of 32 up to 256: attn_prep -DROPE_TAB
@@ -134,12 +141,13 @@
     static const int rope_env = getenv("ARC_ROPE_TAB") ? (atoi(getenv("ARC_ROPE_TAB")) != 0 ? 1 : 0) : -1;
     const bool rope_tab = rope_env >= 0 ? rope_env == 1 : gemm_defaults().rope_tab;
     if (rope_tab && !sized && hp.n_rot % 32 == 0 && hp.n_rot > 0 && hp.n_rot <= 256) {
-      k_attn_prep_t_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + " -DROPE_TAB", "attn_prep");
+      k_attn_prep_t_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + kv8r_prep_opt() + " -DROPE_TAB",
+                              "attn_prep");
       k_rope_tab_q_ = p("rope_table_q");
       qrope_tab_ = buf((size_t)max_chunk * hp.n_rot * 4);  // (n_rot 64: 256 bytes a row, 2 MB at a chunk of 8,192)
     }
     // (the sized prep's heads: the gate read at their size, -DGATE_HD)
-    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() + (hp.attn_plain ? " -DNO_GATE" : "") +
+    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() + kv8r_gate_opt() + (hp.attn_plain ? " -DNO_GATE" : "") +
                                      (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") +
                                      gate_sep, "attn_gate_quant");
     k_gdn_gates_ = kernel("ops", gdn_defs_, "gdn_gates");
