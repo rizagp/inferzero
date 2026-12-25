@@ -6,6 +6,13 @@
   On discrete cards, where the free RAM holds all of them; they came from the SSD or the OS file cache on every use.
   Meant for split MoE models on Windows, which limits the RAM that GPUs may map: DeepSeek-V4.1 1017 Q8_K_XL on four
   B60s had a tier 11.5 GiB a GPU short with 973 GiB free. Not measured there yet.
+- **Linux: the memory that the GPU driver keeps after a run counts as free for its next buffers.** Recent kernels list it
+  apart from the available RAM (`GPUReclaim` in `/proc/meminfo`), so a start right after another run could see too
+  little: a smaller share, context and expert cache on an integrated GPU, a smaller RAM tier on a graphics card. What the
+  programs' own memory needs counts without it: the kernel does not give it back to them in time. On a 245K with 45 GiB
+  of RAM, Qwen4 right after another run keeps all of its experts instead of 57 % and generates 15.9 tok/s instead of
+  11.4-13.6 (`docs/before-after.md`). Whether this is the
+  slow start after a run of #129 and #127 is not confirmed. Kernels without that line, and Windows, count as before.
 - **Word times for Chinese, Japanese, Thai, Lao, Burmese and Khmer speech.** A whole segment came out as one "word";
   now each one or few characters have their own time, and subtitles are cut there without spaces put between them. The
   JSON marks such a word with `"glue": true` (no space before it). Languages with spaces are as before. Checked on

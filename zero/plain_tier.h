@@ -34,6 +34,14 @@ class PlainTier {
     keys_ = keys, cap_ = cap, threads_ = std::max(1, threads);
   }
   bool on() const { return rec_ != nullptr; }
+  // records are taken from here on, not before: the load's fill reads what the GPU's cache and the pinned tier hold,
+  // which would leave no room for the others
+  void open() { open_.store(true, std::memory_order_relaxed); }
+  // the RAM it may still take
+  uint64_t room() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return cap_ - used_;
+  }
   uint64_t bytes() const {
     std::lock_guard<std::mutex> g(mu_);
     return used_;
@@ -46,7 +54,7 @@ class PlainTier {
   }
   // room for a key's record, to be filled and published by the caller; nullptr: full, there, or another call has it
   char* take(size_t key, size_t n) {
-    if (key >= keys_) return nullptr;
+    if (key >= keys_ || !open_.load(std::memory_order_relaxed)) return nullptr;
     std::lock_guard<std::mutex> g(mu_);
     if (rec_[key].load(std::memory_order_relaxed) || used_ + n > cap_) return nullptr;
     if (left_ < n) {
@@ -105,5 +113,6 @@ class PlainTier {
   char* next_ = nullptr;
   uint64_t cap_ = 0, used_ = 0;
   int threads_ = 1;
+  std::atomic<bool> open_{false};
   mutable std::mutex mu_;
 };

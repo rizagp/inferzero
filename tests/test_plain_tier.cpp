@@ -16,6 +16,8 @@ int main() {
     CHECK(!t.on() && !t.find(0) && !t.take(0, 8));
     t.init(4, 1000, 1);
     t.piece_bytes = 600;
+    CHECK(t.room() == 1000 && !t.take(0, 400));  // (closed while the load fills the cache)
+    t.open();
     CHECK(t.on() && !t.find(0) && !t.find(9) && !t.take(9, 8));
     char* a = t.take(0, 400);
     CHECK(a && !t.find(0) && !t.take(0, 400));  // (being filled: neither there nor free)
@@ -23,13 +25,15 @@ int main() {
     CHECK(t.find(0) == a && !t.take(0, 400));
     char* b = t.take(1, 400);  // (a second piece)
     CHECK(b && b != a && t.bytes() == 800);
-    CHECK(!t.take(2, 400) && t.take(3, 200) && t.bytes() == 1000);  // (over the cap; a smaller one still fits)
+    CHECK(!t.take(2, 400) && t.take(3, 200) && t.bytes() == 1000 && t.room() == 0);
+    // (over the cap; a smaller one still fits)
     CHECK(!t.take(2, 1));
   }
   // records of an odd size through two readers at once, as the prompt's reads and the prefetch's
   const size_t keys = 24, n = ((size_t)9 << 20) + 13;
   PlainTier t;
   t.init(keys, 20 * n, 4);
+  t.open();
   std::atomic<uint64_t> want_out{0};
   t.piece_bytes = 3 * n + 5;
   std::atomic<int> bad{0};
