@@ -9,6 +9,7 @@
 #include "../src/gpu_order.h"
 #include "ze_min.h"
 #include "../src/dep_steps.h"  // (ARC_LAUNCH_STATS=2: the steps that wait for each other)
+#include "kernel_names.h"  // (KernelParts: which file part defines a kernel)
 #include "io_beat.h"  // (g_kernel_builds: a program build counted as a split model's sign of life, ClRt::build)
 #include "../src/load_progress.h"  // (kernel_compiled: the warm-up's count)
 #include "gemm/kind.h"  // (gemm::kind_of: ARC_GRF=256 ignored on Xe-LP, zrt::grf_xe_lp)
@@ -3717,11 +3718,7 @@ struct KernelParts {
     part_of.clear();
     for (const char* f : parts) {
       const std::string t = read_file(dir + "/" + f);
-      for (size_t i = t.find("__kernel void "); i != std::string::npos; i = t.find("__kernel void ", i + 1)) {
-        size_t a = i + 14, b = a;
-        while (b < t.size() && (isalnum((unsigned char)t[b]) || t[b] == '_')) ++b;
-        part_of.emplace(t.substr(a, b - a), (int)prefix.size());
-      }
+      for (const std::string& name : kernel_names(t)) part_of.emplace(name, (int)prefix.size());
       prefix.push_back(s += t);
     }
   }

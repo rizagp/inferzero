@@ -81,6 +81,20 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-26, the logits kernels built from their own file part (fix/kernel-parts-attributes).** `KernelParts` looked
+  for "__kernel void NAME"; `lg_max`, `lg_hist`, `lg_compact` and `dfl_attn_t` have an attribute in between, so each was
+  taken for unknown and built with all twelve `ops` parts. Now `kernel_names` (`zero/kernel_names.h`) reads past it.
+  ocloc 26.40 on the laptop, other builds running beside it, one run each:
+
+  | Target | All parts | `ops.cl` alone | Binary |
+  |---|---|---|---|
+  | bmg-g21 | 17.3 s | 1.1 s | 4.16 -> 0.39 MB |
+  | bmg-g21, two-pass models | 36.1 s | 1.9 s | 4.25 -> 0.42 MB |
+  | dg2-g10 | 41.6 s | 1.3 s | 4.76 -> 0.42 MB |
+  | mtl-h | 44.8 s | 2.5 s | 5.01 -> 0.44 MB |
+
+  The four kernels' machine code is the same but for 8 bytes after each one's end, a marker the compiler writes. On a
+  GPU not timed yet. The first start after the update builds these kernels once more.
 - **2026-12-25, the sum of a token's experts in vectors at 128 registers, opt-in** (`ARC_MOE_COMBINE=1`; `moe.cl`
   `moe_combine_vec`, `moe_combine_vec1`, `tp.cl` `tp_moe_combine_vec`; catduckgnaf's PR #313). Before: `moe_combine` at
   256 registers, one value a work-item. After, with =1: 128 registers, so twice the threads, and four values a

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The first answer after an update comes sooner.** The kernels that pick out the next token's logits were compiled
+  together with some 150 others that they do not use. Alone they take 1-2 s instead of 17-36 (Intel's offline compiler,
+  a B580 target). Found by catduckgnaf's timing of a first step (NemoChonk, B60: 18.6 s in one kernel, #283); every
+  model that reads its logits this way had it. The same machine code, so the same answers.
 - **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
   every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
   so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).
