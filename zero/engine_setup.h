@@ -802,9 +802,11 @@
   // (xe2_gemm_grf / moe_grf / cg: zero/xe2/engine_xe2.h, the defaults on GPUs without XMX)
   // tm: tokens per sub-group (0: gemm_tm()); g128: 1 the default register file, 0 256 registers, -1 xe2_gemm_grf()
   // (the 140T preset, zero/xe2/engine_xe2.h p140_, picks both per GEMM)
-  cl_kernel gemm_kernel(int qtype, bool act32, int xmx = -1, int cg = 1, int tm = 0, int g128 = -1,
+  // (act32: the activations' scales, 0 every 256 values, 1 every 32, 2 every 16, zero/gemm/act16.h)
+  cl_kernel gemm_kernel(int qtype, int act32, int xmx = -1, int cg = 1, int tm = 0, int g128 = -1,
                         const char* more = "") {  // (more: options in front of the kernel's own)
     if (qtype == kGemmQ8M && xmx < 0 && !q8m_xmx_ok_) xmx = 0;  // (its XMX form not checked, or it differed)
+    if (act16_dp4a(act32)) xmx = 0;
     const int tmv = tm ? tm : gemm_tm();
     std::string grf = g128 < 0 ? xe2_gemm_grf() : g128 ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
     // (the 16-lane XMX form at the default 128 where it spills there: 256, xmx_fits128 in zero/gemm/layer.h.
@@ -840,6 +842,7 @@
     //  19.8 / 23.9 s. 2026-12-09)
     const bool tp8 = cl_.sg8 && qtype == 101 && !act32 && tmv == 16 && !(xmx < 0 ? xmx_ : xmx != 0);
     return kernel("gemm", grf + more + "-DQTYPE=" + std::to_string(qtype) + (act32 ? " -DACT32" : "") +
+                              (act32 == 2 ? " -DACT16" : "") +
                               (tmv != 16 ? " -DTM=" + std::to_string(tmv) : std::string()) +
                               (tp8 ? " -DTP=8" : "") +
                               (tp_keep ? " -DW8M_TP_KEEP" : "") + xe2_cg_defs(cg) + gemm_extra() +
@@ -1153,6 +1156,7 @@
     if (!opt.dry) x16_init();  // (the f16 XMX prompt GEMM: zero/xe2/engine_xe2.h)
     if (!opt.dry) xw_init();   // (the H8R GEMM with wider XMX tiles: the 140T preset and discrete cards' H8 (h8_auto_), or ARC_GEMM_XW=1: zero/xe2/engine_xw.h)
     if (!opt.dry) w8x_init();  // (the W8 tile on 8-lane XMX in wide tiles, ARC_GEMM_W8X: zero/xe2/engine_w8x.h)
+    act16_check();  // (the 16-lane XMX tile on rows with a scale for every 16 values, ARC_ACT16: zero/gemm/act16.h)
     if (!opt.dry) h8p_init();  // (ARC_H8_DENSE, after the tile's check: the same file)
     if (!opt.dry && hp.ssm_nv > 0) gdnx_init();  // (the chunked DeltaNet on XMX, ARC_GDN_CHUNK=3: the same file)
     if (!opt.dry && hp.ssm_nv > 0) gdna_init();  // (its products made ahead, ARC_GDN_AHEAD: the same file)
@@ -1553,7 +1557,7 @@
       //  per-32 activation scales and H8R, stored, in two split-K pieces and with the fused SwiGLU)
       if (mode == 1 && p140_ && bad.empty()) {
         const int wgy = 2;
-        for (int q : {101, 100, 103, 102, 111})
+        for (int q : {101, 100, 103, 102, h8_qtype()})
           for (int a32 = q >= 110 ? 0 : 1; a32 >= 0; --a32)
             for (int mode2 = 0; mode2 < 3; ++mode2) {  // (store; split-K: a second piece accumulating; the fused SwiGLU)
               const int acc = mode2 == 2 ? 2 : 0, pieces = mode2 == 1 ? 2 : 1;

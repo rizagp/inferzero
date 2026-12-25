@@ -131,7 +131,7 @@
   bool h8_dp4a_wanted() const {
     if (getenv("ARC_H8")) return false;  // (=0 off; =1 H8 as before, which is the same path)
     if (cl_.xmx || !zrt::integrated() || !zrt::xe_lpg() || hp.moe || !h8_model_ok() || hp.hc || hp.ds41 ||
-        hp.inkling || !h8_row())
+        hp.inkling)
       return false;
     if (w8_resident) return true;
     const GgufTensor* g = f_.find("blk.0.ffn_gate.weight");
@@ -157,16 +157,15 @@
     //  than DP4a, issue #5), never H8 on gemm_xw8. Measured on A770s since (an A770's 27B 4K prompt ~1,870-1,965
     //  tok/s, #125, 2026-12-11). The speed check is skipped, as on the 140T.
     //  The start-time checks still turn it off if its kernels differ or do not build)
-    // (the models it was measured on: Qwen dense, as h8_auto_; not MoE, Gemma, Flash Next or Qwen3 dense, and not with
-    //  ARC_H8_SB=1, whose staged form it does not track. Self audit 2026-11-08)
-    return (cl_.xmx || test) && cl_.sg8 && (!w8_resident || p140_res_) && !hp.moe && !hp.hc && h8_model_ok() &&
-           h8_row();
+    // (the models it was measured on: Qwen dense, as h8_auto_; not MoE, Gemma, Flash Next or Qwen3 dense. With a scale
+    //  for every 256 values (ARC_H8_SB, a mode's h8_sb) too since 2026-12-25: h8_prepare tracks its staged form)
+    return (cl_.xmx || test) && cl_.sg8 && (!w8_resident || p140_res_) && !hp.moe && !hp.hc && h8_model_ok();
   }
   // (the preset would apply but for the resident weights: the reason the log gives, hansong80's A770, issue #35)
   bool p140_off_resident() const {
     const char* e = getenv("ARC_140T");
     return !(e && atoi(e) == 0) && cl_.xmx && cl_.sg8 && w8_resident && !p140_res_ && !hp.moe && !hp.hc &&
-           h8_model_ok() && h8_row();
+           h8_model_ok();
   }
   // ---- ARC_H8_DENSE=1 (2026-12-16; QUEUE, Qwen4 and Inkling 2 on the A770 and the B390, A1): the larger dense
   // products of a Qwen4 / Flash Next fast-mode or an Inkling 2 prompt in H8 on the 8-lane wide tile (gemm_xw8), on

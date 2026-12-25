@@ -571,15 +571,25 @@
     std::vector<float> tok2;
     std::vector<float> colsc;
     if (h8) {
-      if (!h8_row()) { r.status = "ran"; r.ref = "none (H8 per-256, ARC_H8_SB)"; gc_keep(resident, got); return; }
       const cl_mem wq = w.wq ? w.wq : stage_q_[role];
       const std::vector<uint32_t> q = gc_read<uint32_t>(wq, w8_bytes_q(N, Kp) / 4);
       gc_w8_rows(q, {}, Kp, false, true, cols, wref);
-      const std::vector<float> cs = gc_read<float>(h8_col_.at(&w), (size_t)N);
-      for (int c : cols) colsc.push_back(cs[c]);
       aq = gc_read<int8_t>(h8_aq_, (size_t)Mp * Kp);
-      tok = gc_read<float>(h8_asc_, (size_t)Mp);
-      r.ref = "H8R int8 x int8";
+      if (h8_row()) {
+        const std::vector<float> cs = gc_read<float>(h8_col_.at(&w), (size_t)N);
+        for (int c : cols) colsc.push_back(cs[c]);
+        tok = gc_read<float>(h8_asc_, (size_t)Mp);
+        r.ref = "H8R int8 x int8";
+      } else {  // (a scale for every 256 values on both sides: the weight's into its rows, header (g nsb + s) 16 + c)
+        const int nsb = Kp / 256;
+        const std::vector<float> hs = gc_read<float>(w.wq ? h8_res_.at(&w) : stage_hh_[role], (size_t)N * nsb);
+        for (size_t ci = 0; ci < cols.size(); ++ci)
+          for (int k = 0; k < Kp; ++k)
+            wref[ci * Kp + k] *= hs[((size_t)(cols[ci] / 16) * nsb + k / 256) * 16 + cols[ci] % 16];
+        B = 256;
+        asc = gc_read<float>(h8_asc_, (size_t)nsb * Mp);
+        r.ref = "H8 int8 x int8, a scale every 256 values";
+      }
       // (ARC_H8_Q2: the GEMM's second pass adds the residual plane times its own per-token scales, engine_h8.h h8_matmul;
       //  the reference takes both planes. Before 2026-12-02 it took the first alone, and every H8R row FAILed by about the
       //  residual's size while end_to_end showed the two planes closer to f32: 780 rows on the 4B, a reference's gap)
@@ -590,7 +600,7 @@
       }
     } else {
       aq = gc_read<int8_t>(aq_, (size_t)Mp * Kp);
-      B = a32 ? 32 : 256;
+      B = gc_act_block(a32);
       asc = gc_read<float>(asc_, (size_t)(Kp / B) * Mp);
       // (two-pass activations, q2mm_: Gemma 4 26B / 31B, Qwen3 dense, Qwen3-ASR; matmul's second pass reads the
       //  residual plane and its scales at q2_aq_ / q2_sc_ in the same layout, engine.h matmul. Before 2026-12-03 these
@@ -691,7 +701,7 @@
       }
       for (size_t ci = 0; ci < cols.size(); ++ci) {
         double s = 0;
-        if (h8) {
+        if (h8 && h8_row()) {
           int64_t is = 0;
           for (int k = 0; k < Kp; ++k) is += (int64_t)wref[ci * Kp + k] * aq[(size_t)m * Kp + k];
           s = (double)is * colsc[ci] * tok[m];
@@ -788,8 +798,9 @@
   }
   // the activations' quantized form as the next GEMV / GEMM reads it: aq_ rows [0, T) of K, asc_ and absum_ of those
   // rows, and the f32 copy at aq_ + H8F when the engine keeps one
+  static int gc_act_block(int a32) { return a32 == 2 ? 16 : a32 ? 32 : 256; }  // (values a scale: act32_for)
   std::vector<uint8_t> gc_act_bytes(int K, int Mp, int T, int a32) {
-    const int B = a32 ? 32 : 256;
+    const int B = gc_act_block(a32);
     const std::vector<int8_t> q = gc_read<int8_t>(aq_, (size_t)Mp * K);
     const std::vector<float> s = gc_read<float>(asc_, (size_t)(K / B) * Mp);
     const std::vector<uint16_t> b = gc_read<uint16_t>(absum_, (size_t)(K / 16) * Mp);

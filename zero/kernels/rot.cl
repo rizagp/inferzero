@@ -30,6 +30,44 @@ inline float rot_sign(float v, uint i) {
 #endif
 }
 
+// (a column's layout: lane l holds the block's values ROT_NV l .. ROT_NV l + ROT_NV - 1, their signs applied in a pass
+// of their own from rot_sign's bits for values 0..1023. Its hash a value made h8r_decode spill 1,056-1,344 bytes)
+#ifdef H8_D
+__constant uint rot_bits[32] = {
+    0xFE9BA324u, 0x004ED91Au, 0x20F2C090u, 0x15287F83u, 0x3620385Fu, 0xCF38AB93u,
+    0x62089544u, 0x8DE86255u, 0xB9C1CF89u, 0x6FB639B6u, 0x12E74FC1u, 0x5927DE4Eu,
+    0x08F7EB11u, 0x7008ADD0u, 0x783B45BFu, 0x15BC8685u, 0xE9919691u, 0xD6A11CA5u,
+    0xA6E02CD0u, 0xDAB1F08Cu, 0x102D63B9u, 0xDE17A26Au, 0x710229ECu, 0xC9C3537Au,
+    0xFDAED4F2u, 0x589BC270u, 0x87DDA327u, 0xC4F578FAu, 0xF65886ACu, 0xA9296BE4u,
+    0x17EA2DFFu, 0x67036FE5u};
+#endif
+inline void rot_signs(float* v) {
+#ifdef H8_D
+  const uint i0 = get_sub_group_local_id() * ROT_NV;
+#if ROT_NV >= 32
+#pragma unroll
+  for (int k = 0; k < ROT_NV / 32; ++k) {
+    const uint w = rot_bits[i0 / 32 + k];
+#pragma unroll
+    for (int j = 0; j < 32; ++j) v[32 * k + j] = as_float(as_uint(v[32 * k + j]) ^ ((w << (31 - j)) & 0x80000000u));
+  }
+#else
+  const uint w = rot_bits[i0 / 32] >> (i0 % 32);
+#pragma unroll
+  for (int j = 0; j < ROT_NV; ++j) v[j] = as_float(as_uint(v[j]) ^ ((w << (31 - j)) & 0x80000000u));
+#endif
+#endif
+}
+
+// (the activations' layout: values 64 r + 4 l .. + 3 of the block. r is known where the loop is unrolled)
+inline void rot_signs4(float* v, int r) {
+#ifdef H8_D
+  const uint l = get_sub_group_local_id(), w = (l < 8 ? rot_bits[2 * r] : rot_bits[2 * r + 1]) >> (4 * (l & 7));
+#pragma unroll
+  for (int b = 0; b < 4; ++b) v[b] = as_float(as_uint(v[b]) ^ ((w << (31 - b)) & 0x80000000u));
+#endif
+}
+
 // the stages over the register bits: value j without bit h pairs with j + h. (Two loops of constant bounds, so the
 // compiler unrolls them whole and v[] stays in registers; a loop over runs of 2h, whose inner bounds depend on the
 // outer one, was left partly rolled in h8r_decode and put v[] in memory on Xe-LPG: ocloc mtl, 2026-11-17.)
@@ -84,6 +122,16 @@ inline float rot_amax(const float* v) {
   float a = 0.0f;
 #pragma unroll
   for (int j = 0; j < ROT_NV; ++j) a = fmax(a, fabs(v[j]));
+  return a;
+}
+
+// (a column's layout, HB / 16 values a lane one after another: the lanes that share a 256-value superblock, and the
+// largest |value| of this lane's superblock)
+#define ROT_SBL (4096 / HB)
+inline float rot_sb_amax(const float* v) {
+  float a = rot_amax(v);
+#pragma unroll
+  for (uint h = 1; h < ROT_SBL; h <<= 1) a = fmax(a, intel_sub_group_shuffle_xor(a, h));
   return a;
 }
 

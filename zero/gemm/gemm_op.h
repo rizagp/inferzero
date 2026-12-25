@@ -332,7 +332,7 @@ struct GemmOp {
   cl_mem C = nullptr;            // the output
   int ldc = 0, c_off = 0;        // its row stride and first column
   int acc = 0;                   // 0 store, 1 add, 2 SwiGLU (today's matmul acc)
-  bool act32 = false;            // per-32 activation scales
+  int act32 = 0;                 // the activations' scales: 0 every 256 values, 1 every 32, 2 every 16 (act16.h)
   bool fused = false;            // GateUp: the prompt form (gate's output and SwiGLU in up's epilogue)
   Route route = Route::None;     // Experts / F32 / F16: the branch of today's code that runs (gemm_run notes it)
   void (*body)(void*) = nullptr; // Experts / F32 / F16: today's code for the product, unchanged (Phase 1)

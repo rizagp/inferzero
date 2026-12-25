@@ -84,7 +84,7 @@ $rules = @(
   @('^(140T|GEMM_XW|X8_W|XMX_|NO_XMX|NO_SG8)', 'the wide-tile XMX GEMM and the GPU kind', 'yes'),
   @('^(X16)', 'the f16 GEMM', 'yes'),
   @('^(H8)', 'H8 (rotated int8 prompt GEMMs)', 'yes'),
-  @('^PROMPT_GRF$', 'the prompt GEMMs', 'yes'),
+  @('^(PROMPT_GRF|ACT16)$', 'the prompt GEMMs', 'yes'),
   @('^OUTCH$', 'the prompt GEMMs', 'no'),  # (the residual's outlier channel kept exact around every product)
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|W8_FAST|WIDE_ROWS)', 'the prompt GEMMs', 'yes'),
   @('^(TIGHT_SMALL|DENSE_FOLD|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$)', 'the prompt GEMMs', 'yes'),
@@ -383,6 +383,8 @@ $overrides["KV_QK8R"] = "Nanbeige4.3's default (KL-checked: the int8 attention's
 $overrides["H8_PARTS"] = "the matrices H8 runs on: 0 all, 1 not the FFN's down, 2 its gate and up only (KL-checked); " +
   "unset, the model's mode (zero/gemm/modes.h)"
 $overrides["HEAD_Q2"] = "1: the output head alone on two int8 passes (KL-checked), 0: on one; unset, the model's " +
+  "mode (zero/gemm/modes.h)"
+$overrides["ACT16"] = "1: a scale every 16 activations off H8 (KL-checked), 0: every 32; unset, the model's " +
   "mode (zero/gemm/modes.h)"
 $overrides["DENSE_FOLD"] = "fewer launches a layer, bit for bit (Nanbeige4.3: q / k / v and gate / up stacked, with " +
   "H8 up to 8 rows only; the attention's merge quantizes): on; =0 off"

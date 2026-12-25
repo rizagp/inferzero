@@ -80,7 +80,7 @@
   // a prompt chunk's W8 GEMM (mm_tile): DP4a at 16 / 32 tokens a sub-group and 1 / 2 column groups, and the 8-lane XMX
   // kernel (gemm_x8) the same where XMX passed its check and the layout is a W8 one (gemm_kernel's rule); each at the
   // kind's register file. The grid as mm_tile makes it: N x (Mp / tm / wgy) by wgy, groups of 16 cg by wgy
-  std::vector<KitAlt> kit_tile_forms(int qt, bool act32, int Mp, int N, int wgy) {
+  std::vector<KitAlt> kit_tile_forms(int qt, int act32, int Mp, int N, int wgy) {
     std::vector<KitAlt> v;
     // (only the forms the kernel's own rule allows, as mm_tile's plan does: whole tm x wgy tiles of tokens, and N / 16
     //  column groups a multiple of cg (gemm.cl: "N/16 must be a multiple of CG"). Until 2026-12-20 cg 2 was offered for
@@ -100,7 +100,8 @@
     for (int tm : {16, 32})
       for (int cg : {1, 2}) {
         add("DP4a tm " + std::to_string(tm) + " cg " + std::to_string(cg), 0, cg, tm);
-        if (cl_.sg8 && xmx_ && qt >= 100) add("XMX8 tm " + std::to_string(tm) + " cg " + std::to_string(cg), 1, cg, tm);
+        if (cl_.sg8 && xmx_ && qt >= 100 && act32 != 2)
+          add("XMX8 tm " + std::to_string(tm) + " cg " + std::to_string(cg), 1, cg, tm);
         // (the wide 8-lane tile, cg column groups a sub-group and two of those a work-group, zero/xe2/engine_w8x.h)
         if (!cl_.sg8 || !cl_.xmx || !w8x_bit(qt, act32) || tm * cg > 32) continue;
         if (Mp % (tm * wgy) || (N / 16) % (2 * cg)) continue;

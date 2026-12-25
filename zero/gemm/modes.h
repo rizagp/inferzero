@@ -50,6 +50,8 @@ struct ModeForm {
   bool one_scale;  // the prompt's experts with one weight scale a column, where the GPU kind's defaults have it
   H8Parts h8 = H8Parts::All;
   bool head_two_pass = false;  // the output head alone on two passes, in a form with one pass for the rest
+  bool h8_sb = false;  // H8 with a scale for every 256 values on both sides, not one a column and a token (ARC_H8_SB)
+  bool act16 = false;  // a prompt chunk's int8 rows with a scale for every 16 values where H8 is not (ARC_ACT16)
 };
 
 inline ModeForm mode_form(ModeKind k, int mode) {
@@ -68,7 +70,9 @@ inline ModeForm mode_form(ModeKind k, int mode) {
   //     altogether, a 2,048-token prompt ran at 2,050 for 5,100 tok/s on a B580, 1,460 for 4,750 on an A770
   //  1: H8 on gate and up only and the head on two passes: 0.0060 / 0.0068, 98.3 / 98.9 % in the f32 reference with
   //     these roundings, to be seen on a card. With the head on one pass prose misses 98 %, on both cards (97.4 %) and
-  //     without any H8 (97.8 %, simulated). The int8 cache stays: f16 rows cannot be saved or batched
+  //     without any H8 (97.8 %, simulated). The int8 cache stays: f16 rows cannot be saved or batched.
+  //     The candidate for its place, one pass everywhere: h8_sb and act16 with H8 on gate and up, 0.0041 / 0.0038,
+  //     98.2 / 99.2 % in the f32 reference; behind ARC_H8_SB=1 ARC_ACT16=1 until cards have run it
   //  0: none faster than 2's is known
   constexpr ModeForm kNanbeige[3] = {{2, KvForm::Own, false, false},
                                      {1, KvForm::Own, false, false, H8Parts::GateUp, true},

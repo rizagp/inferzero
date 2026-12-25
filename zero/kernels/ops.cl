@@ -38,6 +38,7 @@ inline float gelu_tanh(float x) { return 0.5f * x * (1.0f + tanh(0.7978845608f *
 
 // Quantizes superblock s of row m to int8. Lane l holds v[i] = element s*256 + 16*l + i.
 // Scale per 256 elements (asc [K/256][M]) or, with act32, per 32 elements (asc [K/32][M]).
+// -DACT16 (ARC_ACT16, zero/gemm/act16.h): act32 2 asks for a scale per 16 elements (asc [K/16][M]), the lane's own.
 // absum [K/16][M] holds the int8 sum of each 16-element block (for weight types with mins).
 inline void quant_store16(const float* v, int s, int m, int M, int K, __global char* aq, __global float* asc,
                           __global ushort* absum, int act32) {
@@ -45,8 +46,13 @@ inline void quant_store16(const float* v, int s, int m, int M, int K, __global c
   float amax = 0.0f;
 #pragma unroll
   for (int i = 0; i < 16; ++i) amax = fmax(amax, fabs(v[i]));
-  if (act32) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1));
-  else amax = sub_group_reduce_max(amax);
+#ifdef ACT16
+  if (act32 != 2)
+#endif
+  {
+    if (act32) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1));
+    else amax = sub_group_reduce_max(amax);
+  }
   const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
   int sum = 0;
   uint pk[4] = {0, 0, 0, 0};
@@ -69,6 +75,11 @@ inline void quant_store16(const float* v, int s, int m, int M, int K, __global c
            (__global float*)(aq + H8F) + (size_t)m * K + s * 256 + 16 * lane);
 #endif
   absum[((size_t)s * 16 + lane) * M + m] = (ushort)(short)sum;
+#ifdef ACT16
+  if (act32 == 2) {
+    asc[((size_t)s * 16 + lane) * M + m] = amax / 127.0f;
+  } else
+#endif
   if (act32) {
     if ((lane & 1) == 0) asc[((size_t)s * 8 + lane / 2) * M + m] = amax / 127.0f;
   } else if (lane == 0) {

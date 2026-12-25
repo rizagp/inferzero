@@ -8,15 +8,17 @@
 // coarser than these per-256 ones): Qwen3.8 27B KL 0.00057 (the engine's own level), Gemma 4 E4B 0.00198.
 //
 // The weights come from the W8 / Q8_0 forms the engine already makes (decode_w8 just in time, or resident), converted
-// in place once per decode (h8_weights); their H8 superblock scales go to a header buffer of their own (a resident
-// weight's in h8_res_, a staged one's per role in stage_hh_). The activations stay as the fused norm / quantization
-// kernels write them (aq_ / asc_, per-32 or per-256 scales) and are rotated into h8_aq_ / h8_asc_ before each GEMM
+// in place once per decode, or straight from the raw rows (h8r_decode); their H8 superblock scales go to a header
+// buffer of their own (a resident weight's in h8_res_, a staged one's per role in stage_hh_). The activations stay as
+// the fused norm / quantization kernels write them (aq_ / asc_, per-32 or per-256 scales) and are rotated into
+// h8_aq_ / h8_asc_ before each GEMM
 // (h8_act: 14 % of the GEMMs' time on a B60, 2026-11-06).
 //
 // H8R, per-column and per-token scales (gemm.cl QTYPE 111, kernels h8r_* of h8.cl, the default within ARC_H8=1;
-// ARC_H8_SB=1 keeps the per-256 ones, QTYPE 110): a weight's column scales are computed once from its first decode
-// (h8_col_, N floats) and each token's scale in the rotation's one pass (h8_asc_[token]), the rotations in registers,
-// and a GEMM's dot products over the whole of K are one integer sum. See h8_float for the activations' source.
+// the per-256 ones, QTYPE 110, with ARC_H8_SB=1 or a mode's gemm::ModeForm::h8_sb): a weight's column
+// scales are computed once from its first decode (h8_col_, N floats) and each token's scale in the rotation's one pass
+// (h8_asc_[token]), the rotations in registers, and a GEMM's dot products over the whole of K are one integer sum.
+// See h8_float for the activations' source.
 //
 // Off unless ARC_H8=1 until it is measured; never with ARC_NPU (shared weight buffers); never with a two-pass model (q2mm_: Gemma 4 26B / 12B, Qwen3 ASR's text
 // model), never for a mixture of experts' expert GEMMs (their own kernels) or the vision / audio encoders (only the
@@ -95,11 +97,19 @@
     static const bool on = getenv("ARC_H8") && atoi(getenv("ARC_H8")) != 0;
     return on;
   }
-  static bool h8_row() {  // (one scale per column and per token; ARC_H8_SB=1: per 256 values)
-    static const bool sb = getenv("ARC_H8_SB") && atoi(getenv("ARC_H8_SB")) != 0;
-    return !sb;
+  // (one scale per column and per token; false: per 256 values, ARC_H8_SB=1 or the model's mode, gemm/modes.h; =0: per
+  //  column whatever the mode)
+  bool h8_row() const {
+    static const int sb = env01("ARC_H8_SB");
+    return sb >= 0 ? sb == 0 : !mode_form().h8_sb;
   }
-  static int h8_qtype() { return h8_row() ? 111 : 110; }
+  // ARC_H8_D: each value's sign flipped by its index before the rotation (1 / 0). Unset: with a scale for every 256
+  // values, where the f32 reference measured it with the flips; per column they gained nothing on our models
+  bool h8_diag() const {
+    static const int d = env01("ARC_H8_D");
+    return d >= 0 ? d != 0 : !h8_row();
+  }
+  int h8_qtype() const { return h8_row() ? 111 : 110; }
   // H8R rotates a Qwen model's activations as they are before their first rounding: quant_store16 keeps a float copy
   // after the int8 rows of aq_, in the four kernels of build_kernels (rmsnorm_quant, swiglu_quant, gated_norm_quant,
   // attn_gate_quant; not the encoders', whose aq is a buffer of their own). Their int8 rows stay for the GEMMs H8 does
@@ -109,7 +119,7 @@
   size_t h8f_off_ = 0;
   bool h8_float() const {
     static const bool i8 = getenv("ARC_H8_INT") && atoi(getenv("ARC_H8_INT")) != 0;
-    return h8_row() && !i8 && !hp.hc && !hp.gemma && !h8p_;  // (h8p_: from the int8 rows, Inkling's too)
+    return !i8 && !hp.hc && !hp.gemma && !h8p_;  // (h8p_: from the int8 rows, Inkling's too)
   }
   // (q2_init has run: q2mm_ known)
   void h8_init() {
@@ -183,11 +193,7 @@
     for (int r = 0; r < kRoles; ++r)  // (a role's H8 scales: N * K / 256 floats, an eighth of its W8 header at most)
       if (stage_need_h_[r]) stage_hh_[r] = buf(stage_hh_bytes_[r] = stage_need_h_[r] / 8 + 64);
   }
-  cl_kernel h8_kernel(int hb, int src, const char* name) {
-    return kernel("h8", "-DHB=" + std::to_string(hb) + (src ? " -DSRC=" + std::to_string(src) : std::string()), name);
-  }
-  // (H8R: 64 floats x 16 lanes in registers; ARC_H8_D=1: each value's sign flipped by its index first, which gained
-  //  nothing on our models)
+  // (64 floats x 16 lanes in registers)
   // The register file of the H8R rotation kernels (h8r_colmax / h8r_weights / h8r_act, h8r_decode, rmsnorm_h8r): 256
   // registers by default. ARC_H8_GRF=128 (opt-in, 2026-11-17): 128 where a register holds 16 floats (Xe2 / Xe3, the
   // B-series and the B390), twice the threads per core; ocloc bmg / ptl: no spill in any of them at 128 (ptl takes 96).
@@ -205,8 +211,7 @@
     return (e == 128 && !cl_.sg8) || e == -128 ? std::string() : std::string("-cl-intel-256-GRF-per-thread ");
   }
   cl_kernel h8r_kernel(int hb, int src, const char* name, const std::string& extra = std::string()) {
-    static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
-    return kernel("h8", h8_grf() + (d ? "-DH8_D " : "") + "-DHB=" + std::to_string(hb) +
+    return kernel("h8", h8_grf() + (h8_diag() ? "-DH8_D " : "") + "-DHB=" + std::to_string(hb) +
                             (src ? " -DSRC=" + std::to_string(src) : std::string()) + extra, name);
   }
   // H8R: a weight's column scales (N floats), computed once from its decoded form, then the weight rotated in place
@@ -256,8 +261,9 @@
                          ((w.gemm_qtype >= 100 && w.gemm_qtype <= 103) || (!old_set && w.gemm_qtype == GGML_Q8_0 && w8_variant(w.type) == 4));
     return on && w.raw && type_ok && w.type != GGML_IQ1_M && w.type != GGML_IQ1_S && h8_block(w.K) >= 512 && w.N % 16 == 0;
   }
-  void h8r_decode(const GpuWeight& w, cl_mem wq, cl_mem col, int packed = 0) {  // (packed: as h8_prepare's)
-    static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
+  // (packed: as h8_prepare's; col: the column scales it rounds at, or with a scale for every 256 values the buffer it
+  //  writes those to)
+  void h8r_decode(const GpuWeight& w, cl_mem wq, cl_mem col, int packed = 0) {
     // (ARC_H8_DEC_PRIV=1: each lane loads its superblock into registers, as before 2026-11-14; the default stages the
     //  work-group's superblocks in local memory once, B60 prefill plan 13.3, the same values bit for bit)
     static const bool priv = getenv("ARC_H8_DEC_PRIV") && atoi(getenv("ARC_H8_DEC_PRIV")) != 0;
@@ -269,7 +275,9 @@
     const int hb = h8_block(w.K);
     // (tiled IQ3_S rows, ARC_IQ3S_TILE: -DIQ3T, never with H8D_PRIV, whose one-superblock copy cannot hold a pair)
     const bool pv = priv && !w.iq3t;
-    cl_kernel k = kernel("decode", h8_grf() + "-DH8RDEC" + (d ? " -DH8_D" : "") + (pv ? " -DH8D_PRIV" : "") + (w.iq3t ? " -DIQ3T" : "") +
+    const std::string form = std::string(h8_row() ? "" : " -DH8_SB") + (h8_diag() ? " -DH8_D" : "");
+    cl_kernel k = kernel("decode", h8_grf() + "-DH8RDEC" + form + (pv ? " -DH8D_PRIV" : "") +
+                                       (w.iq3t ? " -DIQ3T" : "") +
                                        " -DH8DR=" + std::to_string(rb) + " -DQT=" +
                                        std::to_string(w.type) + " -DHB=" + std::to_string(hb) + " -DSRC=" +
                                        std::to_string(w.gemm_qtype) + (packed ? " -DXW_PACKW_OUT" : "") +
@@ -283,13 +291,13 @@
     launch_bytes((uint64_t)N * (K / 256) * (raw_padded_sb_bytes(w.type) + 256 + w8_hdr_bytes(w.gemm_qtype)));
     run("h8_decode", k, 2, gws, lws);
   }
-  // W8 / Q8_0 weights (wq, wh) into H8 in place, their scales into hh
+  // W8 / Q8_0 weights (wq, wh) into H8 with a scale for every 256 values, in place, the scales into hh
   void h8_weights(const GpuWeight& w, cl_mem wq, cl_mem wh, cl_mem hh) {
     const int hb = h8_block(w.K);
-    cl_kernel k = h8_kernel(hb, w.gemm_qtype, "h8_weights");
-    int N = w.N, K = w.K;
-    set_args(k, 0, wq, wh, hh, N, K);
-    size_t gws[2] = {(size_t)N * (hb / 4), (size_t)(K / hb)}, lws[2] = {(size_t)hb / 4, 1};
+    cl_kernel k = h8r_kernel(hb, w.gemm_qtype, "h8r_weights", " -DROT_BYVAL -DH8_SB");
+    int K = w.K;
+    set_args(k, 0, wq, wh, hh, K);
+    size_t gws[2] = {(size_t)w.N / 16 * 256, (size_t)(K / hb)}, lws[2] = {256, 1};
     run("h8_weights", k, 2, gws, lws);
   }
   // GEMMs in a row on the same input (q / k / v, gate / up, qkv / z) rotate it once (QUEUE 33.3): the caller holds an
@@ -411,10 +419,9 @@
       rmsnorm_quant(x, row_off, w, K, Mp, T, act32);
       return;
     }
-    static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
     // (gemm_xw8's packed order where it will read them, as h8_act writes it: since 2026-11-17, so the 140T preset, whose
     //  GEMMs read the packed order, can take the fused norm; before, ARC_H8_NORM fell back to rmsnorm_quant there)
-    cl_kernel k = kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" +
+    cl_kernel k = kernel("ops", h8_grf() + "-DH8NORM" + (h8_diag() ? " -DH8_D" : "") + act16_defs() + " -DHB=" +
                                     std::to_string(hb) + " -DH8N_K=" + std::to_string(K) +
                                     (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") + xw_wgla_defs(Mp, K) + h8n_form_defs(hb),
                          "rmsnorm_h8r");
@@ -447,8 +454,8 @@
   //  extra: further options, attn_gate_h8r's -DV4R)
   cl_kernel h8_out_kernel(const char* name, int K, int Mp, int role, const std::string& extra = std::string()) {
     XwRole xr(this, role);  // (the input in the order of the GEMM that reads it, as rmsnorm_h8)
-    static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;
-    return kernel("ops", h8_grf() + "-DH8NORM" + (d ? " -DH8_D" : "") + " -DHB=" + std::to_string(h8_block(K)) +
+    return kernel("ops", h8_grf() + "-DH8NORM" + (h8_diag() ? " -DH8_D" : "") + act16_defs() + " -DHB=" +
+                             std::to_string(h8_block(K)) +
                              " -DH8N_K=" + std::to_string(K) + (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") +
                              xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)) + extra, name);
   }
@@ -574,11 +581,11 @@
       run("h8_act", k, 1, gws, lws);
       return;
     }
-    if (h8_fsrc_) throw std::logic_error("h8_act: an f32 source without H8R");
-    cl_kernel k = h8_kernel(hb, 0, "h8_act");
-    set_args(k, 0, aq_, asc_, a32, h8_aq_, h8_asc_, M, KK);
-    size_t gws[3] = {(size_t)hb / 4, (size_t)Mp, (size_t)(K / hb)}, lws[3] = {(size_t)hb / 4, 1, 1};
-    run("h8_act", k, 3, gws, lws);
+    // (a scale for every 256 values: each sub-group a block of its own, no scale over the row to agree on)
+    cl_kernel k = h8r_kernel(hb, 0, "h8r_act", (h8_fsrc_ ? std::string(" -DH8F=0") : h8f_defs_) + " -DH8_SB");
+    set_args(k, 0, src, asc_, a32, h8_aq_, h8_asc_, M, KK);
+    size_t gws[1] = {16 * (size_t)(K / hb) * Mp}, lws[1] = {16 * (size_t)(K / hb <= 32 ? K / hb : 1)};
+    run("h8_act", k, 1, gws, lws);
   }
   // the H8 form of a weight for this GEMM: resident ones converted once, staged ones after each decode (stage_owner_
   // stays the weight, so a layer's next chunks find it converted)
@@ -619,7 +626,7 @@
       }
       return order;
     }
-    if (w.wq) {
+    if (w.wq && !p140_res_) {
       auto it = h8_res_.find(w.own());
       if (it == h8_res_.end()) {
         cl_mem h = buf((size_t)w.N * (w.K / 256) * 4);
@@ -637,10 +644,15 @@
     wq = stage_q_[w.role];
     hh = stage_hh_[w.role];
     if (stage_owner_[w.role] != &w || !stage_h8_[w.role]) {
-      decode_w8(w, wq, stage_h_[w.role]);
-      h8_weights(w, wq, stage_h_[w.role], hh);
+      if (h8_dec_ok(w)) {
+        h8r_decode(w, wq, hh);  // (decode + rotation in one pass, from the first time: no column scales to know)
+      } else {
+        decode_w8(w, wq, stage_h_[w.role]);
+        h8_weights(w, wq, stage_h_[w.role], hh);
+      }
       stage_owner_[w.role] = &w;
       stage_h8_[w.role] = true;
+      stage_packed_[w.role] = 0;
     }
     return 0;
   }
@@ -724,18 +736,29 @@
     //  chunks (pt) too: gemm_xw8 instead of gemm_x8. A shape it does not take: below)
     if (xw_ && (cl_.sg8 || !pt) && xw_matmul(name, wq, hh, Mp, w.N, w.K, C, ldc, c_off, a, pack)) return;
     if (pack) throw std::logic_error(std::string("gemm ") + name + ": packed operands for a shape gemm_xw8 did not take");
+    // (a scale for every 256 values on the wide 8-lane tile where it passed its check, gemm_w8x.cl: xe2/engine_w8x.h)
+    gemm::TileParams wide;
+    const bool w8x = !h8_row() && w8x_shape(h8_qtype(), 0, w.N, w.K, Mp, wide);
     const int cg = pt ? 2 : h8_cg_for(w.N);
-    cl_kernel k = pt ? gemm_kernel(h8_qtype(), false, 1, 2, 32, p140_g128(h8_qtype())) : gemm_kernel(h8_qtype(), false, -1, cg);
+    cl_kernel k = w8x  ? nullptr
+                  : pt ? gemm_kernel(h8_qtype(), 0, 1, 2, 32, p140_g128(h8_qtype()))
+                       : gemm_kernel(h8_qtype(), 0, -1, cg);
     int M = Mp, N = w.N, K = w.K;
     static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 0;
     static const int wgy_max = getenv("ARC_GEMM_WGY") ? atoi(getenv("ARC_GEMM_WGY")) : 8;
-    const int tm = pt ? 32 : gemm_tm();
+    const int tm = w8x ? wide.tm : pt ? 32 : gemm_tm();
     if (Mp % tm || N % 16 || K % 256)
       throw std::runtime_error(std::string("gemm ") + name + ": shape not a multiple of " + std::to_string(tm) + " x 16 x 256");
     const int nsb = K / 256, splits = h8_splits(K, a), rgroup = rg_env > 0 ? rg_env : prompt_rg();
     int wgy = 1;
     while (wgy < wgy_max && (Mp / tm) % (wgy * 2) == 0) wgy *= 2;
     size_t gws[2] = {(size_t)N * (Mp / tm / wgy), (size_t)wgy}, lws[2] = {16 * (size_t)cg, (size_t)wgy};
+    if (w8x) {
+      wide.wgy = wgy;
+      const gemm::TileLaunch L = tile_launch(h8_qtype(), 0, wide, Mp, N);
+      k = L.k;
+      std::copy(L.gws, L.gws + 2, gws), std::copy(L.lws, L.lws + 2, lws);
+    }
     for (int sp = 0; sp < splits; ++sp) {
       int s0 = nsb * sp / splits, s1 = nsb * (sp + 1) / splits, ac = sp == 0 ? a : 1;
       set_args(k, 0, wq, hh, h8_aq_, h8_asc_, absum_, C, M, N, K, ldc, c_off, ac, rgroup, s0, s1);
@@ -743,7 +766,7 @@
          //  rotated int8 activations and theirs, the output; launch_bytes, zero/engine.h)
         const uint64_t kp = (uint64_t)(s1 - s0) * 256, sc = h8_row() ? 4 : (kp / 256) * 4;
         launch_bytes((uint64_t)N * (kp + sc) + (uint64_t)Mp * (kp + sc) + (uint64_t)Mp * N * 4 * (ac ? 2 : 1),
-                     2ull * Mp * N * kp, gemm_on_xmx(h8_qtype(), pt ? 1 : -1));
+                     2ull * Mp * N * kp, w8x || gemm_on_xmx(h8_qtype(), pt ? 1 : -1));
       }
       run(name, k, 2, gws, lws);
     }

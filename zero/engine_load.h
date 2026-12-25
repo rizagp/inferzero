@@ -59,7 +59,8 @@
     if (outch_ < 0) outch_find();  // (ARC_OUTCH=1, zero/engine_outch.h)
     const std::string oc = outch_ < 0 ? std::string() : " -DOUTCH=" + std::to_string(outch_);
     if (head2_) k_rmsnorm_head_ = kernel("ops", head2_defs_, "rmsnorm_quant");  // (the output norm, both passes' rows)
-    k_rmsnorm_ = kernel("ops", (rq256 ? std::string("-cl-intel-256-GRF-per-thread ") : std::string()) + h8f_defs_ + oc,
+    k_rmsnorm_ = kernel("ops", (rq256 ? std::string("-cl-intel-256-GRF-per-thread ") : std::string()) + h8f_defs_ + oc +
+                                   act16_defs(),
                         "rmsnorm_quant");
     if (hp.inkling) {  // (Inkling 2: its own kernels, built as used, zero/engine_inkling.h; quant_rows' k_swiglu_)
       k_swiglu_ = kernel("ops", h8f_defs_, "swiglu_quant");
@@ -73,7 +74,7 @@
       if (!tabs_) tabs_ = buf(tabs.size() * 4, tabs.data());  // (once: a second build_kernels, H8 off, reuses it)
       return;
     }
-    k_swiglu_ = kernel("ops", h8f_defs_, "swiglu_quant");
+    k_swiglu_ = kernel("ops", h8f_defs_ + act16_defs(), "swiglu_quant");
     if (getenv("ARC_CT")) conv_ct_ = std::max(1, atoi(getenv("ARC_CT")));
     {
       const char* g = getenv("ARC_CONV_GRF");
@@ -149,7 +150,7 @@
       qrope_tab_ = buf((size_t)max_chunk * hp.n_rot * 4);  // (n_rot 64: 256 bytes a row, 2 MB at a chunk of 8,192)
     }
     // (the sized prep's heads: the gate read at their size, -DGATE_HD)
-    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() +
+    k_attn_gate_ = kernel("ops", h8f_defs_ + act16_defs() + v4r_opt() +
                                      (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") +
                                      gate, "attn_gate_quant");
     k_gdn_gates_ = kernel("ops", gdn_defs_, "gdn_gates");
@@ -527,6 +528,7 @@
         w->wh = buf(hb);
         decode_w8(*w, w->wq, w->wh);
         h8_res_rot_.erase(w);  // (a fresh, unrotated copy: H8 rotates it at its first use, engine_h8.h)
+        if (const auto it = h8_res_.find(w->own()); it != h8_res_.end()) free_buf(it->second), h8_res_.erase(it);
         room -= (double)(qb + hb);
         w8_part_bytes_ += (double)(qb + hb);
         ++w8_part_n_;

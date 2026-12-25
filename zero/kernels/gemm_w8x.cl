@@ -1,7 +1,9 @@
 // The W8 prompt GEMM on 8-lane XMX in wide tiles (Alchemist; zero/gemm/strategies/tile.h, ARC_GEMM_W8X, 2026-12-25):
 // C[M][ldc] (+)= A * W^T at column offset c_off, for decode_w8's layouts (QTYPE 100..103: int8 weights with an int8
 // scale for each 16 or 32 values, one f32 scale a superblock of 256, with or without mins; QTYPE 8, Q8_0's form: an f32
-// scale for every 32 values) and int8 activations with a scale for every 256 values, or for every 32 (-DACT32).
+// scale for every 32 values) and int8 activations with a scale for every 256 values, or for every 32 (-DACT32), or for
+// every 16 (-DACT32 -DACT16: each half of 32 values a DPAS of its own, as for weights with a scale every 16).
+// QTYPE 110: H8 with a scale for every 256 values on both sides, a superblock's 256 products one integer sum.
 //
 // gemm_x8.cl does the same product in tiles of 16 tokens x 8 columns: each weight word of 8 columns a load of its own
 // (16 for 64 values), each activation row read again for every 8 columns, in two loads. ~13 loads and ~110
@@ -47,8 +49,25 @@
 #define SC32 (QTYPE & 1)
 #define HAS_MIN (QTYPE >= 102)
 #define HDR 10
+#elif QTYPE == 110
+#define F32S 0
+#define H8 1
+#define SC32 1
+#define HAS_MIN 0
+#define HDR 1
+#ifdef ACT32
+#error "gemm_w8x: H8 takes a scale for every 256 activations"
+#endif
 #else
-#error "gemm_w8x: the layouts 100..103 and 8 only"
+#error "gemm_w8x: the layouts 100..103, 8 and 110 only"
+#endif
+#if defined(ACT16) && !defined(ACT32)
+#error "gemm_w8x: -DACT16 with -DACT32"
+#endif
+#if !SC32 || defined(ACT16)  // (the sums of 16 products apart)
+#define SUM16 1
+#else
+#define SUM16 0
 #endif
 #if defined(W8X_DPASW) && W8X_WGX % 2
 #error "W8X_DPASW: an even W8X_WGX"
@@ -128,7 +147,7 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
     // (the chunks not unrolled: one chunk's operands live at a time)
 #pragma unroll 1
     for (int j = 0; j < 4; ++j) {
-#if !F32S
+#if !F32S && !defined(H8)
       // this chunk's int8 scales (and mins): a word a column, a byte for every 16 values; per 32, bytes 0 and 2
       uint hsc[NH];
 #pragma unroll
@@ -169,7 +188,15 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
       }
 #pragma unroll
       for (int f = 1; f >= 0; --f) {  // (the chunk's values 32..63, then 0..31: gemm.cl's order of its f32 sums)
-#ifdef ACT32
+#ifdef ACT16
+        float av[TG], av1[TG];  // (values 0..15 and 16..31 of the 32)
+#pragma unroll
+        for (int t = 0; t < TG; ++t) {
+          __global const uint* sp = (__global const uint*)(asc + ((size_t)s * 16 + 4 * j + 2 * f) * M + m0 + 8 * t);
+          av[t] = as_float(intel_sub_group_block_read(sp));
+          av1[t] = as_float(intel_sub_group_block_read(sp + M));
+        }
+#elif defined(ACT32)
         float av[TG];
 #pragma unroll
         for (int t = 0; t < TG; ++t)
@@ -200,11 +227,13 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
                               : as_int8((uint8)(q0.s0, q0.s2, q0.s4, q0.s6, q1.s0, q1.s2, q1.s4, q1.s6));
 #if F32S
             const float d32 = as_float(hh ? ds.s1 : ds.s0);
-#else
+#elif !defined(H8)
             const short sc0 = f ? SBYTE(hsc[h], 2) : SBYTE(hsc[h], 0);
 #endif
 #if !SC32
             const short sc1 = f ? SBYTE(hsc[h], 3) : SBYTE(hsc[h], 1);
+#elif SUM16 && !F32S
+            const short sc1 = sc0;
 #endif
 #if HAS_MIN && defined(ACT32)
             const short mn0 = f ? UBYTE(hmn[h], 2) : UBYTE(hmn[h], 0), mn1 = f ? UBYTE(hmn[h], 3) : UBYTE(hmn[h], 1);
@@ -212,7 +241,10 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
 #pragma unroll
             for (int t = 0; t < TG; ++t) {
               const w8x_a a = f ? ah[t] : al[t];
-#if SC32
+#if defined(H8)
+              const int8 x0 = W8X_MAD(a, b);
+#define W8X_P(p) x0.s##p
+#elif !SUM16
               const int8 x0 = W8X_MAD(a, b);
 #define W8X_P(p) (x0.s##p * sc0)
 #else
@@ -221,7 +253,15 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
               const int8 x1 = W8X_MAD(a, (int8)(0, 0, 0, 0, b.s4, b.s5, b.s6, b.s7));
 #define W8X_P(p) (x0.s##p * sc0 + x1.s##p * sc1)
 #endif
-#if F32S && defined(ACT32)
+#if F32S && defined(ACT16)
+#define W8X_ADD(p)                                           \
+  res[t][h].s##p = fma(BCAST(av[t], p) * d32, (float)x0.s##p, \
+                       fma(BCAST(av1[t], p) * d32, (float)x1.s##p, res[t][h].s##p));
+#elif defined(ACT16)
+#define W8X_ADD(p)                                                   \
+  sum[t][h].s##p = fma(BCAST(av[t], p), (float)(x0.s##p * sc0),      \
+                       fma(BCAST(av1[t], p), (float)(x1.s##p * sc1), sum[t][h].s##p));
+#elif F32S && defined(ACT32)
 #define W8X_ADD(p) res[t][h].s##p = fma(BCAST(av[t], p) * d32, (float)x0.s##p, res[t][h].s##p);
 #elif F32S
 #define W8X_ADD(p) sum[t][h].s##p = fma(d32, (float)x0.s##p, sum[t][h].s##p);
@@ -231,7 +271,12 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
 #define W8X_ADD(p) sum[t][h].s##p += W8X_P(p);
 #endif
               EACH8(W8X_ADD)
-#if HAS_MIN && defined(ACT32)
+#if HAS_MIN && defined(ACT16)
+#define W8X_MIN(p)                                                       \
+  smn[t][h].s##p = fma(BCAST(av[t], p), (float)(BCAST(b0[t], p) * mn0),  \
+                       fma(BCAST(av1[t], p), (float)(BCAST(b1[t], p) * mn1), smn[t][h].s##p));
+              EACH8(W8X_MIN)
+#elif HAS_MIN && defined(ACT32)
 #define W8X_MIN(p) \
   smn[t][h].s##p = fma(BCAST(av[t], p), (float)(BCAST(b0[t], p) * mn0 + BCAST(b1[t], p) * mn1), smn[t][h].s##p);
               EACH8(W8X_MIN)
@@ -281,7 +326,11 @@ __kernel void gemm_w8x(__global const uint* restrict wq, __global const uint* re
 #elif !F32S
 #pragma unroll
     for (int c = 0; c < W8X_NC; ++c) {
+#ifdef H8  // (one word a column)
+      const uint2 x = intel_sub_group_block_read2(whp + ((size_t)c * nsb + s) * HDR * LS);
+#else
       const uint4 x = intel_sub_group_block_read4(whp + ((size_t)c * nsb + s) * HDR * LS);
+#endif
 #pragma unroll
       for (int hh = 0; hh < 2; ++hh) {
         const int h = 2 * c + hh;

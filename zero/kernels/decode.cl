@@ -1007,7 +1007,11 @@ __kernel void decode_w8_sb(__global const uchar* raw, int N, int K, __global con
 #define H8TP (HB / 4 + 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void h8r_decode(__global const uchar* raw, int N, int K, __global const uint* tabs, __global uint* wq,
+#ifdef H8_SB  // (a scale for every 256 values, made here: h8.cl's h8r_weights)
+                         __global float* restrict col
+#else
                          __global const float* restrict col
+#endif
 #ifdef WRES  // (the rounding's residual in wq's layout, then its N column scales)
                          , __global uint* wq2
 #endif
@@ -1106,13 +1110,19 @@ __kernel void h8r_decode(__global const uchar* raw, int N, int K, __global const
 #pragma unroll
       for (int b = 0; b < 4; ++b) {
         const float x = dq * (float)(char)(w[k] >> (8 * b)) - off;
-        v[32 * h + 4 * k + b] = rot_sign(x, H8NV * l + 32 * h + 4 * k + b);
+        v[32 * h + 4 * k + b] = x;
       }
     }
   }
+  rot_signs(v);
   rot_block(v);
+#ifdef H8_SB
+  const float am = rot_sb_amax(v), iv = am > 0.0f ? 127.0f / am : 0.0f;
+  if (l % ROT_SBL == 0) col[((size_t)g * nsb + s) * 16 + c] = rot_scale(am);
+#else
   const float cs = col[g * 16 + c];
   const float iv = cs > 0.0f ? 1.0f / (cs * sqrt((float)HB)) : 0.0f;
+#endif
 #pragma unroll
   for (int i = 0; i < H8WPL; ++i) tout[c * H8TP + H8WPL * l + i] = rot_pack(v + 4 * i, iv);
 #ifdef WRES

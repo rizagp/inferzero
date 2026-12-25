@@ -58,7 +58,7 @@
         }
       }
     }
-    asc_ = buf(M * (maxK / 32) * 4 * (q2mm_ ? 2 : 1));
+    asc_ = buf(M * (maxK / (act16_ ? 16 : 32)) * 4 * (q2mm_ ? 2 : 1));
     if (hp.moe) asct_ = buf(M * (hp.n_embd / 32) * 4);
     absum_ = buf(M * (maxK / 16) * 2 * (q2mm_ ? 2 : 1));
     if (head2_) {  // (16 rows, the norm's row stride, of each pass)

@@ -94,11 +94,15 @@ positions (the top token without near-ties; "sim": the CPU reference with that r
 | ... without the FFN's down product (`ARC_H8_PARTS=1`) | 0.0096, 96.8 % | 0.0083, 98.0 % | both, the same | none: no better on prose, slower |
 | ... on gate and up only (`ARC_H8_PARTS=2`) | 0.0067, 97.4 % | 0.0069, 98.1 % | both, the same | none alone: prose misses 98 % |
 | ... on gate and up only, the head on two passes (`ARC_HEAD_Q2=1` too) | 0.0060, 98.3 % (sim) | 0.0068, 98.9 % (sim) | - | **1**, once a card reads 98 % |
-| ... with a scale per 256 values, weights and activations (the narrow tile, `ARC_H8_SB=1`) | 0.0112, 96.5 % (sim 0.0066, 97.5 %) | 0.0096, 98.4 % | A770 | none: the card does not give what was simulated |
+| ... with a scale per 256 values, weights and activations (the narrow tile, `ARC_H8_SB=1`) | 0.0112, 96.5 % (sim 0.0066, 97.5 %) | 0.0096, 98.4 % | A770 | none: the card does not give what was simulated (its kernels then rotated int8 rows, without the signs; rewritten since) |
+| ... with a scale per 256 values there and one per 16 activations elsewhere, one pass (`ARC_FN_PRECISE=1 ARC_HEAD_Q2=0 ARC_H8_SB=1 ARC_ACT16=1`) | 0.0041, 98.2 % (sim) | 0.0038, 99.2 % (sim) | - | 1's candidate: built, no card has run it |
+| the same, the head on two passes (without `ARC_HEAD_Q2=0`) | 0.0036, 98.7 % (sim) | 0.0033, 99.5 % (sim) | - | 1's candidate if prose misses 98 % |
+| ... on gate and up with one scale a row, one per 16 activations elsewhere (`ARC_FN_PRECISE=1 ARC_HEAD_Q2=0 ARC_ACT16=1`) | 0.0056, 98.0 % (sim) | 0.0080, 99.0 % (sim) | - | none yet: at the limit on prose |
 | ... with exact weights | 0.0070, 97.5 % (sim) | - | - | none |
 | ... with weights and activations in two planes | 0.0027, 99.1 % (sim) | - | - | 1's next candidate (`ARC_H8_W2=2`, Qwen4's only today) |
 | ... with exact activations | 0.0085, 96.9 % (sim) | - | - | none: less gained than by the weights |
 | No H8, q and K rotated (`ARC_H8=0 ARC_140T=0`) | 0.0059, 97.8 % (sim) | 0.0066, 98.3 % | A770 | none: prose misses 98 %, slower than 1 |
+| No H8, q and K rotated, a scale per 16 activations (`ARC_H8=0 ARC_140T=0 ARC_ACT16=1`) | 0.0040, 98.8 % (sim) | 0.0077, 98.8 % (sim) | - | 1's fallback |
 | No H8, q and K rotated, the head on two passes | 0.0048, 98.4 % (sim) | - | - | 1's fallback |
 | No H8, two passes, q and K not rotated (`ARC_NB_Q2=1`) | 480: 0.0091, 99.4 % | 0.0078, 98.7 % | both | 1's last fallback: all products twice |
 | No H8, float attention (`ARC_NB_FLOAT=1`) | 480: 0.0067, 97.2 % | 0.0086, 97.9 % | A770 | none: f16 cache, misses 98 % |

@@ -1050,6 +1050,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     h8_dp4a_ = !p140_ && !h8_auto_ && h8_dp4a_wanted();  // (every prompt chunk on iGPUs without XMX: engine_xe2.h)
     h8p_ = !p140_ && !h8_auto_ && h8p_wanted();  // (ARC_H8_DENSE, some products of a MoE model: engine_xe2.h)
     h8_init();  // (H8 prompt GEMMs, ARC_H8=1: zero/engine_h8.h; after q2_init, before alloc_buffers)
+    act16_init();  // (a prompt chunk's activation scales, ARC_ACT16: zero/gemm/act16.h)
     p140_ = p140_ && h8_;
     h8p_ = h8p_ && h8_;
     if (!opt.dry) build_kernels();
@@ -2382,7 +2383,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // (and a weight such a group may hold: not one in host memory, whose GEMV runs in row pieces so that no launch reads
   //  over PCIe for long (#99), nor one with ARC_OUTCH's column, whose add reads the product's output)
   static bool group_w(const GpuWeight& w) { return !w.host && !w.outch; }
-  void matmul(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32,
+  void matmul(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, int act32,
               const std::source_location plan_loc = std::source_location::current()) {
     const PlanScope plan_scope(this, &w, plan_loc);  // (ARC_GEMM_PLAN=1: this weight's type and memory, and its caller)
     // (the output head with a logit softcap: the cap applies to the sum of both passes, not to each; the head GEMVs
@@ -2436,7 +2437,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // One pass of a dense matrix: the planner's pick (plan_dense, zero/gemm/layer.h: today's tests, in today's order) run
   // by its route's function, with the shared layer off and on alike. Each route function sets its GemmRouteScope: the
   // layer's route and its spill record, nothing with the layer off
-  void matmul1(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32) {
+  void matmul1(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, int act32) {
     gemm::Plan p = plan_dense(w, Mp, acc, act32);
     // (a route below the model's accuracy class never runs; the drafter's and the encoders' own products have none)
     if (!q2_off_ && !gemm::accuracy_ok(accuracy_model(), acc_need_, p.route == gemm::Route::H8, q2mm_ ? 2 : 1))
@@ -2535,8 +2536,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     return (uint64_t)splits * nq * (hd + 2) * 4 + (uint64_t)nq * hd * 4;
   }
 
-  // Activation layout for a GEMM input: per-32 scales for sensitive inputs, the single-token GEMV, or on request.
-  int act32_for(bool sensitive) const { return (cur_T_ <= 8 || sensitive || opt.act32_all) ? 1 : 0; }
+  // Activation layout for a GEMM input: per-32 scales (1) for sensitive inputs, the single-token GEMV, or on request;
+  // 0: per 256; 2: per 16, a prompt chunk's with ARC_ACT16 (zero/gemm/act16.h)
+  int act32_for(bool sensitive) const {
+    if (act16_ && cur_T_ > 8) return 2;
+    return (cur_T_ <= 8 || sensitive || opt.act32_all) ? 1 : 0;
+  }
 
   void rmsnorm_quant(cl_mem x, int row_off, cl_mem w, int K, int Mp, int T, int act32,
                      const std::source_location plan_loc = std::source_location::current()) {
@@ -3004,6 +3009,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "npu/engine_npu.h"  // (the NPU experiment: a share of the Qwen FFN's gate / up on the NPU, ARC_NPU=1)
 
 #include "xe2/engine_w8x.h"  // (the W8 prompt tile on 8-lane XMX in wide tiles, ARC_GEMM_W8X)
+#include "gemm/act16.h"  // (a prompt chunk's activations with a scale for every 16 values, ARC_ACT16)
 #include "xe2/engine_moe_xw.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
 #include "xe2/engine_ink_x.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
 #include "engine_moe.h"  // (Mixture-of-experts FFN (qwen35moe, Flash Next, Gemma 4 26B))
@@ -3054,14 +3060,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const HeadTwoPass both(*this, two);
     const cl_kernel kn = two ? k_rmsnorm_head_ : k_rmsnorm_;
     float eps = hp.eps;
-    int E = hp.n_embd, M = 16, nn = n, wh = hout ? 1 : 0, a32 = 1;
+    int E = hp.n_embd, M = 16, nn = n, wh = hout ? 1 : 0, a32 = act32_for(true);
     set_args(kn, 0, x_, r0, normw, E, M, nn, eps, aq_, asc_, absum_, hout ? hout : big_, wh, a32);
     size_t gws[2] = {256, (size_t)n}, lws[2] = {256, 1};
     // (--prof's bytes, as rmsnorm_quant's: the rows and the norm weight read, the int8 rows, per-32 scales and per-16
     //  sums written, and the f32 rows to hout when asked)
-    launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
+    const int scb = E / (a32 == 2 ? 16 : 32) * 4;
+    launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 +
+                 (uint64_t)n * (E + scb + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
     run("rmsnorm_quant", kn, 2, gws, lws);
-    linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+    linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, a32);
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;
   }

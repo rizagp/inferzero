@@ -44,13 +44,16 @@ bool gemm_grf128() const {
 //   pvc (the Max): the B-series' forms, 102 96-146, 102 -DACT32 156-201, 14 25-62, 100 17-58; the tiles 14 101, 100 94
 // Fit at 128 on all five: 8, 12, 13, 101, 103, 110, 111, and with -DACT32 14 and 100 too; the tiles 8 and 101 (the
 // tiles of the layouts with mins are DP4a only). A layout not checked, or a kind not listed: false, so 256.
+// act32 2 (-DACT32 -DACT16, a scale every 16 activations; one or four column groups): 8, 100 and 101 fit on
+// bmg-g21 / bmg-g31 / lnl-m / ptl-h, 102 and 103 spill 5,120 and 4,864 bytes on bmg-g21 (2026-12-25)
 // (the tiles of 8 on the B-series: a Windows driver spills them 4,544 bytes a thread at 128 where ocloc 26.40 gives 0,
 //  and they are faster there all the same: at 128 again since 2026-12-16, gemm::moe_tiles_spill_ok)
-bool xmx_fits128(int qtype, bool act32, bool tiles = false) const {
+bool xmx_fits128(int qtype, int act32, bool tiles = false) const {
   const auto in = [qtype](std::initializer_list<int> l) { for (int u : l) if (u == qtype) return true; return false; };
   switch (gemm_kind()) {
     case gemm::Kind::Xe2HPG: case gemm::Kind::Xe2LPG: case gemm::Kind::Xe3LPG: case gemm::Kind::XeHPC:
       if (tiles) return in({GGML_Q8_0, 101});
+      if (act32 == 2) return gemm_kind() != gemm::Kind::XeHPC && in({GGML_Q8_0, 100, 101});
       if (gemm_kind() == gemm::Kind::Xe3LPG) return in({GGML_Q8_0, 12, 13, 14, 100, 101, 102, 103, 110, 111});
       return in({GGML_Q8_0, 12, 13, 101, 103, 110, 111}) || (act32 && in({14, 100}));
     default: return false;
@@ -82,8 +85,9 @@ struct GemmRouteScope {
   GemmRouteScope& operator=(const GemmRouteScope&) = delete;
 };
 
-// A dense layer's matrix: C[:, c_off..] (+)= x * w^T over Mp rows (today's matmul, its arguments unchanged)
-void linear(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32,
+// A dense layer's matrix: C[:, c_off..] (+)= x * w^T over Mp rows (today's matmul). act32: the scales of the rows in
+// aq_, as act32_for gave them to the kernel that quantized them (0 / 1 / 2: every 256 / 32 / 16 values)
+void linear(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, int act32,
             const std::source_location from = std::source_location::current()) {
   if (C == logits_) ++logits_gen_;  // (a head's rows: a compacted row's full one is read only while unchanged)
   if (!gemm_shared()) {
@@ -216,7 +220,7 @@ bool gemm_said_ = false;
 // Phase 2's second part: the route's parameters too (gemm::GemvParams / GemvMtParams / TileParams), by today's rules
 // moved here from the route functions unchanged (acc: the product's epilogue, 2 the fused SwiGLU). H8 keeps its own
 // (h8_matmul), the f16 GEMM its own (x16_matmul)
-gemm::Plan plan_dense(const GpuWeight& w, int Mp, int acc, bool act32) const {
+gemm::Plan plan_dense(const GpuWeight& w, int Mp, int acc, int act32) const {
   gemm::Plan p;
   p.shape = gemm::shape_of(cur_T_);
   // (a matrix in host memory the CPU computes, ARC_HOST_CPU=1: picked first, as mm_gemv tried it first, and before

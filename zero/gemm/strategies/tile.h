@@ -20,7 +20,7 @@ int tile_cg_for(int N) const {
 
 // A chunk's W8 tile: the 140T preset's forms where it takes the GEMM (p140_take), else the GPU's default; the tile's
 // tokens, column groups, split-K pieces, token tiles a work-group and the row sweep. act32: the activations in f32
-void plan_tile(const GpuWeight& w, int Mp, int acc, bool act32, gemm::TileParams& t) const {
+void plan_tile(const GpuWeight& w, int Mp, int acc, int act32, gemm::TileParams& t) const {
   // (the 140T preset: XMX with 32 tokens, 2 column groups and 128 registers for H8R, 256 for the other layouts (p140_g128) where it takes the GEMM, else the DP4a
   //  default: 16 tokens, 256 registers, one column group)
   const bool pt = p140_take(w, Mp);
@@ -51,8 +51,10 @@ void plan_tile(const GpuWeight& w, int Mp, int acc, bool act32, gemm::TileParams
   const int nsb = w.K / 256;
   t.splits = acc != 2 && w.K > 8192 && sk_sb > 0 ? (nsb + sk_sb - 1) / sk_sb : 1;
   t.rgroup = rg_env > 0 ? rg_env : gd.tile_rgroup;
-  // (the wide 8-lane XMX tile where it passed its check for this layout: zero/xe2/engine_w8x.h)
-  if (!pt) w8x_shape(w.gemm_qtype, act32, w.N, w.K, Mp, t);
+  // (the wide 8-lane XMX tile where it passed its check for this layout: zero/xe2/engine_w8x.h. The preset's chunks
+  //  too: gemm_x8, theirs otherwise, gives the same results 1.7x slower than DP4a on an A770. It has no form for a
+  //  scale every 16 values: DP4a then)
+  if (!w8x_shape(w.gemm_qtype, act32, w.N, w.K, Mp, t) && pt && act32 == 2) t.form = 0, t.cg = 1, t.tm = 16;
   t.wgy = 1;
   if (t.tm > 0 && Mp % t.tm == 0)  // (a shape the tile does not cover: mm_tile throws before any launch)
     while (t.wgy < wgy_max && (Mp / t.tm) % (t.wgy * 2) == 0) t.wgy *= 2;
@@ -91,7 +93,7 @@ bool hc_down_grf128() const {
 }
 // A tile's kernel and grid for a product of Mp tokens and N columns. xmx: gemm_kernel's, for the default form; dn128:
 // hc_down_grf128's build
-gemm::TileLaunch tile_launch(int qtype, bool act32, const gemm::TileParams& t, int Mp, int N, int xmx = -1,
+gemm::TileLaunch tile_launch(int qtype, int act32, const gemm::TileParams& t, int Mp, int N, int xmx = -1,
                              bool dn128 = false) {
   gemm::TileLaunch L;
   const size_t rows = Mp / t.tm / t.wgy;
@@ -115,17 +117,17 @@ gemm::TileLaunch tile_launch(int qtype, bool act32, const gemm::TileParams& t, i
 // decoded into the role's staging buffers unless resident
 // (t: the plan's values, plan_tile in zero/gemm/layer.h)
 void mm_tile(const char* name, const GpuWeight& w, const gemm::TileParams& t, int Mp, cl_mem C, int ldc, int c_off,
-             int acc, bool act32) {
+             int acc, int act32) {
   int a = acc;
   const GemmRouteScope rs(*this, gemm::Route::Tile);  // (its W8 form's decode too; X16 below in a scope of its own)
   cl_mem wq, wh;
   w8_form(name, w, wq, wh);
-  if (x16_) {  // (zero/xe2/engine_xe2.h)
+  if (x16_ && act32 != 2) {  // (zero/xe2/engine_xe2.h; no form for a scale every 16 values)
     const GemmRouteScope rx(*this, gemm::Route::X16);
     if (x16_matmul(name, w, wq, wh, Mp, C, ldc, c_off, a, act32)) return;
   }
   const int tm = t.tm;
-  const bool on_xmx = t.form == 2 || gemm_on_xmx(w.gemm_qtype, t.form);
+  const bool on_xmx = t.form == 2 || (!act16_dp4a(act32) && gemm_on_xmx(w.gemm_qtype, t.form));
   const bool dn128 = hc_down_grf128() && !strcmp(name, "hc_down") && t.form != 1 && !on_xmx;
   int M = Mp, N = w.N, K = w.K;
   // (the grid covers whole 16-column groups and tm-token tiles: other shapes would leave rows or columns out)

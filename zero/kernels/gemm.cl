@@ -10,6 +10,9 @@
 //   W8 (100..103): int8 q + per-16 int8 scales (+ per-16 mins), decoded just in time from any GGUF type.
 //     100 = per-16 scales, 101 = per-32 scales, 102 = per-16 scales + mins, 103 = per-32 scales + mins
 // Activations: aq [M][K] int8; asc [K/256][M] f32 (or [K/32][M] with -DACT32); absum [K/16][M] int16.
+// -DACT16 (with -DACT32, dense tiles only; ARC_ACT16, zero/gemm/act16.h): an activation scale for every 16 values,
+// asc [K/16][M]: each 64-value chunk's four sums of 16 products apart, each times its own two scales, added from the
+// last to the first.
 // accumulate: 0 = store, 1 = add to C, 2 = C = silu(C) * result (fused SwiGLU).
 //
 // -DMOE_TILES (mixture-of-experts prompt chunks, -DACT32 only): W holds the decoded experts [e0, e1) stacked
@@ -117,6 +120,16 @@
 #error "unsupported QTYPE"
 #endif
 
+#if defined(ACT16) && (!defined(ACT32) || defined(MOE_TILES) || defined(H8))
+#error "ACT16: with -DACT32, the dense tile, not H8"
+#endif
+// (a chunk's sums apart for every 16 values: the weights' scales or the activations' ask for it)
+#if !SC32 || defined(ACT16)
+#define SUM16 1
+#else
+#define SUM16 0
+#endif
+
 #ifndef TP  // tokens per step of the dot-product loop (divides TM)
 #if defined(W8) && HAS_MIN && !defined(W8M_TP_KEEP)
 // (the layouts with mins, 102 / 103, carry the min sums too (tmn[TM], the per-16 activation sums): at TP 16 103 spilled
@@ -128,7 +141,7 @@
 //  128 / 97 on arl-h at 256 registers, TP 2 none (ocloc 26.40, 2026-12-09); the same sums, bit for bit)
 #if defined(MOE_TILES)
 #define TP 2
-#elif SC32
+#elif !SUM16
 #define TP 8
 #elif defined(ACT32)
 #define TP 4
@@ -136,7 +149,8 @@
 #define TP 8
 #endif
 #elif defined(W8)
-#define TP (SC32 && TM >= 16 ? 16 : 8)  // 27B prompt GEMM, IQ3: TP 16 +3-7 % vs one token at a time; 8 for 4 scales (16 spills)
+// (27B prompt GEMM, IQ3: TP 16 +3-7 % vs one token at a time; 8 for 4 scales (16 spills))
+#define TP (!SUM16 && TM >= 16 ? 16 : 8)
 #else
 #define TP 1  // native types: Q8_0 is already scheduled well, the K types spill with TP > 1
 #endif
@@ -691,6 +705,16 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       __global const float* asc = ascp[pl];
 #endif
 #ifdef ACT32
+#ifdef ACT16
+      // per-16 activation scales (lane = token)
+      float a16[4][TMV];
+#pragma unroll
+      for (int k = 0; k < 4; ++k)
+#pragma unroll
+        for (int v = 0; v < TMV; ++v)
+          a16[k][v] = as_float(intel_sub_group_block_read(
+              (__global const uint*)(asc + ((size_t)s * 16 + 4 * j + k) * M + m0 + 16 * v)));
+#else
       // per-32 activation scales (lane = token) and, for min types, per-16 activation sums
       float avl[TMV], avh[TMV];
 #pragma unroll
@@ -703,6 +727,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         avh[v] = as_float(intel_sub_group_block_read((__global const uint*)(asc + ((size_t)s * 8 + 2 * j + 1) * M + m0 + 16 * v)));
 #endif
       }
+#endif
 #if HAS_MIN
       // per-16 activation sums as int (shuffling 16-bit values is emulated and slow)
       int b0[TMV], b1[TMV], b2[TMV], b3[TMV];
@@ -724,7 +749,15 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #endif
 #endif
 
-#if QTYPE == Q8_M
+#if QTYPE == Q8_M && defined(ACT16)
+      // (each token's activation sums over the chunk's four 16-blocks)
+      int b16[4][TMV];
+#pragma unroll
+      for (int k = 0; k < 4; ++k)
+#pragma unroll
+        for (int v = 0; v < TMV; ++v)
+          b16[k][v] = (short)intel_sub_group_block_read_us(absum + ((size_t)s * 16 + 4 * j + k) * M + m0 + 16 * v);
+#elif QTYPE == Q8_M
       // (each token's activation sum over the 32-blocks 2j and 2j + 1, from the per-16 sums)
       int bl[TMV], bh[TMV];
 #pragma unroll
@@ -744,7 +777,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #ifdef XMX
 #if defined(H8R)
       // (the sums stay in the DPAS accumulators)
-#elif SC32
+#elif !SUM16
       int c0[TP], c1[TP];
 #else
       int c0[TP], c1[TP], c2[TP], c3[TP];
@@ -808,7 +841,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #if defined(H8R)
         xacc[mg / 8] = XMADA(ah, ((uint8)(hi[0], hi[1], hi[2], hi[3], hi[4], hi[5], hi[6], hi[7])),
                              XMADA(al, ((uint8)(lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7])), xacc[mg / 8]));
-#elif SC32
+#elif !SUM16
         const int8 r0 = XMAD(al, ((uint8)(lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7])));
         const int8 r1 = XMAD(ah, ((uint8)(hi[0], hi[1], hi[2], hi[3], hi[4], hi[5], hi[6], hi[7])));
         XUNPACK(r0, c0)
@@ -838,7 +871,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         aw[p] = intel_sub_group_block_read((__global const uint*)(ap + (size_t)m * K + s * 256 + j * 64));
 #endif
       }
-#if SC32
+#if !SUM16
       int c0[TP], c1[TP];
 #pragma unroll
       for (int p = 0; p < TP; ++p) c0[p] = c1[p] = 0;
@@ -868,6 +901,37 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
 #pragma unroll
       for (int p = 0; p < TP; ++p) {
         const int m = mg + p;
+#ifdef ACT16
+        const float a0 = BCAST(a16[0][m / 16], m % 16), a1 = BCAST(a16[1][m / 16], m % 16);
+        const float a2 = BCAST(a16[2][m / 16], m % 16), a3 = BCAST(a16[3][m / 16], m % 16);
+#if QTYPE == Q8_M
+        const float t0 = fma(dlo, (float)c0[p], m8[2 * j] * (float)BCAST(b16[0][m / 16], m % 16));
+        const float t1 = fma(dlo, (float)c1[p], m8[2 * j] * (float)BCAST(b16[1][m / 16], m % 16));
+        const float t2 = fma(dhi, (float)c2[p], m8[2 * j + 1] * (float)BCAST(b16[2][m / 16], m % 16));
+        const float t3 = fma(dhi, (float)c3[p], m8[2 * j + 1] * (float)BCAST(b16[3][m / 16], m % 16));
+        res[m] = fma(a0, t0, fma(a1, t1, fma(a2, t2, fma(a3, t3, res[m]))));
+#elif F32S
+#if QTYPE == Q8_0
+        const float dq0 = dlo, dq1 = dlo, dq2 = dhi, dq3 = dhi;
+#endif
+        res[m] = fma(a0 * dq0, (float)c0[p], fma(a1 * dq1, (float)c1[p],
+                 fma(a2 * dq2, (float)c2[p], fma(a3 * dq3, (float)c3[p], res[m]))));
+#else
+#if SC32  // (a scale every 32 values: the first of each pair)
+        const int sh0 = sc0, sh1 = sc0, sh2 = sc2, sh3 = sc2;
+#else
+        const int sh0 = sc0, sh1 = sc1, sh2 = sc2, sh3 = sc3;
+#endif
+        tq[m] = fma(a0, (float)MULS(c0[p], sh0), fma(a1, (float)MULS(c1[p], sh1),
+                fma(a2, (float)MULS(c2[p], sh2), fma(a3, (float)MULS(c3[p], sh3), tq[m]))));
+#if HAS_MIN
+        tmn[m] = fma(a0, (float)MULMIN(BCAST(b0[m / 16], m % 16), mn0),
+                 fma(a1, (float)MULMIN(BCAST(b1[m / 16], m % 16), mn1),
+                 fma(a2, (float)MULMIN(BCAST(b2[m / 16], m % 16), mn2),
+                 fma(a3, (float)MULMIN(BCAST(b3[m / 16], m % 16), mn3), tmn[m]))));
+#endif
+#endif
+#else  // (not ACT16)
 #if SC32
         const int acc0 = c0[p], acc1 = c1[p];
 #if QTYPE == Q8_0
@@ -922,6 +986,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
         isum[m] += plo + phi;
 #endif
 #endif
+#endif  // ACT16
       }
 #endif  // !(H8R && XMX)
       }

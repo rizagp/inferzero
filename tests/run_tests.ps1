@@ -367,17 +367,40 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
         ($same -and $said -notmatch "prompt tile \(ARC_GEMM_W8X\):") "ARC_GEMM_W8X=0 and 1"
       Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
     }
+    # (the same with the finer scales, whose forms the start checks compare layout by layout: every 16 activations off
+    #  H8, every 256 values in H8, and the wide tile taking the products of both)
+    foreach ($q in @("Q8_0", "Q6_K", "Q4_K", "IQ3_S")) {
+      Run-Exe .\bin\make_tiny_nanbeige.exe @("$tiny.v", "--mats-type", $q) | Out-Null
+      $env:ARC_XMX_TRY = "2"; $env:ARC_ACT16 = "1"; $env:ARC_H8 = "1"; $env:ARC_H8_SB = "1"; $env:ARC_H8_PARTS = "2"
+      $said = ""
+      foreach ($v in @("0", "1")) {
+        $env:ARC_GEMM_W8X = $v
+        $said = Run-Exe .\bin\runz.exe @("$tiny.v", "--tokens", $tids, "--n", "8", "--dump-logits", "$tiny.l$v")
+      }
+      Remove-Item Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY, Env:ARC_ACT16, Env:ARC_H8_SB, Env:ARC_H8_PARTS
+      $env:ARC_H8 = "0"
+      $same = (Test-Path "$tiny.l0") -and (Test-Path "$tiny.l1") -and
+        (Get-FileHash "$tiny.l0").Hash -eq (Get-FileHash "$tiny.l1").Hash
+      Check "tiny Nanbeige4.3, ${q}: the wide tile with a scale every 16 and 256 values, bit for bit" `
+        ($same -and $said -notmatch "prompt tile \(ARC_GEMM_W8X\):") "ARC_GEMM_W8X=0 and 1"
+      Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
+    }
     foreach ($f in @(@("the default", @{}), @("no H8", @{ ARC_140T = "0"; ARC_H8 = "0" }),
                      @("no rotation", @{ ARC_KV_QK8R = "0" }), @("H8", @{ ARC_H8 = "1" }),
                      @("the precise mode", @{ ARC_FN_PRECISE = "1" }),
                      @("the precise mode with H8", @{ ARC_FN_PRECISE = "1"; ARC_H8 = "1" }),
                      @("H8 but for down", @{ ARC_H8 = "1"; ARC_H8_PARTS = "1" }),
+                     @("H8 with a scale every 256", @{ ARC_H8 = "1"; ARC_H8_SB = "1" }),
+                     @("scales per 16, no H8", @{ ARC_140T = "0"; ARC_H8 = "0"; ARC_ACT16 = "1" }),
+                     @("scales per 16, H8 on gate and up", @{ ARC_H8 = "1"; ARC_H8_PARTS = "2"; ARC_ACT16 = "1" }),
+                     @("scales per 16, gate and up per 256",
+                       @{ ARC_H8 = "1"; ARC_H8_PARTS = "2"; ARC_H8_SB = "1"; ARC_ACT16 = "1" }),
                      @("products apart", @{ ARC_140T = "0"; ARC_H8 = "0"; ARC_DENSE_FOLD = "0" }),
                      @("float attention", @{ ARC_NB_FLOAT = "1" }),
                      @("two passes", @{ ARC_NB_Q2 = "1" }),
                      @("float attention, two passes", @{ ARC_NB_FLOAT = "1"; ARC_NB_Q2 = "1" }))) {
       Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_140T, `
-        Env:ARC_FN_PRECISE, Env:ARC_H8_PARTS `
+        Env:ARC_FN_PRECISE, Env:ARC_H8_PARTS, Env:ARC_H8_SB, Env:ARC_ACT16 `
         -ErrorAction SilentlyContinue
       foreach ($e in $f[1].GetEnumerator()) { Set-Item "Env:$($e.Key)" $e.Value }
       foreach ($g in @(1, 2)) {
@@ -403,7 +426,8 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
     }
   } finally {
     Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_TP_SIM, `
-      Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY, Env:ARC_140T, Env:ARC_FN_PRECISE, Env:ARC_H8_PARTS `
+      Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY, Env:ARC_140T, Env:ARC_FN_PRECISE, Env:ARC_H8_PARTS, `
+      Env:ARC_H8_SB, Env:ARC_ACT16 `
       -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tiny, $tref, "$tiny.v", "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
   }

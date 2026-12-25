@@ -13,6 +13,13 @@
 - **Two switches for the forms between:** `ARC_H8_PARTS` chooses the matrices H8 runs on (`0` all, `1` not the FFN's
   down, `2` the FFN's gate and up only), `ARC_HEAD_Q2=1` gives the output head alone two int8 passes. Unset, a model's
   mode decides.
+- **A closer one-pass form for Nanbeige4.3's precise mode, opt-in** (`ARC_ACT16=1` with `ARC_H8_SB=1`): prompt chunks
+  round their activations with a scale for every 16 values, not 32, and the FFN's gate and up run in H8 with a scale for
+  every 256 values, not one a row. In the f32 reference with these roundings (Q6_K, 2,048 tokens of prose / code) KL is
+  0.0041 / 0.0038 and the top token the same 98.2 / 99.2 % of the time with no second pass. No GPU has run it: the
+  modes are unchanged. `ARC_H8_SB=1` now rotates in registers, from the f32 rows and with random signs, reads a staged
+  weight's raw rows in one pass, works in the Arc 140T preset and on Alchemist's wide tile, so its results differ from
+  before.
 - **Fewer kernel launches in Nanbeige4.3**: q / k / v and gate / up are one product each, and the attention's merge
   also quantizes its output. By the code's count 10 launches a layer instead of 14 for a token, with H8 or without
   it, and 10 instead of 13 for a prompt chunk without H8. The weights are stored once either way, and the values are
