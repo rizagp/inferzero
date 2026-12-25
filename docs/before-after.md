@@ -81,6 +81,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-25, Nanbeige4.3: fewer launches a layer, with H8 too (`ARC_DENSE_FOLD`, on; feat/nanbeige-h8-fold).** One
+  token takes 10 launches a layer instead of 14: 619 -> 445 a token on the 3B Q6_K. Default mode, `runz --bench-pp 2048
+  --n 128`, off / on / on / off, Linux:
+
+  | | Generation, off | Generation, on | Prompt, off | Prompt, on | GPU memory |
+  |---|---|---|---|---|---|
+  | B580 | 45.42, 45.57 | 46.71, 46.73 (+2.7 %) | 5,244-5,269 | 5,248-5,270 | 7.36 GiB, both |
+  | A770 | 53.38, 53.48 | 54.61, 54.52 (+2.1 %) | 4,952-4,994 | 4,947-4,986 | 4.22 GiB, both |
+
+  Bit for bit: every logit of 480 tokens and 32 steps equal off and on, on both cards, in the default form and with H8
+  on gate and up only and the head on two passes, and over two simulated shards. The loader change behind it leaves
+  Qwen3.5 9B and Qwen3.8 27B equal too.
 - **2026-12-25, Nanbeige4.3: H8 with q and K rotated by default, two passes in its precise mode.** Nanbeige4.3 3B Q6_K,
   one B580 and one A770 under Linux, `runz --bench-pp 4096 --n 64`, the forms in turns there and back; KL against the
   f32 reference at 2,048 positions, prose / code, the top token without near-ties.

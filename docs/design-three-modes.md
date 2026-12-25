@@ -101,7 +101,7 @@ positions (the top token without near-ties; "sim": the CPU reference with that r
 | ... with exact weights | 0.0070, 97.5 % (sim) | - | - | none |
 | ... with weights and activations in two planes | 0.0027, 99.1 % (sim) | - | - | 1's next candidate (`ARC_H8_W2=2`, Qwen4's only today) |
 | ... with exact activations | 0.0085, 96.9 % (sim) | - | - | none: less gained than by the weights |
-| No H8, q and K rotated (`ARC_H8=0 ARC_140T=0`) | 0.0059, 97.8 % (sim) | 0.0066, 98.3 % | A770 | none: prose misses 98 %, slower than 1 |
+| No H8, q and K rotated (`ARC_H8=0 ARC_140T=0`) | 0.0059, 97.8 % (sim) | 0.0066, 98.3 % | both, the same | none: prose misses 98 % |
 | No H8, q and K rotated, a scale per 16 activations (`ARC_H8=0 ARC_140T=0 ARC_ACT16=1`) | 0.0040, 98.8 % (sim) | 0.0077, 98.8 % (sim) | - | 1's candidate, slower than the ones with H8 |
 | No H8, q and K rotated, the head on two passes | 0.0048, 98.4 % (sim) | - | - | 1's candidate, slower than the ones with H8 |
 | No H8, two passes, q and K not rotated (`ARC_NB_Q2=1`) | 480: 0.0091, 99.4 % | 0.0078, 98.7 % | both | **1** with q and K rotated, a form not read on its own yet |
@@ -118,7 +118,7 @@ run; q and K rotated but in the first row. Generation is the same in all of them
 | H8 wide | 4,351-4,378 | 3,941 | **2**, and 0 |
 | ... without the FFN's down product | 2,953-2,964 | 3,058-3,062 | none |
 | ... on gate and up only | 2,112-2,118 | 2,424-2,426 | none |
-| No H8, one pass | - | 1,822-1,829 | none |
+| No H8, one pass | 1,432-1,440 (a run of its own) | 1,822-1,834 | none |
 
 Two passes have no speed of their own yet; they are slower than the last row. Measured cards: a B580 and an A770 only.
 The other B-series cards, the Arc 140V, 140T and B390 take the same table unmeasured. A GPU whose dense models run
