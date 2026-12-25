@@ -85,7 +85,7 @@ int main() {
       auto in = [&](auto& v) { return cl.buffer(CL_MEM_READ_ONLY, v.size() * sizeof(v[0]), v.data()); };
       cl_mem bq = in(q), br = in(r), bs = in(sink), bg = in(gate), bk = in(kc), bv = in(vc), bb = in(bias);
       cl_mem bo = cl.buffer(CL_MEM_READ_WRITE, q.size() * 4);
-      std::vector<float> pp, pt;
+      std::vector<float> pp, pt, pt3;
       auto form = [&](const char* name, int nh, const char* more, double limit, std::vector<float>& same) {
         const std::string o = "-cl-std=CL3.0 -cl-mad-enable -DINK_LS=256 -DINK_D=128 -DINK_EXT=1024 -DIAP_NH=" +
                               std::to_string(nh) + more;
@@ -110,8 +110,10 @@ int main() {
       form("ink_attn_pp", 1, "", 5e-6, pp);
       form("ink_attn_pp", 3, "", 5e-6, pp);
       form("ink_attn_pt", 1, "", 1e-5, pt);
-      form("ink_attn_pt", 3, "", 1e-5, pt);
-      form("ink_attn_pt", 3, " -DIAT_PF", 1e-5, pt);
+      // (three heads a launch: the compiler may contract other sums than with one (-cl-mad-enable), ~1e-7 on a B580, so
+      //  the error holds it; the fetches ahead change no value)
+      form("ink_attn_pt", 3, "", 1e-5, pt3);
+      form("ink_attn_pt", 3, " -DIAT_PF", 1e-5, pt3);
       for (cl_mem b : {bq, br, bs, bg, bk, bv, bb, bo}) clReleaseMemObject(b);
     }
   }
