@@ -67,10 +67,10 @@
   //  --attn-f32 either)
   bool kv8_hc() const { return mode_form().kv == gemm::KvForm::Int8Blocks && !fn_kv16(); }
   bool kv8_precise_on() const { return kv8_hc() && opt.attn_int8; }
-  // int8 attention scale blocks per row: Gemma 4's rings and the precise KV8 cache use one per 64 dims; other Qwen
-  // int8 caches keep one a row
+  // int8 attention scale blocks per row: Gemma 4's rings and the precise KV8 cache use one per 64 dims, the latter not
+  // where its rows are rotated (kv8r, engine_setup.h); other Qwen int8 caches keep one a row
   int kv8_sb(int hd) const {
-    return hp.swa_rings ? hd / 64 : (kv8_precise_on() ? 4 : 1);
+    return hp.swa_rings ? hd / 64 : (kv8_precise_on() && !kv8r() ? 4 : 1);
   }
   // KV8 decode: the last 128 tokens' K/V stay in f16 in a ring of 1024 rows per kv head (single-slot only;
   // multiple conversation slots keep int8 only, slots added after the load too: the ring is not a slot's state, and

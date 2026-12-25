@@ -36,13 +36,12 @@
       static std::once_flag once;
       std::call_once(once, [&] { note_kernel_dir(dir); });
     }
-    if (kv8r_env() && first_for_device("kv8r")) {
-      if (const char* why = kv8r_refused())
-        LOG_WRN("inferzero: ARC_KV_V8R=%d ignored: %s\n", kv8r_env(), why);
-      else
-        LOG_INF("inferzero: ARC_KV_V8R=%d: the int8 KV cache with %s rotated per head\n", kv8r_env(),
-                kv8r_env() == 1 ? "V" : kv8r_env() == 2 ? "q and K" : "q, K and V");
-    }
+    const int rot = kv8r();
+    if (rot && first_for_device("kv8r"))
+      LOG_INF("inferzero: the int8 KV cache with %s rotated per head (ARC_KV_V8R=0: off)\n",
+              rot == 1 ? "V" : rot == 2 ? "q and K" : "q, K and V");
+    else if (kv8r_env() > 0 && !rot && first_for_device("kv8r_no"))
+      LOG_WRN("inferzero: ARC_KV_V8R=%d ignored: %s\n", kv8r_env(), kv8r_refused());
     gemm_src_ = read_file(dir + "/gemm.cl");
     ops_.load(dir, KernelParts::kOps);
     dec_.load(dir, KernelParts::kDecode);
@@ -888,7 +887,7 @@
   //  mode's prompt speed. ARC_FN_PRECISE=0 / --mode fast)
   // The modes, ARC_FN_PRECISE (the user, 2026-12-22: "make faster precise as default"): 0 the fast mode; 1 precise
   // with the f16 K/V cache (Qwen4's default until 2026-12-22; --mode precise); 2 precise with the int8 K/V
-  // cache, four 64-dim scale blocks a row and a f16 window of the last 128 tokens (the faster precise mode of #233;
+  // cache, four 64-dim scale blocks a row (or one, rotated: kv8r) and a f16 window of the last 128 tokens (#233;
   // --mode balanced). The same on Qwen4 and Flash Next (since 2026-12-24; before, 2 ran as 1 on Flash Next).
   // Unset, or "on": the model's own, 2 on Qwen4, 1 on Flash Next, whose KL with the int8 cache has
   // not been measured (2 with ARC_FN_QWEN4=1). ARC_KV8_PRECISE, the switch of before, where ARC_FN_PRECISE is unset:

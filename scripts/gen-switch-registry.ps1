@@ -375,8 +375,8 @@ $overrides["KV8_PRECISE"] = "alias of ARC_FN_PRECISE (=1: 2, =0: 1; a one-line n
 # (feat/kv-v4r: the int8 cache's V rotated per head and stored in 4 bits, opt-in until KL-checked and measured)
 $overrides["KV_V4R"] = "opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners"
 # (feat/kv-v8r: the same rotation with the rows kept in int8: 1 V, 2 q and K, 3 both)
-$overrides["KV_V8R"] = "opt-in (KL-checked: the int8 cache's rows rotated per head, " +
-  "=1 V, =2 q and K, =3 both): Nanbeige4.3's KL on a B580 and an A770 decides"
+$overrides["KV_V8R"] = "default 3 in Qwen4's balanced mode on the A- and B-series (KL-checked: the int8 cache's rows " +
+  "rotated per head, =1 V, =2 q and K, =3 both, =0 none), opt-in elsewhere: the owners' cards of the other kinds"
 # (2026-12-10: with ARC_KV_V4R, the last N keys' V also kept as int8 for the decode attention)
 $overrides["KV_V4R_WIN"] = "opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R"
 $overrides["QWEN_PS"] = "alias of ARC_ATTN_PLAN's ps keys (a one-line note); retire after a release"

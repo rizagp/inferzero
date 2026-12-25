@@ -31,7 +31,8 @@ inline ModeKind mode_kind(const ModeModel& m) {
 
 enum class KvForm : int {
   Own,         // the model's own rows: int8 with one scale a row, Gemma 4's rings, or a float attention's
-  Int8Blocks,  // int8, four scale blocks a row, and the last 128 tokens in f16 as well
+  Int8Blocks,  // int8, four scale blocks a row (one where the rows are rotated, Engine::kv8r), and the last 128
+               // tokens in f16 as well
   F16,         // f16 rows and float scores
 };
 struct ModeForm {

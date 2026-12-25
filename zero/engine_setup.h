@@ -376,35 +376,39 @@
   // ARC_KV_V4R=1 (opt-in, KL-checked): the int8 cache's V rotated per head (a fixed sign per dim, then Walsh-Hadamard)
   // and stored in 4 bits, half its bytes (kernels/ops_attn.cl -DV4R): K / V 520 -> 392 bytes a position and kv head.
   // Only where V is the int8 cache of the Qwen attention with one scale a row and 256-dim heads: Qwen3.5 / 3.6 / 3.8
-  // and Qwen4's / Flash Next's fast mode (not the precise mode's int8 cache, four scale blocks a row); not Qwen3
+  // and Qwen4's / Flash Next's fast mode (not the balanced mode's int8 cache, whose V has its own form); not Qwen3
   // dense, Gemma 4, DeepSeek-V4.1 or Inkling 2, whose caches are their own. Every program builds the same choice (the
   // switch read once, the rest from the model), the shards of a split model included. With it unset every build option
   // and buffer is as before
   bool kv_v4r() const {
     static const bool on = getenv("ARC_KV_V4R") && atoi(getenv("ARC_KV_V4R")) != 0;
     return on && opt.attn_int8 && !hp.gemma && !hp.swa_rings && !hp.qwen3 && !hp.ds41 && !hp.inkling &&
-           hp.head_dim == 256 && kv8_sb(hp.head_dim) == 1;
+           hp.head_dim == 256 && !kv8_precise_on();
   }
   std::string v4r_opt() const { return kv_v4r() ? " -DV4R" + v4w_opt() : ""; }
-  // ARC_KV_V8R (opt-in, KL-checked; a test of the rounding's share in the KL): the int8 cache's rows rotated per head
-  // as V4R's, kept in int8, so the memory is today's (kernels/ops_attn.cl). =1 V (attn_prep -DV8R, and the gate rotates
-  // the attention's output back), =2 q and K after RoPE (-DQK8R, attn_prep alone: q . K does not change), =3 both.
-  // Every V reader stays as it is. Where the cache is the int8 attention's with one scale a row, at heads of 64, 128
-  // or 256
+  // ARC_KV_V8R (KL-checked): the int8 cache's rows rotated per head as V4R's, kept in int8, so the memory is the same
+  // (kernels/ops_attn.cl). =1 V (attn_prep -DV8R, and the gate rotates the attention's output back), =2 q and K after
+  // RoPE (-DQK8R, attn_prep alone: q . K does not change), =3 both, =0 none. Every V reader stays as it is. For the
+  // shared int8 attention at heads of 64, 128 or 256 dims. The cache then has one scale a row in Qwen4's and Flash
+  // Next's balanced mode too, which without it keeps four (kv8_sb): the form the XMX prompt attentions read. Unset:
+  // the kind's in Qwen4's balanced mode (gemm::GpuDefaults::kv8r), 0 elsewhere
   static int kv8r_env() {
-    static const int v = getenv("ARC_KV_V8R") ? atoi(getenv("ARC_KV_V8R")) : 0;
-    return v >= 1 && v <= 3 ? v : 0;
+    static const int v = getenv("ARC_KV_V8R") ? atoi(getenv("ARC_KV_V8R")) : -1;
+    return v >= 0 && v <= 3 ? v : -1;
   }
   // (why this model does not take it; null: it does)
   const char* kv8r_refused() const {
     if (!opt.attn_int8 || hp.gemma || hp.ds41 || hp.inkling || float_attn_model())
       return "this model's attention is not the shared int8 one";
     if (hp.head_dim != 64 && hp.head_dim != 128 && hp.head_dim != 256) return "for heads of 64, 128 or 256 dims";
-    if (hp.swa_rings || kv8_sb(hp.head_dim) != 1) return "this mode keeps several scales a row";
+    if (hp.swa_rings) return "this model keeps several scales a row";
     if (kv_v4r()) return "ARC_KV_V4R is set";
     return nullptr;
   }
-  int kv8r() const { return kv8r_env() && !kv8r_refused() ? kv8r_env() : 0; }
+  int kv8r() const {
+    const int want = kv8r_env() >= 0 ? kv8r_env() : hp.qwen4 && kv8_precise_on() ? gemm_defaults().kv8r : 0;
+    return want && !kv8r_refused() ? want : 0;
+  }
   std::string kv8r_prep_opt() const {
     return std::string(kv8r() & 1 ? " -DV8R" : "") + (kv8r() & 2 ? " -DQK8R" : "");
   }

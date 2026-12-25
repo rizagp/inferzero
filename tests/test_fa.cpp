@@ -304,7 +304,7 @@ int main(int argc, char** argv) {
             for (int d = 0; d < HD; ++d) ss += (double)x[d] * x[d];
             const double r = 1.0 / std::sqrt(ss / HD + eps);
             std::vector<double> y(HD);
-            for (int d = 0; d < HD; ++d) y[d] = x[d] * r * w[d];
+            for (int d = 0; d < HD; ++d) y[d] = gs == 2 ? x[d] : x[d] * r * w[d];
             out = y;
             if (rope)
               for (int i = 0; i < HD / 2; ++i) {
@@ -469,7 +469,7 @@ int main(int argc, char** argv) {
     for (uint8_t c : out[0][0]) nz += c != 0;
     bool ok = nz > (size_t)Mv * K / 2;
     for (int b = 0; b < 3; ++b) ok = ok && out[0][b] == out[1][b];
-    printf("attn_gate_quant GATE_NONE act32 %d: %s\n", act32, ok ? "byte for byte an open gate's, OK" : "FAIL");
+    printf("attn_gate_quant NO_GATE act32 %d: %s\n", act32, ok ? "byte for byte an open gate's, OK" : "FAIL");
     fails += !ok;
   }
   // attn_gate_quant -DV8R (ARC_KV_V8R): the attention's output, in the rotated V's frame, brought back before the gate.

@@ -357,7 +357,8 @@
   must sit next to it (or use the packaged single file); context up to 262,144 with `--ctx`. It and Qwen4 have three
   modes, `--mode fast`, `balanced` or `precise` ([USAGE.md](../USAGE.md) says what each is for). Fast: prompts ~1.7x as
   fast, less exact on markdown and code (KL up to ~0.05). Balanced, Qwen4's default: KL under 0.015, an int8 KV cache
-  (four 64-dim scale blocks a row, the last 128 tokens also in f16 for generation with one slot), about 0.6 GiB less
+  (four 64-dim scale blocks a row, or one with the rows rotated, `ARC_KV_V8R`; the last 128 tokens also in f16 for
+  generation with one slot), about 0.6 GiB less
   at 64K than f16, saved conversations and system prompts kept; not measured yet on Flash Next. Precise, Flash Next's
   default: the f16 cache, a little closer to full precision, more memory, no saved conversations. `/v1/models` lists a
   model's modes with an id for each (`"modes"`) and the one it is in (`"mode"`); a request with such an id loads the

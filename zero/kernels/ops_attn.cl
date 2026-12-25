@@ -10,7 +10,7 @@
 // head before the gate. Both work on 16 values per lane, lane holding dims 16 lane + i: the 4 bits of i in
 // registers, the 4 bits of the lane by shuffles (rot.cl's scheme, its own copy here since rot.cl is built only for H8).
 // Qwen's int8 attention only: one scale a row (SB 1) and 256-dim heads (checked again after HD's default below).
-// -DV8R (opt-in, ARC_KV_V8R; attn_prep and the gate alone): V rotated the same way and kept in int8, in the blocks
+// -DV8R (ARC_KV_V8R; attn_prep and the gate alone): V rotated the same way and kept in int8, in the blocks
 // every V reader already takes. Heads of 64, 128 or 256 dims. H without its factor 1 / sqrt(HD), which is no power of
 // two at 128: the row's scale takes both factors, 1 / HD, and the gate applies D H alone. -DQK8R (attn_prep alone): q
 // and K rotated by the same R after RoPE, q's scale with the 1 / HD: q . K stays the same, nothing to undo.
@@ -127,9 +127,6 @@ __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta
 #if PREP_HD != 64 && PREP_HD != 128 && PREP_HD != 256
 #error "attn_prep: V8R / QK8R at heads of 64, 128 or 256 dims"
 #endif
-#ifdef KV8_RING
-#error "attn_prep: V8R / QK8R without the decode's f16 ring, whose rows are not rotated"
-#endif
 KVR_WHT_DEF(kvr_wht_row, PREP_VPL, 16)
 // H D of a head's values, PREP_VPL a lane
 inline void kvr_rotate(float* v, int lane) {
@@ -242,6 +239,16 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #else
   const int slot = pos;
 #endif
+#ifdef V8R
+  // (V's row rotated once, for the int8 blocks and the f16 ring: H D v. K's ring rows and their f32 q are a pair of
+  //  their own, not rotated)
+  float vr[PREP_VPL];
+  if (!isq) {
+#pragma unroll
+    for (int i = 0; i < PREP_VPL; ++i) vr[i] = vs[i];
+    kvr_rotate(vr, lane);
+  }
+#endif
 #ifdef KV8_RING
   // (f16 K/V ring of KV8_RING tokens for decode attention; f32 q rows for up to 16 decode rows, DFlash2's verification
   // (dec_rows_max); a chunk longer than the ring keeps its last KV8_RING tokens, whose positions then map to distinct
@@ -255,7 +262,14 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
     __global half* kd = kc + ((size_t)kvh * KV8_RING + rslot) * PREP_HD + PREP_VPL * lane;
     __global half* vd = vc + ((size_t)kvh * KV8_RING + rslot) * PREP_HD + PREP_VPL * lane;
 #pragma unroll
-    for (int i = 0; i < PREP_VPL; ++i) { vstore_half(v[i], i, kd); vstore_half(vs[i], i, vd); }
+    for (int i = 0; i < PREP_VPL; ++i) {
+      vstore_half(v[i], i, kd);
+#ifdef V8R
+      vstore_half(vr[i] * (1.0f / PREP_HD), i, vd);  // (as the int8 rows read back: the gate undoes both alike)
+#else
+      vstore_half(vs[i], i, vd);
+#endif
+    }
   }
 #endif
   if (f32_attn) {  // f32 q and f16 K/V rows for attn_fa
@@ -366,9 +380,10 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #else
   float vv[PREP_VPL], vmax = 0.0f;
 #pragma unroll
-  for (int i = 0; i < PREP_VPL; ++i) vv[i] = vs[i];
 #ifdef V8R
-  kvr_rotate(vv, lane);
+  for (int i = 0; i < PREP_VPL; ++i) vv[i] = vr[i];
+#else
+  for (int i = 0; i < PREP_VPL; ++i) vv[i] = vs[i];
 #endif
 #pragma unroll
   for (int i = 0; i < PREP_VPL; ++i) vmax = fmax(vmax, fabs(vv[i]));

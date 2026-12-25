@@ -287,7 +287,7 @@ ARC_KL_TIE	logs, profiles and the KL tools	no	test	stays hidden: test / log / pr
 ARC_KLIST	logs, profiles and the KL tools	no	userdoc	stays: a documented diagnostic
 ARC_KV_V4R	attention	yes	userdoc	opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners
 ARC_KV_V4R_WIN	attention	yes	userdoc	opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R
-ARC_KV_V8R	attention	yes	userdoc	opt-in (KL-checked: the int8 cache's rows rotated per head, =1 V, =2 q and K, =3 both): Nanbeige4.3's KL on a B580 and an A770 decides
+ARC_KV_V8R	attention	yes	kind,userdoc	default 3 in Qwen4's balanced mode on the A- and B-series (KL-checked: the int8 cache's rows rotated per head, =1 V, =2 q and K, =3 both, =0 none), opt-in elsewhere: the owners' cards of the other kinds
 ARC_KV8_PRECISE	attention	yes	kind	alias of ARC_FN_PRECISE (=1: 2, =0: 1; a one-line note); retire after a release
 ARC_LAUNCH_STATS	logs, profiles and the KL tools	no	sweep,kind,test	stays hidden: test / log / profile
 ARC_LOG_DIR	logs, profiles and the KL tools	no	userdoc	stays: a user option
