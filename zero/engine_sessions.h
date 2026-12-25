@@ -597,6 +597,7 @@
     static const bool on = getenv("ARC_GDN_NORM_EPI") && atoi(getenv("ARC_GDN_NORM_EPI")) != 0;
     return on;
   }
+  static constexpr int kGdnGatesApartMin = 256;  // (rows of a prompt chunk, GpuDefaults::gdn_gates_apart)
   const bool gdn_fuse_ = !getenv("ARC_GDN_FUSE") || atoi(getenv("ARC_GDN_FUSE")) != 0;
   // (ARC_GDN_CHUNK=1 / 2, QUEUE F33.1: the chunked DeltaNet kernel gdn_chunk for prompt passes of kGdnChunkMin+
   //  tokens, 2 with its local rows read 16 floats at a time (-DGDN_VEC); off until measured: not bit-identical to

@@ -418,10 +418,10 @@
   // Where it applies: H8R with the f32 copy, one GEMM taking it, a whole row in a work-group (the same limits as
   // rmsnorm_h8); the caller holds an H8Share around the kernel and the GEMM
   // (on by default on discrete 8-lane cards, Alchemist, since 2026-11-23: skipzx-lab's A770, #45, h8_act 101 -> 75 ms, the 27B
-  //  4K +0.7 %; =0 off, =1 on elsewhere)
+  //  4K +0.7 %; on the B-series since 2026-12-25: a B580, the 27B 4K 2,145 -> 2,198 tok/s; =0 off, =1 on elsewhere)
   bool h8_out_env() const {
     static const int e = getenv("ARC_H8_OUT") ? atoi(getenv("ARC_H8_OUT")) : -1;
-    return e > 0 || (e < 0 && cl_.sg8 && !zrt::integrated());
+    return e > 0 || (e < 0 && gemm_defaults().h8_out);
   }
   bool h8_out_ok(const GpuWeight& next, int K, int Mp, int T) const {
     const int hb = h8_block(K);
@@ -437,8 +437,10 @@
                              " -DH8N_K=" + std::to_string(K) + (xw_pack_a(Mp, K) ? " -DXW_PACKA_OUT" : "") +
                              xw_wgla_defs(Mp, K) + h8n_form_defs(h8_block(K)) + extra, name);
   }
+  // (a sub-group a rotation block, h8n_rotate: with 16 whatever the row, those past its blocks rotated the last again)
   void h8_out_run(const char* name, cl_kernel k, int K, int Mp) {
-    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    const size_t wg = (size_t)16 * (K / h8_block(K));
+    size_t gws[2] = {wg, (size_t)Mp}, lws[2] = {wg, 1};
     run(name, k, 2, gws, lws);
     h8_pre_live_ = true, h8_pre_M_ = Mp, h8_pre_K_ = K;
   }

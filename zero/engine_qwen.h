@@ -139,7 +139,11 @@
     // (ARC_GDN_SPEC_FUSE=1: the gates fused in a verification pass too — gdn_recur makes them from the raw ab rows
     //  the pass saves, so gdn_gates never runs; with the switch off a pass keeps the separate launch, its replay
     //  needs the processed gates)
-    const bool fuse_gates = gdn_fuse_ && (!spec_ || spec_fuse);
+    // (a prompt chunk on the kinds where the gates' own launch is faster, GpuDefaults::gdn_gates_apart: only before
+    //  gdn_recur, as gdn_ahead and gdn_chunk make the gates themselves)
+    const bool apart = T >= kGdnGatesApartMin && !spec_ && !gdna_ && !gdn_chunk_on() && !getenv("ARC_GDN_FUSE") &&
+                       gemm_defaults().gdn_gates_apart;
+    const bool fuse_gates = gdn_fuse_ && !apart && (!spec_ || spec_fuse);
     const bool fuse = gdn_fuse_ && !spec_;  // (gates in gdn_recur, the conv history in gdn_conv for one token)
     const int a_out = act32_for(true);
     // (ARC_GDN_NORM_EPI=1, Phase 2 item 3 step 3: gated_norm_quant in gdn_recur's epilogue, -DGNORM_EPI, one generated

@@ -417,6 +417,11 @@ struct GpuDefaults {
   // B-series, where hc_cnorm reached 41 %)
   bool hc_cnorm_ilp = false;
   int gdn_ahead = 0;       // (KindEntry::gdn_ahead)
+  // a prompt chunk's DeltaNet gates in a launch of their own (gdn_gates) before gdn_recur, not in it (bit for bit): in
+  // the recurrence they cost each head's sweep an exp and a log a token. A box's A770 and 245K iGPU, 2026-12-25, pp4096
+  bool gdn_gates_apart = false;
+  // the DeltaNet and attention outputs rotated by the kernels that make them (ARC_H8_OUT, engine_h8.h; bit for bit)
+  bool h8_out = false;
   bool vit_xmx = false, vit_attn_xmx = false;  // (KindEntry's)
   // the prompt chunk's f32 products (Qwen4's precise router, its PLE block) on XMX in BF16 halves (ARC_F32_XMX,
   // strategies/f32.h; KL-checked, not bit for bit): on the B-series since 2026-12-24 (a B580, Qwen4 UD-IQ4_XS in its
@@ -636,6 +641,8 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.hc_cnorm = e.hc_cnorm;
   d.hc_cnorm_vec = k == Kind::XeLPG || k == Kind::XeHPG || k == Kind::Xe2HPG;
   d.gdn_ahead = e.gdn_ahead;
+  d.gdn_gates_apart = k == Kind::XeLPG || k == Kind::XeHPG;
+  d.h8_out = (k == Kind::XeHPG || k == Kind::Xe2HPG) && dpas;
   d.vit_xmx = e.vit_xmx, d.vit_attn_xmx = e.vit_attn_xmx;
   d.f32_xmx = k == Kind::Xe2HPG;
   // (2026-12-24: at the 1,280 threads of the B580 it was timed on and of the B60; the B50, B570, B65 and B70 have

@@ -744,7 +744,7 @@ __kernel void attn_gate_quant(__global const float* att, __global const float* q
 }
 #ifdef H8NORM
 // ---- attn_gate_quant and h8.cl's h8r_act in one kernel (ARC_H8_OUT=1), as ops.cl gated_norm_h8r: the values and
-// int8 rows unchanged, the row rotated in local memory (h8n_rotate). grid (256, M), local (256, 1)
+// int8 rows unchanged, the row rotated in local memory (h8n_rotate). grid and local as gated_norm_h8r's
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_gate_h8r(__global const float* att, __global const float* qkv, int ldq, int K, int M, int M_valid,
                             __global char* aq, __global float* asc, __global ushort* absum, int act32,
