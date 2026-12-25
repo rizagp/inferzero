@@ -110,8 +110,9 @@ int main() {
       form("ink_attn_pp", 1, "", 5e-6, pp);
       form("ink_attn_pp", 3, "", 5e-6, pp);
       form("ink_attn_pt", 1, "", 1e-5, pt);
-      // (three heads a launch: the compiler may contract other sums than with one (-cl-mad-enable), ~1e-7 on a B580, so
-      //  the error holds it; the fetches ahead change no value)
+      // (three heads a launch: held to the error, not to one head's bits. The compiler contracts other sums than with
+      //  one (-cl-mad-enable), ~1e-7 on a B580. Shown there on 2026-12-25: built without -cl-mad-enable and with
+      //  FP_CONTRACT OFF, every case is the same bit for bit. The fetches ahead change no value)
       form("ink_attn_pt", 3, "", 1e-5, pt3);
       form("ink_attn_pt", 3, " -DIAT_PF", 1e-5, pt3);
       for (cl_mem b : {bq, br, bs, bg, bk, bv, bb, bo}) clReleaseMemObject(b);
