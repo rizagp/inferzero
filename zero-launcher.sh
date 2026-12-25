@@ -395,7 +395,8 @@ opt_save() {  # OPTC to options.json (atomic: a stopped write never leaves half 
 }
 opt_set() {  # ID CHOICE: on, off, a value, or "" (the default); refuses what the catalog does not allow
   local id=$1 c=$2 on
-  [ "$id" != fn_precise ] && [ "$id" != faster_precise ] || { err "zero-launcher: the option $id is now --mode fast, balanced or precise"; return 2; }
+  [ "$id" != fn_precise ] && [ "$id" != faster_precise ] ||
+    { err "zero-launcher: the option $id is now --mode fast, balanced or precise"; return 2; }
   opt_known "$id" || { err "zero-launcher: no option \"$id\" (the options: $(opt_ids | tr '\n' ' '); --options)"; return 2; }
   on=$(opt_col "$id" on)
   if [ -z "$c" ]; then unset "OPTC[$id]"; return 0; fi
@@ -785,7 +786,8 @@ mode_old() {  # FLAG: what to write for a switch of before 2026-12-25 (nothing: 
   esac
 }
 mode_ready() {  # KEY: 0 where Enter can start; else GL_WHY
-  [ -z "$(m_modes "$1")" ] || [ -n "${MODE:-${TUI_MODE[$1]:-}}" ] || extra_has --mode || { GL_WHY="Choose a mode first: Space on Mode"; return 1; }
+  [ -z "$(m_modes "$1")" ] || [ -n "${MODE:-${TUI_MODE[$1]:-}}" ] || extra_has --mode ||
+    { GL_WHY="Choose a mode first: Space on Mode"; return 1; }
 }
 # the mode of a start outside the menu: --mode, the one kept for the model, the answer, or the model's default
 mode_pick() {  # KEY
@@ -794,7 +796,9 @@ mode_pick() {  # KEY
   [ -n "$ms" ] && [ -z "${MODE:-}" ] && ! extra_has --mode || return 0
   MODE=${TUI_MODE[$1]:-}
   if [ -n "$MODE" ]; then say "mode: $MODE, as chosen before (--mode changes it)"; return 0; fi
-  if [ "$YES" = 1 ] || ! [ -t 0 ] || ! [ -t 1 ]; then say "mode: the model's default (--mode ${ms// /, })"; return 0; fi
+  if [ "$YES" = 1 ] || ! [ -t 0 ] || ! [ -t 1 ]; then
+    say "mode: the model's default (--mode ${ms// /, })"; return 0
+  fi
   say ""; say "Mode, speed against accuracy:"
   for s in $ms; do printf '  %-9s %s\n' "$s" "$(mode_text "$s")"; done
   while :; do
@@ -1676,7 +1680,8 @@ main() {
       --model) arg_model=${2:-}; shift;;
       --mtp) MTP=1;;
       --mode) MODE=${2:-}; shift; MODE=${MODE,,}
-        case "$MODE" in fast|balanced|precise) ;; *) err "zero-launcher: --mode: fast, balanced or precise"; return 2;; esac;;
+        case "$MODE" in fast|balanced|precise) ;;
+          *) err "zero-launcher: --mode: fast, balanced or precise"; return 2;; esac;;
       --fast|--precise|--faster-precise|--precise-f16) err "zero-launcher: $1 is now $(mode_old "$1")"; return 2;;
       --dspark) DSPARK=${2:-}; shift;;
       --no-dspark) DSPARK=off;;
@@ -1711,7 +1716,9 @@ main() {
   local x
   for x in "${EXTRA[@]}"; do  # (the launcher polls the port it was given: those two go through its own options)
     x=${x%%=*}; [ -z "$(mode_old "$x")" ] || { err "zero-launcher: $x after --: it is now $(mode_old "$x")"; return 2; }
-    case "$x" in --port|--host) err "zero-launcher: $x after --: give it to the launcher itself (before --)"; return 2;; esac
+    case "$x" in
+      --port|--host) err "zero-launcher: $x after --: give it to the launcher itself (before --)"; return 2;;
+    esac
   done
   [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || { err "zero-launcher: --port: 1..65535"; return 2; }
   case "$GPUS" in *,*) GPU_LIST=$GPUS; GPUS=0;; esac  # (--gpus a,b: the cards, gpu_pick)

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Choose Fast, Balanced or Precise.** Qwen4 and Qwen3.8 Flash Next can run in three modes, speed against accuracy, and
+  they now have names. Both launchers ask which one you want, once for each model, and keep it; the web UI's model menu
+  has the modes under the model's name; every program takes `--mode fast`, `balanced` or `precise` (`zero-server start
+  -Mode fast`), and an API client adds `-fast`, `-balanced` or `-precise` to the model's id. Pi starts in Balanced.
+  **The old switches are gone:** `--fast`, `--precise`, `--faster-precise`, `--precise-f16`, zero-server's `-Fast`,
+  `-Precise`, `-FasterPrecise`, `-PreciseF16` and the option `fn_precise`; a program given one says what to write
+  instead. Saved presets still work. Without a choice nothing changes: Qwen4 runs in Balanced, Flash Next in Precise.
+  Flash Next's accuracy in Balanced is not measured yet.
+- **zero-server restarts a server when another mode is asked for**, and leaves one alone whose mode was picked in the
+  web UI. Before, `-Model flash-fast` with Flash Next already running in precise did nothing.
 - **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
   every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
   so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).
@@ -95,7 +105,7 @@
   generated token takes 75 kernel launches, from 83, with the same results bit for bit; `ARC_MOE_ROUTE_EPI=1` makes it
   71. The model has the precise mode only, with its attention in float (the shared form of Qwen3 and Gemma 4, f16 K /
   V): the 30B IQ4_XS file on a B580 is within KL 0.001 of the f32 reference on four texts, where int8 attention gave
-  up to 0.0099. `--fast` is ignored with a message: one int8 pass gave KL 0.0405 on code.
+  up to 0.0099. `--mode fast` is ignored with a message: one int8 pass gave KL 0.0405 on code.
 - **Nemotron-Labs Cascade 3 30B-A3B is in the catalog and both launchers** (`nemotron`: mradermacher's i1-IQ4_XS, 18 GB,
   text only; #245). The real file ran in the server on a B580 and an A770: thinking on and off, tool calls, a
   conversation loaded from disk after a restart, two conversations at once.
