@@ -163,7 +163,8 @@ LAUNCHER OPTIONS
                                  models (/model, zero-pi on another model) and on a restart; off after zero-server stop
   --mode <name>, -Mode           speed against accuracy, for the models with more than one mode (Qwen4 and Flash Next;
                                  NemoChonk: fast or precise; Nanbeige4.3: balanced or precise). Kept when you switch
-                                 models and on a restart; /model changes it for one model (its id with -fast or -precise)
+                                 models and on a restart; /model changes it for one
+                                 model (its id with -fast or -precise)
                                    fast      about 1.7x the prompt speed, less exact on code and tables
                                    balanced  Pi's default: nearly as exact as precise, faster, with less memory (on
                                              Flash Next its accuracy is not measured yet)

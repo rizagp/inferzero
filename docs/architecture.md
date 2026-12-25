@@ -129,7 +129,8 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             on XMX, moe.cl expert routing and GEMMs, moe_one.cl the experts with one scale a column, moe_xw8.cl their
             wide tile on 8 lanes, tp.cl the multi-GPU sums, whisper.cl / asr.cl speech),
             npu/ (the NPU next to the GPU: engine_npu.h, npu_rt.h graph runtime, npu_ir.h OpenVINO IR writer,
-            probes), gemm/ (the shared GEMM layer: modes.h the forms of the three modes, gemm_op.h the products and plans, kind.h / kind_defaults.h the GPU
+            probes), gemm/ (the shared GEMM layer: modes.h the forms of the three modes,
+            gemm_op.h the products and plans, kind.h / kind_defaults.h the GPU
             kinds and their defaults, catalog.h, accuracy.h the int8 passes a model needs, attn_plan.h / float_attn.h
             / moe_plan.h / expert_types.h the plans of the attention and the experts, layer.h the calls and the
             planner, strategies/ gemv.h / tile.h / f32.h / f16.h / expert.h / mixer.h / attn.h / attn_float.h /
