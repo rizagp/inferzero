@@ -1572,7 +1572,7 @@ static int run_main(int argc, char** argv) {
             "  ARC_GEMM_XW_SPLIT=0 / 1 the big tile's stage barrier split in arrive and wait (default on Alchemist, with\n"
             "  ARC_GEMM_XW_SLM_WG 4,8 for every GEMM; =0: the barrier and the shapes of before; the same results)\n"
             "  ARC_H8_OUT=0 / 1 the DeltaNet / attention outputs rotated for H8 by the kernels that make them (default on\n"
-            "  Alchemist, the same results)\n"
+            "  Alchemist and the B-series, the same results)\n"
             "  MoE partly off the GPU: ARC_XCPU=0 / 1 the experts missing from the GPU cache computed by the CPU from the RAM\n"
             "  tier (KL-checked; on by default on discrete 16-lane cards: the B-series, a Data Center Max; off on Alchemist and\n"
             "  iGPUs; the same results run to run from the same cache state, its .lru file); in Flash Next's precise\n"
