@@ -324,6 +324,8 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
     # (the stacked products and the merge that quantizes: the logits of every step bit for bit those without them; then
     #  with v of another type than q and k, which stays a product of its own)
     Run-Exe .\bin\make_tiny_nanbeige.exe @("$tiny.v", "--tensor-type", "attn_v=Q6_K") | Out-Null
+    # (ARC_140T=0: Alchemist and the 140T have H8 by default, where neither the stacks nor the wide tile run)
+    $env:ARC_140T = "0"
     foreach ($m in @($tiny, "$tiny.v")) {
       foreach ($v in @("0", "1")) {
         $env:ARC_DENSE_FOLD = $v
@@ -353,11 +355,12 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
         ($same -and $said -notmatch "prompt tile \(ARC_GEMM_W8X\):") "ARC_GEMM_W8X=0 and 1"
       Remove-Item -LiteralPath "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
     }
-    foreach ($f in @(@("the default", @{}), @("no rotation", @{ ARC_KV_QK8R = "0" }), @("H8", @{ ARC_H8 = "1" }),
+    foreach ($f in @(@("the default", @{}), @("no H8 preset", @{ ARC_140T = "0" }),
+                     @("no rotation", @{ ARC_KV_QK8R = "0" }), @("H8", @{ ARC_H8 = "1" }),
                      @("products apart", @{ ARC_DENSE_FOLD = "0" }), @("float attention", @{ ARC_NB_FLOAT = "1" }),
                      @("two passes", @{ ARC_NB_Q2 = "1" }),
                      @("float attention, two passes", @{ ARC_NB_FLOAT = "1"; ARC_NB_Q2 = "1" }))) {
-      Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD `
+      Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_140T `
         -ErrorAction SilentlyContinue
       foreach ($e in $f[1].GetEnumerator()) { Set-Item "Env:$($e.Key)" $e.Value }
       foreach ($g in @(1, 2)) {
@@ -383,7 +386,7 @@ elseif (-not (Test-Path .\bin\make_tiny_nanbeige.exe) -or -not (Test-Path .\bin\
     }
   } finally {
     Remove-Item Env:ARC_NB_FLOAT, Env:ARC_NB_Q2, Env:ARC_KV_QK8R, Env:ARC_H8, Env:ARC_DENSE_FOLD, Env:ARC_TP_SIM, `
-      Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY `
+      Env:ARC_GEMM_W8X, Env:ARC_XMX_TRY, Env:ARC_140T `
       -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tiny, $tref, "$tiny.v", "$tiny.l0", "$tiny.l1" -Force -ErrorAction SilentlyContinue
   }

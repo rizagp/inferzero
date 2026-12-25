@@ -3,10 +3,13 @@
 ## Unreleased
 
 - **Nanbeige4.3 runs in one more precise 8-bit form by default.** Its prompt products keep a scale for every 32 values
-  (H8, with one scale a row, is off for it; `ARC_H8=1` brings it back), and each head's queries and keys go through a
-  fixed rotation before they are rounded to 8 bits (`ARC_KV_QK8R`, `0` off; `1` turns it on for other models). In the
-  f32 reference with these roundings (Q6_K, 2,048 tokens of code) the KL goes from 0.0211 to 0.0062, the same top
-  token from 97.0 to 98.4 %. Not measured on a GPU yet; prompts may be slower than with H8.
+  (H8, with one scale a row, is off for it but on Alchemist cards and the Arc 140T, below), and each head's queries
+  and keys go through a fixed rotation before they are rounded to 8 bits (`ARC_KV_QK8R`, `0` off; `1` turns it on for
+  other models). In the f32 reference with these roundings (Q6_K, 2,048 tokens of code) the KL goes from 0.0211 to 0.0062, the same top
+  token from 97.0 to 98.4 %; an A770 gives 0.0066 and 98.3 %. Alchemist and the 140T keep H8, with the rotation: an
+  A770's 2,048-token prompt ran at 4,870 tok/s with H8 (without the rotation, an earlier run) and 1,527 without, on
+  DP4a; the KL with H8 and the rotation is 0.0114, the same top token 97.8 %. The forms are still to be timed in turns.
+  `ARC_H8=1` has H8 on every GPU, `ARC_140T=0` turns it off on those two.
 - **Fewer kernel launches in that form**: q / k / v and gate / up are one product each, and the attention's merge also
   quantizes its output. By the code's count 10 launches a layer instead of 14 for a token and 13 for a prompt chunk;
   `ARC_DENSE_FOLD=0` turns it off.
@@ -14,8 +17,8 @@
   products there were on DP4a, because the older 8-lane XMX kernel was slower (4.6 against 2.7 ms for one product on an
   A770). The new one needs about a fifth of that kernel's instructions and an eighth of its loads (compiler output),
   takes every weight layout but Q4_1's and Q5_1's, and gives DP4a's results bit for bit. At start it is compared with
-  DP4a and timed, and used only where it is equal and faster. Not measured on a GPU yet. For Nanbeige only by default;
-  `1` tries it with any model, `16` a tile of another shape, `0` turns it off.
+  DP4a and timed, and used only where it is equal and faster. Not measured on a GPU yet. By default it is for
+  Nanbeige with H8 off (`ARC_140T=0`) only; `1` tries it with any model, `16` a tile of another shape, `0` turns it off.
 - **Nanbeige4.3 3B runs (chaples55, #250).** A small dense model whose 22 layers run twice, with its own chat format,
   thinking and tool calls. It runs on the engine's shared attention and layers, in every weight type, on one GPU or
   split over several. Text only; its DFlash2 drafter is not supported yet. The launchers offer the Q6_K file (`nb3b`,

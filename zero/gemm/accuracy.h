@@ -66,10 +66,14 @@ inline bool h8_run_ok(const AccuracyModel& m, const AccuracyEnv& e) {
   return h8_model_ok(m) && !(m.nanbeige && accuracy_run(m, e) == Accuracy::TwoPass);
 }
 
-// Whether a GPU kind's default may turn H8 on: not on Nanbeige4.3 (the user, 2026-12-25), whose 44 layer runs add up
-// H8's one scale a row. The f32 reference with these roundings, Q6_K, 2,048 positions of code: KL 0.0145 with H8,
-// 0.0062 with the tile's scale per 32 values, q and K rotated in both (ARC_KV_QK8R). ARC_H8=1 still runs it there
-inline bool h8_default_ok(const AccuracyModel& m, const AccuracyEnv& e) { return h8_run_ok(m, e) && !m.nanbeige; }
+// Whether a GPU kind's default may turn H8 on. lanes8: the preset of the 8-lane XMX kinds (Alchemist, the Arc 140T).
+// Nanbeige4.3's 44 layer runs add up H8's one scale a row, so it has H8 on those kinds only (the user, 2026-12-25): an
+// A770, Q6_K, q and K rotated (ARC_KV_QK8R), 2,048 positions of code: KL 0.0114 with H8, 0.0066 without; but its
+// 2,048-token prompt 4,870 tok/s with H8 (another run, no rotation) and 1,527 without, on DP4a; to be timed in turns.
+// ARC_H8=1 has H8 everywhere, ARC_140T=0 none there
+inline bool h8_default_ok(const AccuracyModel& m, const AccuracyEnv& e, bool lanes8) {
+  return h8_run_ok(m, e) && (lanes8 || !m.nanbeige);
+}
 
 // Whether a planned dense product is precise enough. passes: how many the engine runs it with (the GEMVs and the tile
 // are launched once a pass, or fused with both). h8: an H8 route, one int8 plane of its own whatever the passes

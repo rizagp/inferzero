@@ -48,7 +48,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `gdn_x.cl` | `gdn_chunk_x8` | Phase 2 | the DeltaNet chain, stays its own kernel | golden; XMX forms: contributors | old default |
 | `f32_x.cl` | `gemm_f32_x` | Phase 2 (the Qwen4 pilot, its blocks) | the `f32_small` strategy of a prompt chunk on XMX, 16 and 8 lanes: each f32 value as two BF16 halves (`strategies/f32.h`, `ARC_F32_XMX`) | its first-use check against `gemv_bf16`, Qwen4's KL | the default on the B-series, opt-in elsewhere |
 | `gemm.cl` | `gemm` | Phase 1 wraps; Phase 2 (27B pilot) | dense GEMM strategies (`tile_dp4a`, `tile_xmx16`), the W8 / H8 GEMM forms | golden (laptop: DP4a, H8 on the 4B / 9B), gemm_check; XMX: contributors | old default |
-| `gemm_w8x.cl` | `gemm_w8x` | Phase 2 (8-lane XMX: Alchemist, the 140T) | `tile_xmx8` strategy, the wide tile (`zero/xe2/engine_w8x.h`, `ARC_GEMM_W8X`) | its start check against `gemm` (DP4a) | on for Nanbeige on Alchemist after its start check and timing, else opt-in |
+| `gemm_w8x.cl` | `gemm_w8x` | Phase 2 (8-lane XMX: Alchemist, the 140T) | `tile_xmx8` strategy, the wide tile (`zero/xe2/engine_w8x.h`, `ARC_GEMM_W8X`) | its start check against `gemm` (DP4a) | on for Nanbeige with H8 off on Alchemist after its start check and timing, else opt-in |
 | `gemm_x16.cl` | `act_half` | Phase 2 | `tile_f16` (or deleted if it never beats int8); `act_half` its prologue | contributors (140T) | old default |
 | `gemm_x16.cl` | `gemm_x16` | Phase 2 | `tile_f16` (or deleted if it never beats int8); `act_half` its prologue | contributors (140T) | old default |
 | `gemm_x8.cl` | `gemm_x8` | Phase 2 (8-lane XMX: the 140T, Alchemist) | `tile_xmx8` strategy | contributors (140T, A770), gemm_check | old default |
