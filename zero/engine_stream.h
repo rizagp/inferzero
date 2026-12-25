@@ -1272,8 +1272,9 @@
       const PlainTier& p = x.st.plain;
       char m[224];
       snprintf(m, sizeof m, " | ordinary RAM %.2f GB, %llu records from it: %.2f GB in %.0f ms (%.2f GB/s), "
-               "kept %.2f GB in %.0f ms (%.2f GB/s)", p.bytes() / 1e9, (unsigned long long)p.hits.load(), p.out.gb(), p.out.ms(),
-               p.out.rate(), p.in.gb(), p.in.ms(), p.in.rate());
+               "kept %.2f GB in %.0f ms (%.2f GB/s)",
+               p.bytes() / 1e9, (unsigned long long)p.hits.load(), p.out.gb(), p.out.ms(), p.out.rate(), p.in.gb(),
+               p.in.ms(), p.in.rate());
       r += m;
     }
     if (x.st.ram_bytes()) {
