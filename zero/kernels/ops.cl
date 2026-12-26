@@ -344,11 +344,37 @@ __kernel void stream_read(__global const float* x, int row_off,
 }
 // stream_write: s = mix s + write u for the 3 streams of row m; mw: mix [3][3], then write [3]. grid (K / 8, M)
 #ifdef STREAM_W
-__kernel void stream_write(__global float* x, __global const float* u, __global const float* rw, int ldw, int K) {
+// -DSTREAM_MIXP: row m's weights made here first, and stored in rw for the next read: from the products' partial sums,
+// ns slices a row (part [M][ns][STREAM_MIX + 1], the last one the sum of squares; the slices in order). For a few rows:
+// every work-item makes them
+__kernel void stream_write(__global float* x, __global const float* u,
+#ifdef STREAM_MIXP
+                           __global float* rw, int ldw, int K, __global const float* part, int ns, int XW,
+                           __global const float* base, __global const float* scale, float eps, float ep, int iters
+#else
+                           __global const float* rw, int ldw, int K
+#endif
+                           ) {
   const int i = get_global_id(0) * 8;
   const size_t m = get_global_id(1);
   __global float* s = x + m * STREAM_W * K + i;
+#ifdef STREAM_MIXP
+  float red[STREAM_MIX], mw[STREAM_MIX], ss = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_MIX; ++j) red[j] = 0.0f;
+  for (int sl = 0; sl < ns; ++sl) {
+    __global const float* p = part + (m * ns + sl) * (STREAM_MIX + 1);
+#pragma unroll
+    for (int j = 0; j < STREAM_MIX; ++j) red[j] += p[j];
+    ss += p[STREAM_MIX];
+  }
+  stream_mix_row(red, rsqrt(ss / XW + eps), base, scale, ep, iters, mw);
+  if (i == 0)
+    for (int j = 0; j < STREAM_MIX; ++j) rw[m * ldw + j] = mw[j];
+  const float* w = mw + STREAM_W;
+#else
   __global const float* w = rw + m * ldw + STREAM_W;
+#endif
   const float8 r = vload8(0, u + m * K + i);
   float8 v[STREAM_W];
 #pragma unroll
@@ -642,6 +668,18 @@ __kernel void swiglu_quant(__global const float* gu, int F, int M, int M_valid, 
   const int nsg = get_num_groups(0) * get_num_sub_groups();
   for (int s = get_group_id(0) * get_num_sub_groups() + get_sub_group_id(); s < F / 256; s += nsg)
     swiglu_sb(gr, F, s, m, M, valid, fused, gelu, aq, asc, absum, act32);
+}
+
+// swiglu_quant's fused form for G groups of rows in one launch: group g's rows gu [G][M][F] into the activation buffers
+// of a product of their own, F M bytes, F M / 32 scales and F M / 16 sums further on for each group (scales per 32
+// values). The same bytes as G launches. grid (256, M, G), local (256, 1, 1)
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void quant_groups(__global const float* gu, int F, int M, int M_valid, __global char* aq,
+                           __global float* asc, __global ushort* absum) {
+  const int m = get_group_id(1);
+  const size_t at = (size_t)get_group_id(2) * M * F;
+  for (int s = get_sub_group_id(); s < F / 256; s += get_num_sub_groups())
+    swiglu_sb(gu + at + (size_t)m * F, F, s, m, M, m < M_valid, 1, 0, aq + at, asc + at / 32, absum + at / 16, 1);
 }
 
 // ---- Whisper (zero/whisper_engine.h): its LayerNorms and the GELU of its FFN together with the next GEMM's

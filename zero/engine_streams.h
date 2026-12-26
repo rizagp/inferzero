@@ -69,10 +69,22 @@
     run(name, k, 2, gws, lws);
     h8_last_K_ = -1;
   }
-  void stream_write_rows(const char* name, cl_mem out, cl_mem rw, int ldw, int T) {
-    cl_kernel k = kernel("ops", stream_w_defs(), "stream_write");
+  // part: the rows' weights made in the same launch (-DSTREAM_MIXP) from their products' partial sums, ns slices a row,
+  // and stored in rw
+  struct StreamMix {
+    cl_mem part = nullptr, base = nullptr, scale = nullptr;
+    int ns = 0, iters = 0;
+    float ep = 0.0f;
+  };
+  void stream_write_rows(const char* name, cl_mem out, cl_mem rw, int ldw, int T, const StreamMix* mix = nullptr) {
+    cl_kernel k = kernel("ops", stream_w_defs() + (mix ? " -DSTREAM_MIXP" : ""), "stream_write");
     int E = hp.n_embd;
     set_args(k, 0, x_, out, rw, ldw, E);
+    if (mix) {
+      int ns = mix->ns, xw = hp.hce(), it = mix->iters;
+      float eps = hp.eps, ep = mix->ep;
+      set_args(k, 5, mix->part, ns, xw, mix->base, mix->scale, eps, ep, it);
+    }
     size_t gws[2] = {(size_t)E / 8, (size_t)T}, lws[2] = {256, 1};
     while (gws[0] % lws[0]) lws[0] /= 2;
     run(name, k, 2, gws, lws);

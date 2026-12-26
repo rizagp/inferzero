@@ -67,6 +67,7 @@ Switches (all default on; each one's off value restores the earlier kernel):
 | `ARC_FA_SETS=0` | the shared float attention for prompt chunks (`attn_fa_gh -DFA_SETS`) and the shared ring store: `ds_attn_gh`, `ds_ring_store`, the same bits |
 | `ARC_DS_STREAMS=0` | the shared stream kernels (`stream_read`, `stream_write -DSTREAM_W=4`): `ds_collapse`, `ds_expand`, the same bits |
 | `ARC_DS_IX1=1` | the lane-per-row indexer scores: one work-item per score |
+| `ARC_DS_FOLD=0` | the folded launches of a layer, 24 for 35 with one token (`docs/design-ds41-shared.md`) |
 
 New forms, off until their KL and speed are measured on GPUs (`docs/design-ds41-shared.md`):
 

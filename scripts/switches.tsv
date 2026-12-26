@@ -56,6 +56,7 @@ ARC_DRIVER_RESERVE_GB	memory and the memory plan	no	kind,userdoc	stays: a user o
 ARC_DS_ATTN_GH	a model's own path: DeepSeek-V4.1	yes	docs	retire
 ARC_DS_ATTN_HPW	a model's own path: DeepSeek-V4.1	yes	docs	catalog + tuner
 ARC_DS_ATTN1	a model's own path: DeepSeek-V4.1	yes	docs	retire
+ARC_DS_FOLD	a model's own path: DeepSeek-V4.1	yes	docs	=0 DeepSeek-V4.1's launches one by one in place of the folded ones (bit for bit); retire once GPU runs show the same logits
 ARC_DS_IX1	a model's own path: DeepSeek-V4.1	yes	docs	retire
 ARC_DS_KV32	a model's own path: DeepSeek-V4.1	yes	docs	registry row
 ARC_DS_KV8	a model's own path: DeepSeek-V4.1	yes	docs	opt-in (KL-checked, with ARC_FA_SETS=2: DeepSeek-V4.1's attention keys in int8, a scale per 128 values, half the f16 rows): KL on the real model, then speed, decide

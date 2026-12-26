@@ -30,6 +30,18 @@ On top: an index layer 5 (`ix_proj`, `ix_q_b`, the queries' RoPE, scores, top-k)
 **The floor** (design-shared-gemm.md 3.7) is 10 launches a plain layer with the MoE's 3, so 7 for this part: the mix
 product, q_a + kv, q_b, the attention, the output groups, out_b, the FFN's mix product.
 
+**After step 4** (`ARC_DS_FOLD`, bit for bit): 24 launches with one token, 26 for a chunk.
+
+| Fold | One token | A chunk |
+|---|---|---|
+| the key rows' and the queries' RoPE in one launch (`ds_rope_qk`) | -1 | -1 |
+| one token's key straight into its window slot: the key it replaces is W positions back, out of the window | -1 | |
+| the mixes of up to 8 rows made in `stream_write` (a site's input reads the other site's mix, so its own is first read there) | -2 | |
+| the 8 output groups' int8 rows in one launch (`quant_groups`) | -7 | -7 |
+
+Still above the floor: the 8 output products (one launch for them needs a grouped product in the shared layer), the
+two launches of the split attention, and the norms and int8 rows between products (they would be epilogues).
+
 ## Which shared piece takes what
 
 | Kernel | Goes to | What the shared piece lacked |
@@ -73,6 +85,10 @@ but not equal. So it is a new form behind a switch, checked by KL.
    strategy.
 4. Fewer launches, bit for bit.
 5. The replaced kernels deleted, after the GPU runs.
+
+What was checked without a GPU: the old and the new kernels of steps 2 and 4 in an emulation of their work-groups and
+sub-groups on the CPU, equal bit for bit; step 3's attention forms there within 5e-7 of f64. The compiler may fuse a
+multiply and an add differently in two kernels, so only a GPU run shows the same logits.
 
 ## The three modes (a proposal, nothing chosen yet)
 

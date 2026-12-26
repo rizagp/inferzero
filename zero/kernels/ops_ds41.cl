@@ -231,6 +231,34 @@ __kernel void ds_expand(__global float* x, __global const float* f, __global con
   }
 }
 
+// A lane's per = K / 16 values of a row: those of the last R rotated as adjacent pairs by table row prow
+inline void ds_rope_lane(float* v, int per, int l, int K, __global const float2* tab, int R, int prow, float sign) {
+  const int r0 = K - R;
+  for (int i = 0; i < per; i += 2) {
+    const int e = l * per + i;
+    if (e >= r0) {
+      const float2 cs = tab[(size_t)prow * (R / 2) + (e - r0) / 2];
+      const float sn = sign * cs.y, a = v[i], b = v[i + 1];
+      v[i] = a * cs.x - b * sn;
+      v[i + 1] = a * sn + b * cs.x;
+    }
+  }
+}
+// and stored into row `row` of dst, in its type
+inline void ds_row_store(const float* v, int per, int l, int K, __global DSDST_T* dst, int row) {
+  __global DSDST_T* d = dst + (size_t)row * DSDST_ROW(K) + l * per;
+#ifdef DS_DST_I8  // (128 values: 2048 / K lanes, K / 16 values each; K 128 .. 512, a power of two)
+  float amax = 0.0f;
+  for (int i = 0; i < per; ++i) amax = fmax(amax, fabs(v[i]));
+  for (int o = 1; o < 128 / per; o <<= 1) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, o));
+  const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+  for (int i = 0; i < per; ++i) d[i] = convert_char_rte(v[i] * inv);
+  if (l % (128 / per) == 0) ((__global float*)(dst + (size_t)row * DSDST_ROW(K) + K))[l * per / 128] = amax / 127.0f;
+#else
+  for (int i = 0; i < per; ++i) DSDST_ST(v[i], d, i);
+#endif
+}
+
 // Rows of K values (src row r at src + r * K, dst likewise): optionally rmsnorm with w, then the last R values rotated
 // as adjacent pairs at the row's position (table rows of (cos, sin) for R/2 frequencies; row r's table row is
 // (r / rpp) * pmul + poff), sign -1: the inverse rotation. One sub-group per row: lane l holds values l*K/16 ...
@@ -244,7 +272,6 @@ __kernel void ds_norm_rope(__global const float* src, __global DSDST_T* dst, int
   //  to do; no sub-group operation follows in that mode)
   if (use_norm == 2 && (l + 1) * per <= K - R) return;
   __global const float* s = src + (size_t)r * K + l * per;
-  __global DSDST_T* d = dst + (size_t)(r + drow0) * DSDST_ROW(K) + l * per;  // (drow0: the first destination row)
   float v[32];
   float ss = 0.0f;
   for (int i = 0; i < per; ++i) {
@@ -256,28 +283,41 @@ __kernel void ds_norm_rope(__global const float* src, __global DSDST_T* dst, int
     const float rs = rsqrt(ss / K + eps);
     for (int i = 0; i < per; ++i) v[i] = v[i] * rs * w[l * per + i];
   }
-  const int r0 = K - R, prow = (r / rpp) * pmul + poff;
-  for (int i = 0; i < per; i += 2) {
-    const int e = l * per + i;
-    if (e >= r0) {
-      const float2 cs = tab[(size_t)prow * (R / 2) + (e - r0) / 2];
-      const float sn = sign * cs.y, a = v[i], b = v[i + 1];
-      v[i] = a * cs.x - b * sn;
-      v[i + 1] = a * sn + b * cs.x;
-    }
-  }
-#ifdef DS_DST_I8  // (128 values: 2048 / K lanes, K / 16 values each; K 128 .. 512, a power of two)
-  float amax = 0.0f;
-  for (int i = 0; i < per; ++i) amax = fmax(amax, fabs(v[i]));
-  for (int o = 1; o < 128 / per; o <<= 1) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, o));
-  const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
-  for (int i = 0; i < per; ++i) d[i] = convert_char_rte(v[i] * inv);
-  if (l % (128 / per) == 0)
-    ((__global float*)(dst + (size_t)(r + drow0) * DSDST_ROW(K) + K))[l * per / 128] = amax / 127.0f;
-#else
-  for (int i = 0; i < per; ++i) DSDST_ST(v[i], d, i);
-#endif
+  ds_rope_lane(v, per, l, K, tab, R, (r / rpp) * pmul + poff, sign);
+  ds_row_store(v, per, l, K, dst, r + drow0);  // (drow0: the first destination row)
 }
+
+#ifdef DS_ROPE_QK
+// The chunk's key rows and its queries in one launch: rows 0 .. nk - 1 as ds_norm_rope with a norm (src, dst, drow0,
+// w; one a token), then nq rows of q in place as with use_norm 2 (H a token). grid (16, nk + nq), local (16, 1).
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void ds_rope_qk(__global const float* src, __global DSDST_T* dst, int drow0, int K, __global const float* w,
+                         float eps, __global const float2* tab, int R, int poff, int nk, __global float* q, int H) {
+  const int r = get_group_id(1), l = get_sub_group_local_id(), per = K / 16;
+  const bool key = r < nk;
+  if (!key && (l + 1) * per <= K - R) return;  // (no sub-group operation follows for a query's row)
+  const int t = key ? r : (r - nk) / H;
+  __global float* qr = q + (size_t)(key ? 0 : r - nk) * K + l * per;
+  float v[32];
+  if (key) {
+    __global const float* s = src + (size_t)r * K + l * per;
+    float ss = 0.0f;
+    for (int i = 0; i < per; ++i) {
+      v[i] = s[i];
+      ss += v[i] * v[i];
+    }
+    ss = sub_group_reduce_add(ss);
+    const float rs = rsqrt(ss / K + eps);
+    for (int i = 0; i < per; ++i) v[i] = v[i] * rs * w[l * per + i];
+  } else {
+    for (int i = 0; i < per; ++i) v[i] = qr[i];
+  }
+  ds_rope_lane(v, per, l, K, tab, R, t + poff, 1.0f);
+  if (key) ds_row_store(v, per, l, K, dst, r + drow0);
+  else
+    for (int i = 0; i < per; ++i) qr[i] = v[i];
+}
+#endif
 
 // The compressor: compressed row q (absolute row n0 + q) from the tokens j*rt .. j*rt + rt - 1 (j = n0 + q), each the
 // chunk's row p - pos or, before the chunk, a pending row (pend [rt-1][2][D]: values, scores of tokens n0*rt ..):
@@ -573,7 +613,8 @@ __kernel void ds_attn(__global const float* q, __global const DSKV_T* kv, __glob
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void ds_attn_split(__global const float* q, __global const DSKV_T* kv, __global const DSKV_T* ring, int W,
                             __global const DSKV_T* cc, __global const int* sel, __global const int* nsel, int use_sel,
-                            int ldsel, __global const float* sinks, int pos, int H, int S, __global float* part) {
+                            int ldsel, __global const float* sinks, int pos, int pn, int H, int S,
+                            __global float* part) {  // (pn: the first position in kv; before it in the ring)
   const int h = get_global_id(0) / 16, t = get_group_id(1), s = get_group_id(2), l = get_sub_group_local_id();
   const int D = 512, p = pos + t;
   float qv[32], o[32];
@@ -589,7 +630,7 @@ __kernel void ds_attn_split(__global const float* q, __global const DSKV_T* kv, 
   for (int i0 = s * per; i0 < min(n, (s + 1) * per); ++i0) {
     const int kk = i0 < nw ? s0 + i0 : p + 1 + (i0 - nw);
     __global const DSKV_T* kr;
-    if (kk <= p) kr = kk >= pos ? kv + (size_t)(kk - pos) * D : ring + (size_t)(kk % W) * D;
+    if (kk <= p) kr = kk >= pn ? kv + (size_t)(kk - pn) * D : ring + (size_t)(kk % W) * D;
     else kr = cc + (size_t)sel[(size_t)t * ldsel + (kk - p - 1)] * D;
     kr += l * 32;
     float kv32[32], d = 0.0f;

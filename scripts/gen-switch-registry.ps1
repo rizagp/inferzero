@@ -382,6 +382,8 @@ $overrides["ATTN_FX_WG"] = "alias of ARC_ATTN_PLAN's nt= / nh= (a one-line note)
 $overrides["FA_SETS"] = "=0 DeepSeek-V4.1's own prompt attention and ring store in place of the shared float " +
   "attention over two key sets (=1, the default, bit for bit); =2 also 1-8 rows and any head count (KL-checked, " +
   "opt-in until measured)"
+$overrides["DS_FOLD"] = "=0 DeepSeek-V4.1's launches one by one in place of the folded ones (bit for bit); retire " +
+  "once GPU runs show the same logits"
 $overrides["DS_KV8"] = "opt-in (KL-checked, with ARC_FA_SETS=2: DeepSeek-V4.1's attention keys in int8, a scale " +
   "per 128 values, half the f16 rows): KL on the real model, then speed, decide"
 $overrides["DS_MIXF"] = "opt-in (KL-checked: a prompt chunk's stream mixes through the shared f32 strategy, on XMX " +
