@@ -283,9 +283,6 @@ struct KindEntry {
   //  the same on both. The form's KL: the laptop's emulation, 262 tokens against f32, 0.00319 against 0.00347
   //  without it)
   bool vit_xmx = false;
-  // (their layers' products in H8 wide, one int8 pass: strategies/enc_h8.h, ARC_VIT_H8; KL-checked. Off on every kind
-  //  until measured)
-  bool vit_h8 = false;
   // (their attention on XMX, vit_x.cl vit_attn_x: zero/gemm/strategies/vit_attn.h, ARC_VIT_ATTN_XMX;
   //  VitAttnIn::kind_xmx, as above. The B-series since 2026-12-18: with the products a B60 727 -> 260 ms (#121),
   //  a B580 640 -> 226 (#123), KL at most 0.0007; slower on 8 lanes, the 140T and the A770)
@@ -310,6 +307,9 @@ struct KindEntry {
   // (the float attention's prompt chunks on XMX, attn_fx16.cl: strategies/attn_float.h, ARC_FA_XMX; KL-checked, not
   //  bit for bit. Off on every kind until measured)
   bool fa_xmx = false;
+  // (their layers' products in H8 wide, one int8 pass: strategies/enc_h8.h, ARC_VIT_H8; KL-checked. Off on every kind
+  //  until measured)
+  bool vit_h8 = false;
 };
 
 // (one row a kind, in Kind's order)

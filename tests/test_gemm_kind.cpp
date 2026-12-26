@@ -127,8 +127,8 @@ int main() {
      //  middle turned fa_xmx on and moe_gemm_q8 off on the B-series, 2026-12-26)
     bool unmeasured = false;
     for (int k = 0; k < (int)K::Count; ++k)
-      unmeasured = unmeasured || d((K)k, 0).fa_xmx;
-    def("fa_xmx off on every kind", !unmeasured);
+      unmeasured = unmeasured || d((K)k, 0).fa_xmx || d((K)k, 0).vit_h8;
+    def("fa_xmx, vit_h8 off on every kind", !unmeasured);
   }
   {  // (2026-12-18, release .06: the lean tile's Q8_0 form off everywhere; H8_DENSE for Inkling alone also on
      //  Alchemist, and the 140T since 2026-12-19; Inkling's deep expert prefetch off on Alchemist only; all with DPAS)
