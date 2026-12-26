@@ -21,6 +21,18 @@
   model's answer. With it go its drafter, its image and audio encoders, its chat format, its entries in the launchers
   and in `setup`, Gemma 4 E4B as a transcript model, and the switches `ARC_G4_*`. The releases before this one keep
   running it. Every other model computes what it did.
+- **An MTP drafter that is loaded but not drafting costs less.** Its block was run in full for every token and every
+  prompt chunk to keep its cache up to date, although only its keys and values were needed. Now it stops there: Qwen4
+  35B UD-IQ2_XXS in balanced mode generates 3 % faster on an A770 and 2 % on a B580, and reads a 4K prompt 4 and 5 %
+  faster, the same text. That is about half of what a loaded drafter costs. Drafting itself is as fast as before.
+- **A change in a chat of a few thousand tokens no longer reads it all again on a card the model barely fits.** Where a
+  Qwen model's weights are decoded just in time (the 27B on a 12 GB card), the points the server can go back to were
+  8,192 to 16,384 tokens apart, so a shorter prompt had none: another last question in a 5,100-token chat read 5,072
+  tokens again. Now one is taken near the prompt's end while it runs, and one in the middle from 8,192 tokens on.
+- **The first prompt waits less for the SSD where the RAM holds every expert of a MoE model.** With that much RAM only the
+  experts in the GPU's cache were loaded at the start, and the first prompts read the others. The server now reads them
+  in the background after the start, in small steps while no request runs (`ARC_XTIER_FILL=0` turns it off). Graphics
+  cards only.
 - **Stopping the server keeps the open chat.** With a session cache on (the launchers' default), Ctrl+C, `docker stop`,
   a closed console window and the Linux launcher ended the server without saving the chat it held, so the next start
   read it all again; and with `--no-webui` `zero-server stop` and `restart` could not save it either, without a word.
