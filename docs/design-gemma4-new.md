@@ -4,7 +4,8 @@ The user, 2026-12-26: Gemma 4 leaves the engine whole, its parts in the shared l
 again from nothing on the shared design's fast path, with the three modes, DPAS / DPASW, the wide H8, and every feature
 on every card. The files are Google's QAT ones (Q4_0). This page replaces `docs/gemma4-shared-design.md`.
 
-Branch `feat/gemma4-new`. `main` and the releases keep today's Gemma 4 until the new one has everything in "Done when".
+The old code leaves `main` too, right away (the user, the same day). New Models writes the new code, the Optimizer tunes
+it, the Developer runs it on the CPU and the GPUs, the Reviewer reviews.
 
 ## The models
 
@@ -81,5 +82,5 @@ Each step ends with its check. DP4a first in each step, then XMX: DP4a runs on e
 ## Done when
 
 Every mode of E4B, 12B, 26B and 31B is within its limit on a B580 and an A770, or the ledger says which is not and why;
-the steps above are checked on the B580, the A770 and the 245K's iGPU; nothing is slower than today's Gemma 4 on those
+the steps above are checked on the B580, the A770 and the 245K's iGPU; nothing is slower than the old Gemma 4 on those
 three; and `docs/design-model-parity.md` has no "no" in Gemma 4's row. Other cards are for their owners to measure.
