@@ -179,6 +179,7 @@ static ImageRGB read_image(const char* path) {
 // for the f32 references: <image>.g4v.bin the embeddings (header n_tok, n_out, 0), <image>.g4v.rgb the resized picture
 static void write_g4v(const std::string& image, const std::vector<float>& rows, int n_tok, int n_out,
                       const ImageRGB& px) {
+  if (zrt::launch_stats) return;  // (the launch budget's run reads the count alone: no file beside the picture)
   const int hdr[3] = {n_tok, n_out, 0}, dim[2] = {px.w, px.h};
   FILE* fb = fopen((image + ".g4v.bin").c_str(), "wb");
   FILE* fp = fopen((image + ".g4v.rgb").c_str(), "wb");
@@ -664,7 +665,7 @@ static int gemma4_main(Engine& eng, const char* mmproj, const ImageRGB& im, cons
   print_rows_hash(rows);
   if (eng.profile) print_profile(eng);
   eng.profile = false;
-  if (!zrt::launch_stats) write_g4v(image, rows, n_tok, vis.n_out, img::resize_bicubic(im, W, H));
+  write_g4v(image, rows, n_tok, vis.n_out, img::resize_bicubic(im, W, H));
   const char* lm = getenv("ARC_VIS_LM");
   if (!lm && !g_compare) return 0;
   if (eng.hp.arch != "gemma4" || vis.n_out != eng.hp.n_embd)
