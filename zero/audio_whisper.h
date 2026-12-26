@@ -86,7 +86,7 @@ class WhisperEncoder : public Encoder {
   // passes (ARC_WH_Q2); loaded(l): layer l's weights are on the GPU
   WhisperEncoder(const whisper::Model& m, Engine& eng, cl_mem out, int q2_from, const std::function<void(int)>& loaded)
       : Encoder(eng, {"the speech encoder (Whisper)", "enc_gemm", "enc_attn", "ln_quant", "gelu_quant", "bias_res", 2,
-                      false, false, true}),
+                      false, true}),
         w_{eng, m}, mels_(m.hp.n_mels) {
     n_embd = m.hp.d, n_ff = ffn_width(m), n_layer = m.hp.enc_layers, n_head = m.hp.n_head;
     eps = 1e-5f;

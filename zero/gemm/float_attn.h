@@ -70,7 +70,8 @@ inline int float_gq(int hpg, int most) {
 
 inline FloatLaunch plan_float_attn(const FloatAttn& a, int n, int p0, const FloatAttnEnv& env) {
   auto opt = [](const char* k, int v) { return " -D" + std::string(k) + "=" + std::to_string(v); };
-  const std::string big = "-cl-intel-256-GRF-per-thread", kdef = std::string(a.kf16 ? " -DK_F16" : "") + (a.cross ? " -DFA_CROSS" : "");
+  const std::string big = "-cl-intel-256-GRF-per-thread";
+  const std::string kdef = std::string(a.kf16 ? " -DK_F16" : "") + (a.cross ? " -DFA_CROSS" : "");
   const int hd = a.hd, hpg = a.hpg();
   // (head 512: 2 q heads a sub-group instead of 4, 11.4 KB spill -> less)
   const int gq = float_gq(hpg, env.gq ? env.gq : hd >= 512 ? 2 : 4);
