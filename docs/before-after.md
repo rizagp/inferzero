@@ -102,6 +102,18 @@ That property is what every speed change is held to:
   Model and buffers take 3.96 GiB, not 4.01. `ARC_HC_W8=0`, which asks for the f32 product, is not taken with the
   switch: the same logits with and without it, and 2 launches of `hc_gemm_f32` (the PLE pair), where it makes 162
   without the switch.
+
+  Speed on the same card, off / on / on / off, every expert on the card, the best of three passes over a prompt of
+  4,096 tokens, and 64 tokens generated:
+
+  | | Off | On |
+  |---|---|---|
+  | precise, prompt | 1,680 / 1,747 tok/s | 1,711 / 1,734 tok/s |
+  | balanced, prompt | 1,967 / 2,002 tok/s | 1,924 / 1,954 tok/s (-2 %) |
+  | precise, generation | 37.9 / 57.5 tok/s | 45.1 / 59.2 tok/s |
+  | balanced, generation | 47.6 / 58.0 tok/s | 38.1 / 40.2 tok/s |
+
+  The box ran other programs meanwhile, and generation scatters too much for a verdict; balanced may lose some there.
 - **2026-12-26, the split DPAS works in the 8-lane expert kernels, still opt-in** (`ARC_MOE_DPASW=1` with
   `ARC_MOE_X8=1` or `ARC_MOE_RG_XMX=1`). The tile loop of `gemm_x8.cl` and of `moe_rg` was bounded by the work-group's
   own id, so the compiler turned the fused pair off (`require_disable_eufusion`) and each sub-group got its own four
