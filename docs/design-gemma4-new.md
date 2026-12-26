@@ -88,6 +88,15 @@ Step 6 is written too, the same way untested on a GPU: the layers that read anot
 no cache of their own, their `attn_prep` launched for q alone) and the per-layer embeddings (`zero/engine_ple.h`). On
 one GPU; a prompt longer than a chunk runs chunk by chunk, not layer by layer.
 
+The H8 products are off for Gemma 4 until they are measured on this code (`h8_model_ok`), which is not a decision
+against them: one H8 pass gave KL 0.155 on the 12B in the old code. Next to measure: H8 with the activations or the
+weights in two planes, and H8 in part of the matrices or layers.
+
+On Alchemist every XMX product takes the split form (DPASW, only on cards with fused EU pairs), the B-series the
+16-lane wide tile: the dense products through `gemm_xw8.cl`, the experts and the attention through the shared kernels as
+those get it, never through a kernel of Gemma's own. DPASW gave wrong results on an A770 in two kernels in November
+(docs/xe2-tuning.md), so a form with it runs only after its start check against plain DPAS.
+
 ## Done when
 
 Every mode of E4B, 12B, 26B and 31B is within its limit on a B580 and an A770, or the ledger says which is not and why;
