@@ -343,7 +343,7 @@
       // (ARC_XTIER_COMP, issue #133: the tier holds what the GPU's cache does not, ExpertStore::complement. The default
       //  wherever there is a tier (discrete cards; iGPUs have none) since 2026-12-04: three owners' runs read 60-97 %
       //  less from the SSD (CHANGELOG); =0 the old tier. Only where the tier alone cannot hold this GPU's share of the
-      //  experts: where it can, the cache's fill at load puts every expert in it already, xcache.h warm)
+      //  experts: where it can, the cache's fill at load and the server's while idle put every expert in it, xcache.h)
       const uint64_t share = xtier_share(*xc_);
       xc_->st.set_complement(xtier_complement(*xc_, ram));
       if (XCache::xhost_env() && xc_->st.complement())
@@ -355,6 +355,17 @@
                                          : "");
     }
   }
+  bool all_experts_cached() const {
+    if (!xc_) return false;
+    const XCache& x = *xc_;
+    for (size_t p = 0; p < x.pools.size(); ++p) {
+      int64_t want = 0;
+      for (size_t l = 0; l < x.lrec.size() && l < x.pool_of.size(); ++l)
+        if (x.pool_of[l] == (int)p && x.lrec[l]) want += x.nloc();
+      if (x.pools[p].n < want) return false;
+    }
+    return true;
+  }
   // The tier in complement mode against what it is for, once the GPU's cache is sized (2026-12-08, #133): the experts
   // the cache does not hold, in the bytes they take in the tier (a slot each where the sizes share one,
   // ExpertStore::tier_bytes: their own bytes would leave it ~4-5 % short on a mixed file), and room to pack them
@@ -363,7 +374,8 @@
   // that is lowered to it: RAM the tier would never use stays the system's; one below it grows towards it
   // (xram::grow). A size the user set is kept.
   // Where the tier is short of it, one line says by how much: those experts are read from the SSD. A tier that holds
-  // every expert (not complement mode: the cache's fill at load puts them all in) is left as it is
+  // every expert (not complement mode: the server fills it, tier_idle_step) is left as it is.
+
   // The RAM the tier leaves free as it grows, the margin its size was taken with: 4 GiB under the engine's own size,
   // 2 under one the user set, the prompt checkpoints' RAM, and a split's other GPUs' next pieces
   uint64_t tier_grow_floor() const {
@@ -393,6 +405,9 @@
  public:
   // (a layer split's stage loop, zero/mgpu/engine_pp.h: whether this engine streams experts, and the RAM tier it kept)
   bool has_expert_stream() const { return xc_ != nullptr; }
+  // One step of filling a RAM tier that holds every expert (XCache::tier_idle_step), on every GPU of a split: false
+  // when nothing is left. For the server, between requests: the engine must not run meanwhile
+  bool tier_idle_step();  // (zero/mgpu/engine_pp.h)
   uint64_t ram_tier_cap_bytes() const { return xc_ ? xc_->st.ram_capacity() : 0; }
  private:
   void fit_tier_to_complement(XCache& x) {
@@ -406,14 +421,7 @@
     //  the cache shrinks later for an encoder or on OOM, dropped experts read from the SSD instead of a 1 GiB tier;
     //  giving the RAM to the next stage is still the better trade)
     if (opt.pp_size > 1 && tier_auto_) {
-      bool all_fit = true;
-      for (size_t p = 0; p < x.pools.size(); ++p) {
-        int64_t want = 0;
-        for (size_t l = 0; l < x.lrec.size() && l < x.pool_of.size(); ++l)
-          if (x.pool_of[l] == (int)p && x.lrec[l]) want += x.nloc();
-        if (x.pools[p].n < want) { all_fit = false; break; }
-      }
-      if (all_fit) {
+      if (all_experts_cached()) {
         if (say)
           zlog::eprintf("inferzero: the RAM tier lowered from %.1f to 0.0 GiB: the GPU's cache holds all of its "
                         "experts\n", st.ram_cap() / GiB);
@@ -1281,6 +1289,8 @@
     m.engine = zrt::D().device_bytes;
     return m;
   }
+  // (experts a prompt had to read so far, not in the cache: 0 without streaming)
+  uint64_t prompt_expert_reads() const { return xc_ ? xc_->p_reads : 0; }
   // expert cache statistics (empty without streaming)
   std::string expert_stats() const {  // (+ host times, see stream_layer)
     if (!xc_) return "";

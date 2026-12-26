@@ -1040,6 +1040,18 @@
   // Runs the nextn block over n rows at positions p0..: inputs [enorm(embedding(toks[r])) | hnorm(h row r)] with h
   // rows from `hsrc` (main-model hidden states after the output norm, one position earlier), then eh_proj, one
   // gated-attention layer and the FFN (own KV cache). With `logits`, the shared head on the last row -> logits_.
+  // Without `logits` and `hout` (the block's upkeep: a prompt's chunk, a plain step, accepted drafts before a
+  // snapshot) only the layer's K / V, and QSA's pooled keys and tail, are read later: the pass ends there, KvOnly.
+  // The same K / V, so the same drafts
+  bool kv_only_ = false;  // (layer_attn and qsa_seq stop once the caches are written)
+  struct KvOnly {
+    bool& f;
+    explicit KvOnly(bool& flag, bool on) : f(flag) { f = on; }
+    ~KvOnly() { f = false; }
+  };
+  bool mtp_kv_only(bool logits, cl_mem hout) const {
+    return !logits && !hout && batch_.empty() && !float_attn_model();  // (layer_float_attn has no stop)
+  }
   void mtp_rows(const int* toks, cl_mem hsrc, int n, int p0, bool logits, cl_mem hout = nullptr) {
     MtpDims mtp_dims(*this);  // (a split: GPU 0's whole-shape layer; see engine_tp_shard.h)
     const PartScope part(*this, kDraft);
@@ -1072,9 +1084,15 @@
     x_ = mtp_x_;
     pos = p0;
     linear("mtp_eh_proj", eh_proj_, Mp, x_, E, 0, 0, true);
-    layer_attn(mtp_, n, Mp);
-    if (hp.moe) layer_moe(mtp_, n, Mp);
-    else layer_ffn(mtp_, n, Mp);
+    const bool kv = mtp_kv_only(logits, hout);
+    {
+      const KvOnly stop(kv_only_, kv);
+      layer_attn(mtp_, n, Mp);
+    }
+    if (!kv) {
+      if (hp.moe) layer_moe(mtp_, n, Mp);
+      else layer_ffn(mtp_, n, Mp);
+    }
     if (logits) {  // (only the drafts ask for logits here: the reduced head when ARC_MTP_VOCAB is on)
       head_rows(n - 1, 1, shnorm_, hout, use_draft_head() ? &draft_head_ : nullptr);
     }
@@ -1132,11 +1150,17 @@
     cur_T_ = n;
     Layer& L = mtp_;
     hc_mix(L.hc_norm[0], L.hc_down[0], L.hc_up[0], n, Mp, act32_for(false), 0);
-    layer_attn(L, n, Mp);
-    hc_combine(L.hc_down[0].N, n);
-    hc_mix(L.hc_norm[1], L.hc_down[1], L.hc_up[1], n, Mp, 1, 0);
-    layer_moe(L, n, Mp);
-    hc_combine(L.hc_down[1].N, n);
+    const bool kv = mtp_kv_only(logits, hout);
+    {
+      const KvOnly stop(kv_only_, kv);
+      layer_attn(L, n, Mp);
+    }
+    if (!kv) {
+      hc_combine(L.hc_down[0].N, n);
+      hc_mix(L.hc_norm[1], L.hc_down[1], L.hc_up[1], n, Mp, 1, 0);
+      layer_moe(L, n, Mp);
+      hc_combine(L.hc_down[1].N, n);
+    }
     if (hout) CL_CHECK(clEnqueueCopyBuffer(cl_.queue, x_, hout, (size_t)(n - 1) * W4, 0, W4, 0, nullptr, nullptr));
     if (logits) {
       cur_T_ = 1;
@@ -1277,10 +1301,21 @@
       for (int i = 0; i < N; ++i) memcpy(s.data() + (size_t)i * rb, data + (size_t)ids[i] * rb, rb);
       return s;
     });
+    cl_mem head = nullptr;
+    try {
+      const zrt::OomThrows oom;  // (an allocation that fails throws here: it ends the process otherwise)
+      head = upload_padded(type, sub.data(), sub.size());
+    } catch (const zrt::GpuWaitError&) {
+      throw;
+    } catch (const std::exception& e) {  // (no room for it: a smaller head only saves time)
+      LOG_WRN("ARC_MTP_VOCAB=%d: no memory for its %.0f MB (%s): the full head drafts\n", want,
+              sub.size() / 1e6, e.what());
+      return;
+    }
     draft_head_.N = N;
     draft_head_.K = lm_head_.K;
     draft_head_.type = type;
-    draft_head_.raw = upload_padded(type, sub.data(), sub.size());
+    draft_head_.raw = head;
     draft_head_.host = up_host_;
     draft_ids_ = ids;
     if (const int raw = mtp_vocab_tier_env(); raw > 0 && !opt.dry) {
