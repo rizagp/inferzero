@@ -283,6 +283,9 @@ struct KindEntry {
   //  the same on both. The form's KL: the laptop's emulation, 262 tokens against f32, 0.00319 against 0.00347
   //  without it)
   bool vit_xmx = false;
+  // the encoders' f16 products on 8 lanes with the split DPAS (vit_x.cl -DVX_DPASW, ARC_VIT_DPASW): off until an A770
+  // measures it
+  bool vit_dpasw = false;
   // (their attention on XMX, vit_x.cl vit_attn_x: zero/gemm/strategies/vit_attn.h, ARC_VIT_ATTN_XMX;
   //  VitAttnIn::kind_xmx, as above. The B-series since 2026-12-18: with the products a B60 727 -> 260 ms (#121),
   //  a B580 640 -> 226 (#123), KL at most 0.0007; slower on 8 lanes, the 140T and the A770)
@@ -431,7 +434,7 @@ struct GpuDefaults {
   // where it is not measured, and on the laptop's 125H (at ~95 % of its bandwidth there: hc_cnorm 422 -> 429-440 ms)
   bool hc_cnorm_ilp = false;
   int gdn_ahead = 0;       // (KindEntry::gdn_ahead)
-  bool vit_xmx = false, vit_attn_xmx = false;  // (KindEntry's)
+  bool vit_xmx = false, vit_dpasw = false, vit_attn_xmx = false;  // (KindEntry's)
   // the prompt chunk's f32 products (Qwen4's precise router, its PLE block) on XMX in BF16 halves (ARC_F32_XMX,
   // strategies/f32.h; KL-checked, not bit for bit): on the B-series since 2026-12-24 (a B580, Qwen4 UD-IQ4_XS in its
   // default mode, pp4096 1,527 -> 1,581 tok/s, +3.5 %). Alchemist stays off: an A770 at best 1,021 against 1,021
@@ -659,7 +662,7 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.hc_cnorm = e.hc_cnorm;
   d.hc_cnorm_vec = k == Kind::XeLPG || k == Kind::XeHPG || k == Kind::Xe2HPG;
   d.gdn_ahead = e.gdn_ahead;
-  d.vit_xmx = e.vit_xmx, d.vit_attn_xmx = e.vit_attn_xmx;
+  d.vit_xmx = e.vit_xmx, d.vit_dpasw = e.vit_dpasw, d.vit_attn_xmx = e.vit_attn_xmx;
   d.f32_xmx = k == Kind::Xe2HPG;
   // (2026-12-24: at the 1,280 threads of the B580 and B60; 2026-12-25: also at the 1,024 threads of a Pro B50,
   //  Qwen4 UD-IQ2_XXS chunk 4,096 A B B A: fast pp4096 2,055 -> 2,323 (+13 %), precise 933 -> 1,552 (+66 %,

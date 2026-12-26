@@ -192,6 +192,7 @@ struct F16Params {
   int lanes = 0;        // 0 vit_gemm_f16; 16 / 8 vit_gemm_x with sub-groups of that many lanes
   int rows = 16;        // rows a sub-group
   int wgy = 8;          // row tiles a work-group, halved until it divides theirs
+  bool split = false;   // vit_gemm_x at 8 lanes with its DPAS split over a fused EU pair (dpasw)
 };
 
 // The encoders' attention (zero/gemm/strategies/vit_attn.h): out[m][h * hd + d] over n rows that all see each other
@@ -205,6 +206,7 @@ struct VitAttnIn {
 };
 struct VitAttnParams {
   int lanes = 0;  // 0 vit_attn_rows; 16 / 8 vit_attn_x with sub-groups of that many lanes
+  bool pair = false;  // 8 lanes: vit_attn_p, a fused EU pair sharing the reads of K and V (dpasw)
   int grf = 256;  // its registers
 };
 

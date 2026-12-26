@@ -60,7 +60,7 @@ constexpr uint32_t kDense = op_bit(OpKind::Dense), kGateUp = op_bit(OpKind::Gate
   {Route::AttnFa, "ops_attn.cl attn_fa (-DFA_QSA: Qwen4 / Flash Next precise)", kAttn, TAny},                          \
   {Route::AttnDec, "ops_attn.cl attn_decode, attn_split, attn_dsplit, attn_combine (9-16 rows: Qwen4's KV8 ring)",    \
    kAttn, T1 | T2_8 | T9_255},                                                                                         \
-  {Route::VitAttn, "ops_vit.cl vit_attn_rows; on XMX vit_x.cl vit_attn_x", kAttn, TAny}
+  {Route::VitAttn, "ops_vit.cl vit_attn_rows; on XMX vit_x.cl vit_attn_x / vit_attn_p", kAttn, TAny}
 
 // ---- Xe-LP: Iris Xe / UHD (no XMX, no 256-register mode)
 inline const Entry kXeLP[] = {

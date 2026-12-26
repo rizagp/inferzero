@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The encoders on Alchemist with the split DPAS, opt-in:** pictures and audio. The two halves of a fused pair of
+  execution units each read half of an operand and exchange them. The products (`ARC_VIT_DPASW=1`) share their rows,
+  with the same results; the attention (`ARC_VIT_ATTN_XMX=1`) shares the keys and values, whose reads made its first
+  XMX form slower than none there. Off until an A770 measures them.
 - **Qwen4's faster prompts on every Alchemist card, not on the A770 alone.** In the default and precise modes the A750,
   A580, A380 and the smaller cards now take the experts with one scale and the wide H8 products, and in fast mode the
   mixers' down projection in one pass, as the A770 does since 2026-12-24 and 25. On Antiquete's A750 a 30,121-token

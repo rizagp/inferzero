@@ -8,6 +8,9 @@
 // without it they are gathered from plain rows, with the same result (bench/pp_kit.cpp times both).
 // -DVX_W2D=N (16 lanes, GPUs with 2D block reads; bench/pp_kit.cpp only): the product's weights [N][K] in
 // one transposed read.
+// -DVX_DPASW (8 lanes, Alchemist; ARC_VIT_DPASW): the product's DPAS split over a fused EU pair (dpasw). The two
+// sub-groups side by side in a work-group take the same rows and other columns: each reads half of the rows' operand
+// and the hardware exchanges the halves. The same products and sums as the plain DPAS.
 // -DTILE_EMU: the DPAS emulated with shuffles (gemm/tile.h.cl, put in front), for tests on GPUs without XMX.
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 #ifndef VX_LANES
@@ -26,6 +29,14 @@ typedef short8 vx_a;
 #else
 typedef int8 vx_a;
 #define vx_mad tile_f16_sg8
+#endif
+#if (defined(VX_DPASW) || defined(VX_PAIR)) && VX_LANES == 8 && !defined(TILE_EMU)
+#ifdef cl_intel_subgroup_split_matrix_multiply_accumulate
+#pragma OPENCL EXTENSION cl_intel_subgroup_split_matrix_multiply_accumulate : enable
+#else  // (the Arc 140T: the driver does not list it, but builds it once declared)
+float8 __attribute__((overloadable)) intel_sub_group_f16_f16_split_matrix_mad_k16(int4 a, int8 b, float8 acc);
+#endif
+#define VX_SPLIT 1
 #endif
 // a DPAS's B operand in one read: 8 pairs of values for each of VX_LANES columns
 #define VX_B(p) as_int8(intel_sub_group_block_read8((__global const uint*)(p)))
@@ -77,6 +88,10 @@ __kernel void vit_gemm_x(__global const half* P, __global const float* rs, __glo
 #pragma unroll
     for (int i = 0; i < VX_NA; ++i) {
       __global const half* pi = p + (size_t)i * 8 * K + k * 8;
+#if defined(VX_SPLIT) && defined(VX_DPASW)  // (rows 0-3 for the pair's first sub-group, 4-7 for its second)
+      const int4 a = as_int4(intel_sub_group_block_read4((__global const uint*)(pi + (n0 & 8) * 8)));
+      s[i] = intel_sub_group_f16_f16_split_matrix_mad_k16(a, b, s[i]);
+#else
 #if VX_LANES == 16
       const vx_a a = as_short8(intel_sub_group_block_read_us8((__global const ushort*)pi));
 #else
@@ -84,6 +99,7 @@ __kernel void vit_gemm_x(__global const half* P, __global const float* rs, __glo
       const vx_a a = as_int8(intel_sub_group_block_read8((__global const uint*)pi));
 #endif
       s[i] = vx_mad(a, b, s[i]);
+#endif
     }
   }
 #pragma unroll
@@ -329,4 +345,216 @@ __kernel void vit_attn_x(__global const half* q, __global const half* k, __globa
       if (m0 + r < n && d < HD) out[((size_t)(m0 + r) * nh + h) * HD + d] = xr[r];
   }
 }
+
+#ifdef VX_PAIR
+// ---- The attention on 8 lanes with the split DPAS (dpasw; ARC_VIT_ATTN_DPASW, zero/gemm/strategies/vit_attn.h).
+// A split DPAS shares its A operand over a fused EU pair, so the products are vit_attn_x's turned around: a span's keys
+// and values are A, lane = query row:
+//   scores  S[8 keys][8 queries] = K[8 keys][16 dims] . Q[16 dims][8 queries]
+//   P . V   O[8 dims][8 queries] += V[8 dims][16 keys] . P[16 keys][8 queries]
+// Two sub-groups side by side hold 16 query rows and need the same K and V: each reads 4 of the 8 rows of every
+// operand. The softmax is a lane's own: no reduction over the sub-group. Both threads of a pair must run the same DPAS:
+// the loops' bounds are the head's, and a pair stops or goes on as one.
+// -DTILE_EMU: each sub-group reads both halves, and the DPAS is emulated.
+#if VX_LANES != 8
+#error "VX_PAIR: 8 lanes"
+#endif
+#define VP_G (HD / 16)       // whole 16-dim groups of K, pairs of 8-dim groups of V
+#define VP_ODD (HD % 16)     // 8 where 8 dims are left (heads of 72)
+#define VP_O (HD / 8)        // 8-dim groups of the output
+// (in the packed rows a side's 8 rows of two operands lie together: r = 0 .. 3 rows 4 side + r of the first, 4 .. 7
+//  those of the second)
+#define VP_ROW(side, r) (4 * (side) + ((r) & 3) + ((r) & 4) * 2)
+#ifdef VX_SPLIT
+typedef int4 vp_a;
+#define vp_mad intel_sub_group_f16_f16_split_matrix_mad_k16
+#else
+typedef int8 vp_a;
+#define vp_mad tile_f16_sg8
+#endif
+
+// A span's 16 rows of k and v laid out for vit_attn_p, in place, the same bytes after as before:
+//   k  [16-dim group][side][8 keys, VP_ROW][16 dims]; 8 dims left: [side][8 keys][8 dims]
+//   v  [16-dim group][side][8 dims, VP_ROW][16 keys]; 8 dims left: [side][4 dims][16 keys]
+// Whole spans only, as vit_attn_pack. grid (n / 16 * 8, nh), local (8, 1)
+__attribute__((intel_reqd_sub_group_size(8)))
+__kernel void vit_attn_pack_p(__global half* k, __global half* v, int Mp) {
+  const int lane = get_sub_group_local_id(), j0 = 16 * (int)get_group_id(0);
+  const size_t head = (size_t)get_group_id(1) * Mp * HD;
+  __global half* ks = k + head + (size_t)j0 * HD;
+  __global half* vs = v + head + (size_t)j0 * HD;
+  uint x[VP_G][16];  // (key j's dims 16 g + 2 lane, + 1)
+#pragma unroll
+  for (int g = 0; g < VP_G; ++g)
+#pragma unroll
+    for (int j = 0; j < 16; ++j) x[g][j] = intel_sub_group_block_read((__global const uint*)(ks + j * HD + 16 * g));
+#if VP_ODD
+  uint xo[2][4];  // (two keys' 8 dims a word row)
+#pragma unroll
+  for (int s = 0; s < 2; ++s)
+#pragma unroll
+    for (int r = 0; r < 4; ++r)
+      xo[s][r] = ((__global const uint*)(ks + VP_ROW(s, 2 * r + lane / 4) * HD + 16 * VP_G))[lane & 3];
+#endif
+  ushort8 a[VP_O], b[VP_O];  // (values of keys 2 lane and 2 lane + 1)
+#pragma unroll
+  for (int i = 0; i < VP_O; ++i) {
+    a[i] = vload8(0, (__global const ushort*)(vs + 2 * lane * HD + 8 * i));
+    b[i] = vload8(0, (__global const ushort*)(vs + (2 * lane + 1) * HD + 8 * i));
+  }
+  uint w[HD];
+#pragma unroll
+  for (int i = 0; i < VP_O; ++i) vstore8(convert_uint8(a[i]) | convert_uint8(b[i]) << 16, i, w);
+  // (every row is read before one is written over)
+  sub_group_barrier(CLK_GLOBAL_MEM_FENCE);
+#pragma unroll
+  for (int s = 0; s < 2; ++s) {
+#pragma unroll
+    for (int g = 0; g < VP_G; ++g) {
+      const uint* y = x[g];
+      const uint* z = w + 16 * g;
+      intel_sub_group_block_write8((__global uint*)(ks + 256 * g + 128 * s),
+                                   (uint8)(y[VP_ROW(s, 0)], y[VP_ROW(s, 1)], y[VP_ROW(s, 2)], y[VP_ROW(s, 3)],
+                                           y[VP_ROW(s, 4)], y[VP_ROW(s, 5)], y[VP_ROW(s, 6)], y[VP_ROW(s, 7)]));
+      intel_sub_group_block_write8((__global uint*)(vs + 256 * g + 128 * s),
+                                   (uint8)(z[VP_ROW(s, 0)], z[VP_ROW(s, 1)], z[VP_ROW(s, 2)], z[VP_ROW(s, 3)],
+                                           z[VP_ROW(s, 4)], z[VP_ROW(s, 5)], z[VP_ROW(s, 6)], z[VP_ROW(s, 7)]));
+    }
+#if VP_ODD
+    intel_sub_group_block_write4((__global uint*)(ks + 256 * VP_G + 64 * s), vload4(0, xo[s]));
+    intel_sub_group_block_write4((__global uint*)(vs + 256 * VP_G + 64 * s), vload4(0, w + 16 * VP_G + 4 * s));
+#endif
+  }
+}
+
+// One side's 8 rows of a packed operand pair, and the 8 that are left as 8 half rows (keys of 8 dims): two rows a word
+// row, the second moved to the lanes 0 - 3
+#define VP_READ8(p) as_int8(intel_sub_group_block_read8((__global const uint*)(p)))
+#define VP_READ4(p) as_int4(intel_sub_group_block_read4((__global const uint*)(p)))
+inline int8 vp_half_rows(int4 y, int lane) {
+  const int4 z = intel_sub_group_shuffle(y, lane ^ 4);
+  return lane < 4 ? (int8)(y.s0, z.s0, y.s1, z.s1, y.s2, z.s2, y.s3, z.s3) : (int8)(0);
+}
+// (the A operands of keys j0 .. j0 + 15's first and second half from what one side read: the DPAS takes its own side's
+//  rows; emulated, both sides')
+#ifdef VX_SPLIT
+#define VP_A(a0, a1, load)      \
+  {                             \
+    const int8 y_ = load(side); \
+    a0 = y_.lo, a1 = y_.hi;     \
+  }
+#else
+#define VP_A(a0, a1, load)                                     \
+  {                                                            \
+    const int8 y_ = load(0), z_ = load(1);                     \
+    a0 = (int8)(y_.lo, z_.lo), a1 = (int8)(y_.hi, z_.hi);      \
+  }
+#endif
+
+// Keys j0 .. j0 + 15 of vit_attn_p, as va_span. qb: the lane's query row; o, mx, l: its sums
+inline void vp_span(const bool packed, int j0, int n, int lane, int side, const int8* qb, __global const half* kh,
+                    __global const half* vh, float8* o, float* mx, float* l) {
+  __global const half* ks = kh + (size_t)j0 * HD;
+  __global const half* vs = vh + (size_t)j0 * HD;
+  float8 s0 = (float8)(0.0f), s1 = (float8)(0.0f);
+  vp_a a0, a1;
+#pragma unroll
+  for (int g = 0; g < (HD + 15) / 16; ++g) {
+    // (a plain row's 16 dims are an operand row as they lie; past the head's dims: zeros)
+#define VP_KLOAD(s)                                                                                             \
+  (!packed ? (int8)(kp[s][0], kp[s][1], kp[s][2], kp[s][3], kp[s][4], kp[s][5], kp[s][6], kp[s][7])             \
+   : g < VP_G ? VP_READ8(ks + 256 * g + 128 * (s))                                                              \
+              : vp_half_rows(VP_READ4(ks + 256 * VP_G + 64 * (s)), lane))
+    int kp[2][8];
+    if (!packed) {
+#pragma unroll
+      for (int s = 0; s < 2; ++s)
+#pragma unroll
+        for (int r = 0; r < 8; ++r) {
+          const int y = as_int(intel_sub_group_block_read(
+              (__global const uint*)(kh + (size_t)min(j0 + VP_ROW(s, r), n - 1) * HD + 16 * g)));
+          kp[s][r] = 2 * lane + 16 * g < HD ? y : 0;
+        }
+    }
+    VP_A(a0, a1, VP_KLOAD)
+    s0 = vp_mad(a0, qb[g], s0);
+    s1 = vp_mad(a1, qb[g], s1);
+  }
+  float sc[16];
+  vstore8(s0, 0, sc);
+  vstore8(s1, 1, sc);
+  float mn = *mx;
+#pragma unroll
+  for (int j = 0; j < 16; ++j) {
+    if (j0 + j >= n) sc[j] = -INFINITY;
+    mn = fmax(mn, sc[j]);
+  }
+  const float corr = native_exp(*mx - mn);  // (the first span: exp(-inf) = 0)
+  *mx = mn;
+  float sum = *l * corr;
+  uint pw[8];
+#pragma unroll
+  for (int c = 0; c < 8; ++c) {
+    const float p0 = native_exp(sc[2 * c] - mn), p1 = native_exp(sc[2 * c + 1] - mn);
+    sum += p0 + p1;
+    pw[c] = (uint)as_ushort(convert_half_rte(p0)) | (uint)as_ushort(convert_half_rte(p1)) << 16;
+  }
+  *l = sum;
+  const int8 pb = as_int8(vload8(0, pw));
+  // (plain rows: a lane gathers its two keys' values; keys from n on: the last row's, whose P is 0)
+#define VP_VPLAIN(i, s) \
+  as_int4(convert_uint4(vload4(2 * (i) + (s), va)) | convert_uint4(vload4(2 * (i) + (s), vb)) << 16)
+  __global const ushort* va = (__global const ushort*)(vh + (size_t)min(j0 + 2 * lane, n - 1) * HD);
+  __global const ushort* vb = (__global const ushort*)(vh + (size_t)min(j0 + 2 * lane + 1, n - 1) * HD);
+#pragma unroll
+  for (int g = 0; g < VP_G; ++g) {
+#define VP_VLOAD(s) \
+  (packed ? VP_READ8(vs + 256 * g + 128 * (s)) : (int8)(VP_VPLAIN(2 * g, s), VP_VPLAIN(2 * g + 1, s)))
+    VP_A(a0, a1, VP_VLOAD)
+    o[2 * g] = vp_mad(a0, pb, o[2 * g] * corr);
+    o[2 * g + 1] = vp_mad(a1, pb, o[2 * g + 1] * corr);
+  }
+#if VP_ODD
+#define VP_VODD(s) (packed ? VP_READ4(vs + 256 * VP_G + 64 * (s)) : VP_VPLAIN(2 * VP_G, s))
+#ifdef VX_SPLIT
+  a0 = VP_VODD(side);
+#else
+  a0 = (int8)(VP_VODD(0), VP_VODD(1));
+#endif
+  o[2 * VP_G] = vp_mad(a0, pb, o[2 * VP_G] * corr);
+#endif
+}
+
+// vit_attn_x's arguments, grid and local size (32 query rows a work-group: 4 sub-groups, two pairs)
+__attribute__((intel_reqd_sub_group_size(8)))
+__kernel void vit_attn_p(__global const half* q, __global const half* k, __global const half* v, int n, int Mp, int nh,
+                         __global float* out) {
+  const int lane = get_sub_group_local_id(), h = get_group_id(1), m = get_global_id(0), side = m >> 3 & 1;
+  if ((m & ~15) >= n) return;  // (the pair's first row: both threads stop or neither does)
+  __global const half* kh = k + (size_t)h * Mp * HD;
+  __global const half* vh = v + (size_t)h * Mp * HD;
+  // (a row past n: the last one's values, never stored)
+  __global const int* qr = (__global const int*)(q + ((size_t)h * Mp + min(m, n - 1)) * HD);
+  int8 qb[(HD + 15) / 16];
+#pragma unroll
+  for (int g = 0; g < VP_G; ++g) qb[g] = vload8(g, qr);
+#if VP_ODD
+  qb[VP_G] = (int8)(vload4(2 * VP_G, qr), (int4)(0));
+#endif
+  float8 o[VP_O];
+  float mx = -INFINITY, l = 0.0f;
+#pragma unroll
+  for (int i = 0; i < VP_O; ++i) o[i] = (float8)(0.0f);
+  int j0 = 0;
+#ifdef VX_PACKED
+  for (; j0 + 16 <= n; j0 += 16) vp_span(true, j0, n, lane, side, qb, kh, vh, o, &mx, &l);
+#endif
+  for (; j0 < n; j0 += 16) vp_span(false, j0, n, lane, side, qb, kh, vh, o, &mx, &l);
+  if (m >= n) return;
+  const float inv = 1.0f / l;
+  __global float* d = out + ((size_t)m * nh + h) * HD;
+#pragma unroll
+  for (int i = 0; i < VP_O; ++i) vstore8(o[i] * inv, i, d);
+}
+#endif  // VX_PAIR
 #endif  // HD
