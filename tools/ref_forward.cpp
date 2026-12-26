@@ -513,6 +513,29 @@ static void fq_row(float* v, int n, bool is_v = false) {
   const int B = getenv("REF_ATTQB") && !row ? atoi(getenv("REF_ATTQB")) : n;
   round_int8(v, (size_t)n, B, getenv("REF_ATTQ2") ? 2 : 1);  // (REF_ATTQ2=1: two int8 passes)
 }
+// REF_ROUTES_IN=file (Gemma 4's 26B): every token takes the experts the engine chose, as runz ARC_DUMP_ROUTES wrote them
+// for the same ids in one chunk (per layer: int32 layer, int32 tokens, tokens x n_expert_used ids), weighted by this
+// pass's own router logits. The KL that is left is the products' and the attention's; what goes is the routers'
+// near-ties, where a difference of 0.001 in a logit picks another expert (2026-12-26). Empty without the variable
+static std::vector<int> routes_in(int il, int T, int NU) {
+  const char* p = getenv("REF_ROUTES_IN");
+  FILE* f = p ? fopen(p, "rb") : nullptr;
+  if (!f) {
+    if (p) zlog::eprintf("REF_ROUTES_IN: cannot read %s\n", p), exit(1);
+    return {};
+  }
+  int h[2];
+  std::vector<int> ids;
+  while (fread(h, 4, 2, f) == 2 && h[1] > 0) {  // (a warm-up's records come first, of other lengths: passed over)
+    ids.resize((size_t)h[1] * NU);
+    if (fread(ids.data(), 4, ids.size(), f) != ids.size()) break;
+    if (h[0] == il && h[1] == T) return fclose(f), ids;
+  }
+  fclose(f);
+  zlog::eprintf("REF_ROUTES_IN: no routes of layer %d for %d tokens in %s\n", il, T, p);
+  exit(1);
+}
+
 static void gemma4_layers(const std::vector<int>& toks, std::vector<float>& x) {
   const int T = (int)toks.size(), nl = hp("block_count"), E = hp("embedding_length"), nh = hp("attention.head_count");
   const int hd_full = hp("attention.key_length"), hd_swa = hp("attention.key_length_swa", hd_full);
@@ -563,6 +586,8 @@ static void gemma4_layers(const std::vector<int>& toks, std::vector<float>& x) {
   }
   std::vector<std::vector<float>> Ks(nl), Vs(nl);
   std::vector<int> hds(nl), nkvs(nl);
+  // (REF_DUMP=file: the last token's residual row after each layer, as runz ARC_DUMP_ROWS writes them; REF_CMP)
+  FILE* fdump = getenv("REF_DUMP") ? fopen(getenv("REF_DUMP"), "wb") : nullptr;
   for (int il = 0; il < nl; ++il) {
     const std::string p = "blk." + std::to_string(il) + ".";
     const bool swa = pat && (*pat)[il] != 0;
@@ -692,14 +717,22 @@ static void gemma4_layers(const std::vector<int>& toks, std::vector<float>& x) {
       matmul(p + "ffn_gate_inp.weight", rin, T, lg);
       ein = fake_quant(p + "ffn_gate_up_exps.weight", ein, E);  // (REF_Q: the experts' inputs rounded as the engine's)
       std::vector<std::vector<std::pair<int, float>>> by_e(NE);  // per expert: (token, weight)
+      const std::vector<int> given = routes_in(il, T, NU);
       for (int t = 0; t < T; ++t) {
         const float* l = &lg[(size_t)t * NE];
         std::vector<int> idx(NE);
         for (int e = 0; e < NE; ++e) idx[e] = e;
         std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(), [&](int a, int b) { return l[a] > l[b] || (l[a] == l[b] && a < b); });
+        for (int k = 0; k < NU && !given.empty(); ++k) idx[k] = given[(size_t)t * NU + k];
         double z = 0;
         for (int k = 0; k < NU; ++k) z += std::exp((double)l[idx[k]] - l[idx[0]]);
         for (int k = 0; k < NU; ++k) by_e[idx[k]].push_back({t, (float)(std::exp((double)l[idx[k]] - l[idx[0]]) / z * es[idx[k]])});
+        if (getenv("REF_ROUTES") && given.empty() && t == T - 1) {  // (debug: the last token's choice, its margin)
+          std::partial_sort(idx.begin(), idx.begin() + NU + 1, idx.end(), [&](int a, int b) { return l[a] > l[b]; });
+          printf("routes %d:", il);
+          for (int k = 0; k < NU; ++k) printf(" %d", idx[k]);
+          printf(" | margin %.4f to %d\n", l[idx[NU - 1]] - l[idx[NU]], idx[NU]);
+        }
       }
       const GgufTensor& tgu = F->get(p + "ffn_gate_up_exps.weight");
       const GgufTensor& tdn = F->get(p + "ffn_down_exps.weight");
@@ -776,8 +809,11 @@ static void gemma4_layers(const std::vector<int>& toks, std::vector<float>& x) {
         for (int i = 0; i < E; ++i) x[(size_t)t * E + i] = (x[(size_t)t * E + i] + y[(size_t)t * E + i]) * scale;
       }
     }
+    if (fdump) fwrite(&x[(size_t)(T - 1) * E], 4, E, fdump);
     zlog::eprintf("\rlayer %d/%d", il + 1, nl);
   }
+  if (fdump) fclose(fdump);
+  if (fdump && getenv("REF_CMP")) ref_cmp_dumps(getenv("REF_DUMP"), getenv("REF_CMP"), (size_t)E, 1);
 }
 
 // Qwen3.8 Flash Next (qwen4exp), mirroring llama.cpp src/models/qwen4exp.cpp (see docs/flash-next-spec.md):
