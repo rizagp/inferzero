@@ -118,8 +118,9 @@ start above them. Host time is the lowest of three runs.
 | E4B | A770 | 728 | 893 | 7,618,240 | 4,244,048,704 | 590 us |
 | E4B | B580 | 728 | 893 | 7,618,240 | 4,244,048,704 | 1,250 us |
 | 26B | A770 | 753 | 1,193 | 7,964,928 | 4,146,108,608 | 2,080 us |
+| 26B | B580 | 753 | 1,308 | 7,964,928 | 4,146,108,608 | 1,310 us |
 
-The 26B's on the B580 are still to be measured.
+The 31B's are still to be measured.
 
 ## Done when
 
