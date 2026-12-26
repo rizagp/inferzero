@@ -11,6 +11,9 @@
 // Gemma 4's (Desc::clamped): RMS norms for LayerNorm, no biases, every matrix's input and output clamped to the ranges
 // in its mmproj, a gated FFN (gate's GELU times up), and each block's output normed before it joins x:
 //   x += rms(clamp(y)) * post
+// Whisper's (Desc::joined): one int8 pass on the engine's own activations (two from layer q2_from_ on), each step in
+// front of a product in one launch with the quantization of its rows (zero/gemm/strategies/prologue.h), and a
+// projection's residual with the LayerNorm after it
 #pragma once
 #include "engine.h"
 #include "../src/gguf.h"
@@ -36,8 +39,10 @@ class Encoder {
     int act;                                            // the FFN's GELU: 1 tanh, 2 erf
     bool clamped = false;                               // Gemma 4's layer
     bool pairs = false;  // the file's rotary pairs are neighbouring dims (0, 1), not a half head apart (0, hd / 2)
+    bool joined = false;  // Whisper's layer: Q8_0 matrices of whole superblocks, the GELU erf (act 2)
   };
   Encoder(const std::string& path, Engine& eng, const Desc& d) : f_(path), e_(eng), d_(d) {}
+  Encoder(Engine& eng, const Desc& d) : e_(eng), d_(d) {}  // (weights that are not a GGUF's: f_ stays empty)
 
   GgufFile f_;
   Engine& e_;
@@ -68,6 +73,9 @@ class Encoder {
   // q / k / v in f16, 64 bytes longer than their rows (the attention kernels read a block past the last one)
   cl_mem x_ = nullptr, hn_ = nullptr, h_ = nullptr, o_ = nullptr, q_ = nullptr, k_ = nullptr, v_ = nullptr;
   cl_mem g_ = nullptr, t_ = nullptr;  // (Desc::clamped: the gated FFN's rows, a block's output before its norm)
+  cl_mem y_ = nullptr;                // (Desc::joined: a projection's output before its residual)
+  cl_mem res_b_ = nullptr;            // (Desc::joined: the bias of the residual still to be added from y_, or none)
+  int q2_from_ = 1 << 30;             // (Desc::joined: the layers from this one on in two int8 passes)
 
   // h_'s q / k / v rows into q_, k_, v_ ([nh][Mp][hd], q scaled), with the model's rotary positions
   virtual void heads(const Layer& l, int Mp, int N) = 0;
@@ -76,6 +84,9 @@ class Encoder {
   // whether the GPU kind's default for the XMX forms (products and attention) holds for this encoder: false keeps
   // them off unless their switch asks (an encoder not compared with them yet)
   virtual bool kind_xmx() const { return false; }
+  // (checks, Desc::joined: whether x_ is looked at after each layer, and the look; the residual is settled first)
+  virtual bool watch_layers() const { return false; }
+  virtual void layer_out(int, int) {}
 
   // ---- the layers over N rows (Mp padded); every layer's attention over the same spans, or (spans_of) each layer's
   //      own (run_layers_by; Muse Glimmer: windows in most layers, every row in the others)
@@ -83,10 +94,14 @@ class Encoder {
     run_layers_by(Mp, N, [&](int) -> const std::vector<Span>& { return spans; }, keys);
   }
   void run_layers_by(int Mp, int N, const std::function<const std::vector<Span>&(int)>& spans_of, int keys) {
-    const int E = n_embd, hd = E / n_head;
+    const int E = n_embd;
     for (size_t il = 0; il < L_.size(); ++il) {
       const Layer& l = L_[il];
       const std::vector<Span>& spans = spans_of((int)il);
+      if (d_.joined) {
+        joined_layer(l, (int)il, Mp, N, spans, keys);
+        continue;
+      }
       if (d_.clamped) rms(x_, l.ln1w, l.q.in_lo, l.q.in_hi, hn_, N);
       else ln(x_, l.ln1w, l.ln1b, N, hn_);
       if (l.qkv.N) {
@@ -97,13 +112,7 @@ class Encoder {
         gemm(hn_, E, l.v, h_, 3 * E, 2 * E, false, Mp, N);
       }
       heads(l, Mp, N);
-      for (const Span& s : spans) {
-        const size_t o = (size_t)s.m0 * hd * 2;
-        gemm::VitAttnIn a;
-        a.q = e_.from(q_, o), a.k = e_.from(k_, o), a.v = e_.from(v_, o), a.out = e_.from(o_, (size_t)s.m0 * E * 4);
-        a.n = s.n, a.Mp = Mp, a.nh = n_head, a.hd = hd, a.keys = keys, a.kind_xmx = kind_xmx();
-        e_.vit_attention(d_.attn, a);
-      }
+      attend(spans, Mp, keys);
       if (d_.clamped) {
         clamped_rest(l, Mp, N);
         continue;
@@ -116,6 +125,74 @@ class Encoder {
       gemm(h_, n_ff, l.down, x_, E, 0, true, Mp, N);
       add(x_, E, l.down_b, false, N);
     }
+    if (d_.joined) settle(N);
+  }
+  // o_ = the attention of q_, k_, v_, each span's rows over that span's keys
+  void attend(const std::vector<Span>& spans, int Mp, int keys) {
+    const int E = n_embd, hd = E / n_head;
+    for (const Span& s : spans) {
+      const size_t o = (size_t)s.m0 * hd * 2;
+      gemm::VitAttnIn a;
+      a.q = e_.from(q_, o), a.k = e_.from(k_, o), a.v = e_.from(v_, o), a.out = e_.from(o_, (size_t)s.m0 * E * 4);
+      a.n = s.n, a.Mp = Mp, a.nh = n_head, a.hd = hd, a.keys = keys, a.kind_xmx = kind_xmx();
+      e_.vit_attention(d_.attn, a);
+    }
+  }
+
+  // Whisper's layer: 10 launches (11 where the attention packs its keys first) against 15 with each step on its own
+  void joined_layer(const Layer& l, int il, int Mp, int N, const std::vector<Span>& spans, int keys) {
+    const int E = n_embd, F = n_ff;
+    const bool two = il >= q2_from_;
+    e_.ln_res_quant(d_.ln, x_, res_b_ ? y_ : nullptr, res_b_, E, Mp, N, l.ln1w, l.ln1b);
+    res_b_ = nullptr;
+    if (l.qkv.N) {
+      product(l.qkv, h_, 3 * E, 0, Mp, two);
+    } else {
+      product(l.q, h_, 3 * E, 0, Mp, two);
+      product(l.k, h_, 3 * E, E, Mp, two);
+      product(l.v, h_, 3 * E, 2 * E, Mp, two);
+    }
+    heads(l, Mp, N);
+    attend(spans, Mp, keys);
+    e_.quant_rows(o_, E, Mp, N, 1);
+    product(l.out, y_, E, 0, Mp, two);
+    e_.ln_res_quant(d_.ln, x_, y_, l.out_b, E, Mp, N, l.ln2w, l.ln2b);
+    product(l.up, h_, F, 0, Mp, two);
+    e_.bias_gelu_quant(d_.bias, h_, l.up_b, F, Mp, N);
+    product(l.down, y_, E, 0, Mp, two);
+    res_b_ = l.down_b;  // (added by the next layer's first LayerNorm)
+    if (watch_layers()) {
+      settle(N);
+      layer_out(il, N);
+    }
+  }
+  // the last projection's residual, when no LayerNorm of a next layer takes it
+  void settle(int N) {
+    if (!res_b_) return;
+    cl_kernel k = kern("vit_bias_res");
+    int E = n_embd;
+    set_args(k, 0, x_, y_, E, res_b_);
+    size_t g[2] = {(size_t)E, (size_t)N};
+    e_.run(d_.add, k, 2, g, nullptr);
+    res_b_ = nullptr;
+  }
+  // C[:, c_off : c_off + w.N] = the engine's activations (Mp rows, quantized by the step before) * W^T, in one int8
+  // pass, or two (an engine with room for them: Engine::Bare::two_pass)
+  void product(const FW& w, cl_mem C, int ldc, int c_off, int Mp, bool two) {
+    if (!path_said_) {
+      path_said_ = true;
+      zlog::eprintf("inferzero: %s: int8 GEMMs%s on %s\n", d_.who, two ? ", two passes," : "",
+                    e_.gemm_path_name(w.q8.gemm_qtype));
+    }
+    struct Restore {
+      Engine& e;
+      int t;
+      bool off;
+      ~Restore() { e.cur_T_ = t, e.q2_off_ = off; }
+    } rst{e_, e_.cur_T_, e_.q2_off_};
+    e_.cur_T_ = Mp;
+    e_.q2_off_ = !two;
+    e_.linear(d_.gemm, w.q8, Mp, C, ldc, c_off, 0, true);
   }
 
   // Gemma 4's layer after its attention

@@ -95,8 +95,8 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops.cl` | `stream_write` | NemoChonk | the linear residual streams' write: its own kernel | tiny NemoChonk against ref_forward | new default |
 | `ops.cl` | `swiglu_quant` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `wcopy_w` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
-| `ops.cl` | `wh_gelu_quant` | Phase 3: encoders | stays Whisper's; moves to the encoder's file (names table) | contributor with Whisper | old default |
-| `ops.cl` | `wh_ln_quant` | Phase 3: encoders | stays Whisper's; moves to the encoder's file (names table) | contributor with Whisper | old default |
+| `ops.cl` | `bias_gelu_quant` | Phase 3: encoders | the shared GEMM prologue (bias, GELU, quantization) of `Encoder::Desc::joined` and Whisper's decoder (`strategies/prologue.h`); `wh_gelu_quant` until 2026-12-26 | Whisper's encoder output and logits bit for bit | new default |
+| `ops.cl` | `ln_res_quant` | Phase 3: encoders | the shared GEMM prologue (residual, LayerNorm, quantization) of `Encoder::Desc::joined` and Whisper's decoder (`strategies/prologue.h`); `wh_ln_quant` until 2026-12-26 | Whisper's encoder output and logits bit for bit | new default |
 | `ops.cl` | `zfill_w` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops_attn.cl` | `attn_combine` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
 | `ops_attn.cl` | `attn_decode` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
@@ -247,6 +247,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_vit.cl` | `vit_add` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`, Gemma 4 vision `g4v_*`, Gemma 4 audio `a4_*`) | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_attn_rows` | Phase 3: encoders | the encoders' attention (`strategies/vit_attn.h`) since 2026-12-16, Whisper's since 2026-12-25 | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_bias_act` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`, Gemma 4 vision `g4v_*`, Gemma 4 audio `a4_*`) | contributor with vision / audio models | old default |
+| `ops_vit.cl` | `vit_bias_res` | Phase 3: encoders | the last layer's residual of `Encoder::Desc::joined`; `whisper.cl` `wh_bias_res` until 2026-12-26 | Whisper's encoder output bit for bit | new default |
 | `ops_vit.cl` | `vit_gemm_f16` | Phase 3: encoders | the `f16_encoder` strategy (`strategies/f16.h`) since 2026-12-16 | contributor with vision models | old default |
 | `ops_vit.cl` | `vit_ln` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`, Gemma 4 vision `g4v_*`, Gemma 4 audio `a4_*`) | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_qkv_rope` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`, Gemma 4 vision `g4v_*`, Gemma 4 audio `a4_*`) | contributor with vision / audio models | old default |
@@ -266,9 +267,8 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `vit_x.cl` | `vit_attn_x` | Phase 3: encoders | the encoders' attention on XMX, 16 and 8 lanes (`strategies/vit_attn.h`, `ARC_VIT_ATTN_XMX=1`) | owners of XMX cards with vision models | default on the B-series for Qwen's image encoders since 2026-12-18, opt-in elsewhere |
 | `vit_x.cl` | `vit_gemm_x` | Phase 3: encoders | the `f16_encoder` strategy on XMX, 16 and 8 lanes (`strategies/f16.h`, `ARC_VIT_XMX=1`) | owners of XMX cards with vision models | default on the B-series for Qwen's image encoders since 2026-12-18, opt-in elsewhere |
 | `vit_x.cl` | `vit_pack_x` | Phase 3: encoders | the `f16_encoder` strategy on XMX: the rows to f16 in front of `vit_gemm_x` | owners of XMX cards with vision models | default on the B-series for Qwen's image encoders since 2026-12-18, opt-in elsewhere |
-| `whisper.cl` | `wh_bias` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
+| `whisper.cl` | `wh_bias` | Phase 3: encoders | inside `wh_cross_part` (`-DQBIAS`) by default since 2026-12-26; a launch of its own with `ARC_WH_SHARED=0` | Whisper's logits bit for bit | old default |
 | `whisper.cl` | `wh_bias_gelu` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
-| `whisper.cl` | `wh_bias_res` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_ckv_pack` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_cross_comb` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_cross_part` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
@@ -277,7 +277,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `whisper.cl` | `wh_im2col1` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_im2col2` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_kv_copy` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
-| `whisper.cl` | `wh_kv_store` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
+| `whisper.cl` | `wh_kv_store` | Phase 3: encoders | the passes with several rows of one sequence (prompts, word times); else inside `wh_self_attn` (`-DKV_ROW`) since 2026-12-26 | Whisper's logits bit for bit | old default |
 | `whisper.cl` | `wh_layernorm` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_qkv_split` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_self_attn` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |

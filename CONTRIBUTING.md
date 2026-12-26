@@ -285,7 +285,8 @@ A model that reads images, audio or speech brings an encoder: a projector file n
 or a speech model of its own. The ones here are:
 - **vision:** Qwen3-VL's ViT (`zero/vision_qwen3vl.h`) and Gemma 4's (`zero/vision_gemma4v.h`);
 - **audio:** Gemma 4's conformer (`zero/audio_gemma4a.h`) and Qwen3's (`zero/audio_qwen3a.h`);
-- **speech:** Qwen3-ASR (`zero/asr_qwen3.h`) and Whisper (`zero/whisper_engine.h`).
+- **speech:** Qwen3-ASR (`zero/asr_qwen3.h`) and Whisper (`zero/whisper_engine.h`, its encoder
+  `zero/audio_whisper.h`).
 
 Their kernels are `ops_vit.cl`, `asr.cl` and `whisper.cl`. A new encoder, or a new model using an existing one, must
 support:

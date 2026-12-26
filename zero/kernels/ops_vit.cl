@@ -13,6 +13,13 @@ __kernel void vit_add(__global float* x, int N, __global const float* a, int per
   x[(size_t)m * N + n] += a[per_row ? (size_t)m * N + n : n];
 }
 
+// x[m][n] += y[m][n] + b[n]: the residual of a projection written apart (Encoder::Desc::joined). grid (N, M_valid).
+__kernel void vit_bias_res(__global float* x, __global const float* y, int N, __global const float* b) {
+  const int n = get_global_id(0), m = get_global_id(1);
+  const size_t i = (size_t)m * N + n;
+  x[i] += y[i] + b[n];
+}
+
 // Qwen3-VL vision attention input: qkv[m] = [q | k | v] (3E, E = nh * QD) plus its bias; q and k get the 2-D rotary
 // positions of patch m (pos[m] = (row, column)): pair (i, i + QD/2) of each head turns by row * base^(-i/(QD/4)) for
 // i < QD/4 and by column * base^(-(i - QD/4)/(QD/4)) after (Hugging Face Qwen3-VL, ggml GGML_ROPE_TYPE_VISION: two

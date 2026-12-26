@@ -114,7 +114,8 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             kernel_kit.h (runz --kernel-kit: each kernel's forms timed alone), gemm_check.h + gemm_plan.h (the
             products' checks, the log of which kernel each takes),
             gguf_pack.h (MoE model packages), serverz.cpp / runz.cpp / transcribez.cpp, vision_gemma4v.h /
-            vision_qwen3vl.h / vision_glimmer.h / vision_inkling2.h / audio_gemma4a.h / audio_qwen3a.h (encoders;
+            vision_qwen3vl.h / vision_glimmer.h / vision_inkling2.h / audio_gemma4a.h / audio_qwen3a.h /
+            audio_whisper.h (encoders;
             encoder.h: their layers, encoder_bytes.h: their memory), asr_qwen3.h + whisper_engine.h (speech
             to text; Whisper on the engine's shared products),
             kernels/ (gemm.cl DP4a / int8 XMX GEMM, gemm_x8.cl its 8-lane XMX form, gemm_xw.cl /

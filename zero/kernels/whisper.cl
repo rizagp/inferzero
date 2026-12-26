@@ -1,7 +1,8 @@
-// Whisper's own kernels (zero/whisper_engine.h): the convolutions as im2col, LayerNorm with bias, the bias + GELU
-// (erf) and residual epilogues, the q / k / v split for the encoder attention (vit_attn_rows in ops.cl), and the
-// decoder's embedding, KV cache and attentions. The matrix products are the engine's int8 GEMM (gemm.cl, Q8_0, per-32
-// activation scales: ops.cl swiglu_quant quantizes the rows).
+// Whisper's own kernels (zero/audio_whisper.h, zero/whisper_engine.h): the convolutions as im2col and their bias +
+// GELU (erf), the last LayerNorm, the q / k / v split for the encoders' attention (zero/gemm/strategies/vit_attn.h),
+// and the decoder's embedding, KV cache and attentions. The matrix products are the engine's int8 GEMM (Q8_0, per-32
+// activation scales), their rows quantized by ops.cl's swiglu_quant, ln_res_quant and bias_gelu_quant, or here with
+// the attention that makes them (-DQOUT).
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 
 inline float gelu_erf(float x) { return 0.5f * x * (1.0f + erf(x * 0.70710678118654752f)); }
@@ -42,16 +43,11 @@ __kernel void wh_bias_gelu(__global float* y, int N, __global const half* b, __g
   if (with_pos) v += vload_half(i, pos);
   y[i] = v;
 }
-// y[m][n] += b[n]. grid (N, M).
-__kernel void wh_bias(__global float* y, int N, __global const half* b) {
-  const int n = get_global_id(0), m = get_global_id(1);
-  y[(size_t)m * N + n] += vload_half(n, b);
-}
-// x[m][n] += y[m][n] + b[n] (the residual after a projection). grid (N, M_valid).
-__kernel void wh_bias_res(__global float* x, __global const float* y, int N, __global const half* b) {
+// y[m][n] = (y[m][n] + b[n]) * s. grid (N, M).
+__kernel void wh_bias(__global float* y, int N, __global const half* b, float s) {
   const int n = get_global_id(0), m = get_global_id(1);
   const size_t i = (size_t)m * N + n;
-  x[i] += y[i] + vload_half(n, b);
+  y[i] = (y[i] + vload_half(n, b)) * s;
 }
 
 // LayerNorm (eps 1e-5) of row m of x into out; rows m >= M_valid are written as zeros. grid (256, Mp), local (256, 1).
@@ -115,18 +111,62 @@ __kernel void wh_kv_store(__global const float* qkv, __global const half* b, int
   vc[dst] = qkv[(size_t)r * 3 * D + 2 * D + c] + vload_half(2 * D + c, b);
 }
 
+// -DQOUT: an attention's output rows go straight into the next GEMM's int8 activations (M rows, those from n on as
+// zeros) instead of f32 rows that a launch of its own then quantizes: o, the 64 values of row r from column c on, as
+// ops.cl's quant_store16 stores them with a scale per 32 values, the same bytes
+inline void quant_head(__local const float* o, int t, int c, int r, int M, int D, __global char* aq,
+                       __global float* asc, __global ushort* absum) {
+  float amax = 0.0f;
+  for (int i = 0; i < 32; ++i) amax = fmax(amax, fabs(o[(t & 32) + i]));
+  const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+  aq[(size_t)r * D + c + t] = (char)convert_int_rte(o[t] * inv);
+  if (t % 16 == 0) {
+    int sum = 0;
+    for (int i = 0; i < 16; ++i) sum += convert_int_rte(o[t + i] * inv);
+    absum[(size_t)((c + t) / 16) * M + r] = (ushort)(short)sum;
+  }
+  if (t % 32 == 0) asc[(size_t)((c + t) / 32) * M + r] = amax / 127.0f;
+}
+#ifdef QOUT
+#define OUT_ARGS int n, int M, __global char* aq, __global float* asc, __global ushort* absum
+#define ROWS_FROM_N(o)                                                         \
+  if (r >= n) { /* (a padding row: the same branch for the whole work-group) */ \
+    o[t] = 0.0f;                                                               \
+    barrier(CLK_LOCAL_MEM_FENCE);                                              \
+    quant_head(o, t, h * 64, r, M, D, aq, asc, absum);                         \
+    return;                                                                    \
+  }
+#else
+#define OUT_ARGS __global float* out
+#endif
+#ifdef KV_ROW
+#define KV_T __global float*
+#else
+#define KV_T __global const float*
+#endif
+
 // one (row, head) per work-group of 64: scores into local memory, softmax, weighted values.
-// self-attention: q = qkv[r][0..D) + bias, keys 0..pos[r] of the row's sequence (causal). grid (64 * nh, n), local (64, 1).
-#define MAXK 1504
+// self-attention: q = qkv[r][0..D) + bias, keys 0..pos[r] of the row's sequence (causal). -DKV_ROW: the row's own key
+// and value are stored first, as wh_kv_store does in a launch of its own; for passes with one row a sequence only (a
+// row there reads no other row's). grid (64 * nh, n; -DQOUT: M), local (64, 1).
 __kernel void wh_self_attn(__global const float* qkv, __global const half* b, int D, __global const int* seq,
-                           __global const int* pos, int L, int ctx, int l, __global const float* kc,
-                           __global const float* vc, __global float* out) {
+                           __global const int* pos, int L, int ctx, int l, KV_T kc, KV_T vc, OUT_ARGS) {
   const int h = get_group_id(0), r = get_group_id(1), t = get_local_id(0);
   __local float qv[64], sc[448], red[64];
-  qv[t] = (qkv[(size_t)r * 3 * D + h * 64 + t] + vload_half(h * 64 + t, b)) * 0.125f;
-  barrier(CLK_LOCAL_MEM_FENCE);
+#ifdef QOUT
+  ROWS_FROM_N(red)
+#endif
   const int nk = pos[r] + 1;
   const size_t base = ((size_t)seq[r] * L + l) * ctx * D + h * 64;
+  const int c = h * 64 + t;
+  qv[t] = (qkv[(size_t)r * 3 * D + c] + vload_half(c, b)) * 0.125f;
+#ifdef KV_ROW
+  kc[base + (size_t)(nk - 1) * D + t] = qkv[(size_t)r * 3 * D + D + c] + vload_half(D + c, b);
+  vc[base + (size_t)(nk - 1) * D + t] = qkv[(size_t)r * 3 * D + 2 * D + c] + vload_half(2 * D + c, b);
+  barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);
+#else
+  barrier(CLK_LOCAL_MEM_FENCE);
+#endif
   float mx = -1e30f;
   for (int j = t; j < nk; j += 64) {
     __global const float* kj = kc + base + (size_t)j * D;
@@ -154,7 +194,14 @@ __kernel void wh_self_attn(__global const float* qkv, __global const half* b, in
   const float inv = 1.0f / red[0];
   float o = 0.0f;
   for (int j = 0; j < nk; ++j) o += sc[j] * vc[base + (size_t)j * D + t];
+#ifdef QOUT
+  barrier(CLK_LOCAL_MEM_FENCE);  // (every work-item has read red[0])
+  red[t] = o * inv;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  quant_head(red, t, h * 64, r, M, D, aq, asc, absum);
+#else
   out[(size_t)r * D + h * 64 + t] = o * inv;
+#endif
 }
 // the window's cross-attention keys / values as f16, head-major: ckv[j][2D] (+ bias) -> ck[h][j][64], cv[h][j][64]
 // (one layer). grid (D, A).
@@ -170,17 +217,25 @@ __kernel void wh_ckv_pack(__global const float* ckv, __global const half* b, int
 #endif
 // cross-attention split over the positions (flash decoding): work-group (head, part, row group) takes positions
 // [part * P, part * P + P), RB rows; writes each row's partial max, sum and weighted values; wh_cross_comb adds the
-// parts. part buffers: pm / pl [nh][S][n], po [nh][S][n][64]. grid (256 * nh, S, ceil(n / RB)), local (256, 1, 1).
+// parts. -DQBIAS: q's bias added here, not by wh_bias. part buffers: pm / pl [nh][S][n], po [nh][S][n][64].
+// grid (256 * nh, S, ceil(n / RB)), local (256, 1, 1).
 #define CP 192
 __kernel void wh_cross_part(__global const float* q, int D, int n, __global const half* ck, __global const half* cv,
                             int A, int Ap, int S, __global float* pm, __global float* pl, __global float* po,
-                            __global const int* hmap, __global float* save) {
+                            __global const int* hmap, __global float* save
+#ifdef QBIAS
+                            , __global const half* b
+#define Q_AT(r, c) ((q[(size_t)(r) * D + (c)] + vload_half((c), b)) * 0.125f)
+#else
+#define Q_AT(r, c) (q[(size_t)(r) * D + (c)] * 0.125f)
+#endif
+                            ) {
   const int h = get_group_id(0), part = get_group_id(1), r0 = get_group_id(2) * RB, t = get_local_id(0);
   const int nr = min(RB, n - r0), j0 = part * CP, j1 = min(A, j0 + CP), nj = max(0, j1 - j0);
   __local float qv[RB][64], sc[RB][CP], acc[RB][256];
   for (int i = t; i < RB * 64; i += 256) {
     const int r = i / 64, d = i % 64;
-    qv[r][d] = r < nr ? q[(size_t)(r0 + r) * D + h * 64 + d] * 0.125f : 0.0f;
+    qv[r][d] = r < nr ? Q_AT(r0 + r, h * 64 + d) : 0.0f;
   }
   barrier(CLK_LOCAL_MEM_FENCE);
   __global const half* kh = ck + (size_t)h * Ap * 64;
@@ -223,20 +278,31 @@ __kernel void wh_cross_part(__global const float* q, int D, int n, __global cons
       if (t == 0) { pm[i] = mx[r]; pl[i] = z[r]; }
     }
 }
-// out[r][h * 64 + d] = sum over parts of exp(m_p - M) * o_p / sum of exp(m_p - M) * l_p. grid (64 * nh, n), local (64, 1).
-__kernel void wh_cross_comb(int D, int n, int S, __global const float* pm, __global const float* pl,
-                            __global const float* po, __global float* out) {
-  const int h = get_group_id(0), r = get_global_id(1), d = get_local_id(0);
-  float M = -1e30f;
-  for (int p = 0; p < S; ++p) M = fmax(M, pm[((size_t)h * S + p) * n + r]);
+// out[r][h * 64 + d] = sum over parts of exp(m_p - mx) * o_p / sum of exp(m_p - mx) * l_p, mx the largest m_p.
+// grid (64 * nh, n; -DQOUT: M), local (64, 1).
+__kernel void wh_cross_comb(int D, int np, int S, __global const float* pm, __global const float* pl,
+                            __global const float* po, OUT_ARGS) {
+  const int h = get_group_id(0), r = get_global_id(1), t = get_local_id(0);
+#ifdef QOUT
+  __local float o[64];
+  ROWS_FROM_N(o)
+#endif
+  float mx = -1e30f;
+  for (int p = 0; p < S; ++p) mx = fmax(mx, pm[((size_t)h * S + p) * np + r]);
   float num = 0.0f, den = 0.0f;
   for (int p = 0; p < S; ++p) {
-    const size_t i = ((size_t)h * S + p) * n + r;
-    const float w = exp(pm[i] - M);
-    num += w * po[i * 64 + d];
+    const size_t i = ((size_t)h * S + p) * np + r;
+    const float w = exp(pm[i] - mx);
+    num += w * po[i * 64 + t];
     den += w * pl[i];
   }
-  out[(size_t)r * D + h * 64 + d] = num / den;
+#ifdef QOUT
+  o[t] = num / den;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  quant_head(o, t, h * 64, r, M, D, aq, asc, absum);
+#else
+  out[(size_t)r * D + h * 64 + t] = num / den;
+#endif
 }
 
 // sequence dst's cache becomes a copy of src's (all layers, positions < len). grid (D, ctx * L).

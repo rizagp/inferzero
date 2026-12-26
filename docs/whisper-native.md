@@ -115,6 +115,24 @@ transcript: greedy (speed matters there, the accurate pass fixes it afterwards).
   Its products go through `linear` and its encoder's attention through `vit_attention`, so both take the GPU kind's
   choices, XMX included. Kernels of its own (`whisper.cl`): the convolutions' reordering, the embedding, the biases and
   the decoder's attention.
+- **Its encoder on the shared encoder since 2026-12-26:** `zero/audio_whisper.h` holds the description
+  (`Encoder::Desc::joined`), the convolutions and the last LayerNorm; `zero/encoder.h` runs the layers. The decoder's
+  attentions stay on kernels of their own:
+  - the self-attention takes rows of several sequences, each with its own cache and position, in one launch. The shared
+    float attention (`strategies/attn_float.h`) takes one sequence a launch, so a beam of 5 would need 15 launches a
+    layer for it;
+  - the word times read some heads' raw scores, which the shared attentions do not give.
+- **Launches a layer:**
+
+  | | Floor (design-shared-gemm.md 3.7) | Until 2026-12-25 | Since |
+  |---|---|---|---|
+  | encoder, a window | 5 | 10 (11 with the attention on XMX) | the same |
+  | decoder, one token or a beam | 8 | 17 | 13 |
+  | decoder, several rows of one sequence (prompt, word times) | 8 | 17 | 14 |
+
+  The decoder's four: the row's key and value stored by its own attention, the queries' bias added inside the
+  cross-attention, and both attentions writing the next product's int8 activations. `ARC_WH_SHARED=0` brings the
+  separate launches and the encoder's former loop back.
 
 ## The pipeline
 

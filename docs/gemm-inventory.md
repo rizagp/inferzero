@@ -1143,7 +1143,7 @@ the vision and audio encoders, Whisper) from their own runs. So most unseen kern
   `ops_inkling.cl` 23 (Inkling 2's DSpark drafter, its loop and BF16 forms), `ops_flashnext.cl` 20, `ops_vit.cl` 19,
   `ops_ds41.cl` 19, `whisper.cl` 15, `ops_attn_g.cl` 10 (Gemma 4's attention), `ops_dflash.cl` 5, `asr.cl` 4, and
   `moe_gateup` / `moe_down` (the 2-bit GSQ experts), `moe_gelu_mul` (Gemma 4's experts), `mtp_concat_hc` (Flash
-  Next's MTP block), `wh_ln_quant` / `wh_gelu_quant` (Whisper).
+  Next's MTP block), `ln_res_quant` / `bias_gelu_quant` (Whisper; `wh_ln_quant` / `wh_gelu_quant` until 2026-12-26).
 - **A GPU kind's kernels, unseen on Xe-LPG** (decided by the kit): `gemm_x16.cl` 2, `gemm_x8.cl`, `gemm_xw.cl`,
   `gemm_xw8.cl`, `attn_fx` (XMX flash attention), `gdn_chunk_x` / `gdn_chunk_x8`, `h8_unwgl` (`ARC_GEMM_XW_WGL`),
   `gated_norm_h8r` / `attn_gate_h8r` (`ARC_H8_OUT`, Alchemist's default), `h8_act` / `h8_weights` (`ARC_H8_SB=1`,

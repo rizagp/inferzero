@@ -294,6 +294,8 @@ class Engine {
   friend class AudioGemma4A;
   friend class AudioQwen3A;
   friend class WhisperEngine;  // (an engine without a language model, Bare)
+  friend class WhisperEncoder;
+  friend struct WhisperWeights;
   friend struct TpMirror;
 
  public:
@@ -920,6 +922,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     aq_ = buf(q2_aq_ * passes);
     asc_ = buf(q2_sc_ * passes);
     absum_ = buf(q2_ab_ * passes);
+    k_swiglu_ = kernel("ops", "", "swiglu_quant");  // (quant_rows)
   }
   void init(const EngineOptions& o) {
     npu_preinit();  // (ARC_NPU=1 only)
