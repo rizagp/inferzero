@@ -617,6 +617,7 @@
     add(qsa_tail_buf_);
     add(qsa_bak_);  // (the QSA 27B: a slot's tails before its verification pass, settled later)
     for (auto& D : dfl_l_) { add(D.rk); add(D.rv); }
+    if (hp.ds41) ds_state([&](cl_mem& b) { add(b); });
     if (dfl_) {
       dfl_vrows_rows_ = batch_rows_;
       dfl_vrows_ = buf((size_t)dfl_vrows_rows_ * hp.n_embd * 4);
@@ -681,7 +682,8 @@
   //  layer, 1 / 2 / 4 slots 44.6 / 42.5 / 44.9 tok/s in all, #151, 2026-12-10. Checked as every batched model is: runz
   //  --bench-batch, the batched steps' logits against each slot's alone, bit for bit)
   bool batch_ok() const {
-    return (!hp.hc || !has_mtp) && (opt.attn_int8 || (hp.hc && fn_precise())) && slot_ptrs_.size() > 1;
+    // (DeepSeek-V4.1: its slots take turns, a pass each)
+    return !hp.ds41 && (!hp.hc || !has_mtp) && (opt.attn_int8 || (hp.hc && fn_precise())) && slot_ptrs_.size() > 1;
   }
   // (streamed experts: the host reads each token's routing from the GPU to pick the cache's hits; runz --spill-scan's
   //  passes without kernels (launch_dry) need the routing real, so not with these)
@@ -939,6 +941,7 @@
     h.vrows = vrows_;
     h.mtp_tier = mtp_tier_;
     h.last_drafts = std::move(last_drafts_);
+    h.ds_hist = std::move(ds_hist_);
     for (size_t i = 0; i < roles_.size(); ++i) slot_ptrs_[slot_][i] = (*roles_[i])->ptr;
   }
   // slot s's host state and device addresses into the engine
@@ -966,6 +969,7 @@
     vrows_ = g.vrows;
     mtp_tier_ = g.mtp_tier;
     last_drafts_ = std::move(g.last_drafts);
+    ds_hist_ = std::move(g.ds_hist);
     point_to(s);
     rt_pos_ = -1;
   }
@@ -1019,6 +1023,7 @@
           n += state_bytes() + conv_bytes() + 2 * (size_t)(1 + kMaxDrafts) * hp.conv_dim() * 4 +
                (size_t)(1 + kMaxDrafts) * hp.gdn_nab() * 4;
       }
+    if (hp.ds41) n += ds_slot_bytes();
     n += qsa_tail_bytes();
     if (hp.hc && !has_ple() && spec && stage_qsa_count() > 0) n += qsa_bak_bytes();
     if (has_mtp) n += mtp_hw() * 4 * (1 + max_drafts() + 1 + max_drafts());  // (hlast_, hpend_, hver_)

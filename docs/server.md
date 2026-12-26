@@ -437,7 +437,7 @@ Center GPU Max): [docs/xe2-tuning.md](xe2-tuning.md).
 Qwen4, DeepSeek-V4.1, Inkling 2 and Muse Glimmer), and each reads 1/N of the weights per token:
 - the heads and FFN columns are divided, and the MoE models' experts too;
 - `--slots` gives batched decoding over the split;
-- `--split layer` gives each GPU whole layers instead: every model but DeepSeek-V4.1.
+- `--split layer` gives each GPU whole layers instead, for every model.
 
 Not yet on a split model: the prompt and session caches on disk. MTP drafting works on both splits (by tensors since
 2026-12-10, by layers since 2026-12-16), DFlash2 too (2026-12-21, docs/multi-gpu.md), and images (2026-12-15). A

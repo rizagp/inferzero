@@ -278,6 +278,7 @@
     bool dfl_probe = false, dfl_used = false, vrows = false;
     MtpVocabTierState mtp_tier;
     std::vector<int> last_drafts;
+    std::vector<int> ds_hist;
   };
   struct SlotView { ZMem* m; int role; size_t off; };
   std::vector<cl_mem*> roles_;

@@ -18,7 +18,7 @@ encoders. The queue entry is item 9 of [plan-2026-11-30.md](plan-2026-11-30.md).
 | Flash Next | yes | **no** | **partial** (precise mode: turns) | MTP, DFlash2, copy | **partial** (none in precise mode) | yes | images | yes |
 | Qwen3 dense | **no** | untested | yes | **none** | yes | n/a | **deepstack VL refused** | **partial**, not in the catalog |
 | Gemma 4 (dense, 26B MoE, E2B / E4B): its code is out since 2026-12-26, to be written anew on the shared layers | **no** | **no** | **no** | **no** | **no** | **no** | **no** | **no** |
-| DeepSeek-V4.1 | yes | **no** | **refused** | **refused** | yes (own layout) | yes | **refused** | **no template**, not in the catalog |
+| DeepSeek-V4.1 (2026-12-26) | yes | yes | yes, taking turns | **refused** (its DSpark drafter is a GGUF of its own) | yes (own layout) | yes | **refused** | yes, experimental |
 | Inkling 2 Mini | **refused** | **refused** | **one** | **MTP / DFlash2 refused**, DSpark; copy unreachable | **no disk sessions** | **no** | **refused** | yes |
 
 On any split model, Qwen included, the server turns off drafting, images, saved prompts and sessions

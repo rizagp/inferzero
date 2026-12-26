@@ -613,8 +613,9 @@ with the MTP block (mtp), two conversations batched against each alone (slots), 
 | Inkling 2 Mini | `--split layer` | refused | `engine_load.h:740` |
 | Inkling 2 Mini | `--slots N` (N > 1) | one slot, with a warning | `engine.h:610` |
 | Inkling 2 Mini | weights in host memory | unknown | not in the golden set (MoE) |
-| Gemma 4, Flash Next, DeepSeek-V4.1 | `--split layer` | refused | `engine_load.h:740` |
-| DeepSeek-V4.1 | slots, drafters | refused | `engine_ds41.h:210` |
+| DeepSeek-V4.1 | `--split layer` | works since 2026-12-26 | `engine_ds41.h` `ds_pp_io` |
+| DeepSeek-V4.1 | slots | work since 2026-12-26, taking turns | `engine_ds41.h` `ds_state` |
+| DeepSeek-V4.1 | drafters | refused | `engine_ds41.h` `load_hparams_ds41` |
 | Gemma 4, Flash Next, DeepSeek-V4.1 | everything else | unknown | no file on the laptop: their own runs (the kit, J) |
 
 ## E. Speed baseline

@@ -8,7 +8,8 @@
 // Engram, the window + compressed-row attention with sinks, the compressor, the indexer and its top-k.
 // First version: f32 caches and plain kernels, checked against tools/ref_forward; the server's snapshots (ds_save) and
 // saved conversations (ds_save_state); over several GPUs since 2026-11-14 (the routed experts split, the rest whole:
-// zero/mgpu/engine_tp_shard.h); not yet slots, drafters or images for this architecture.
+// zero/mgpu/engine_tp_shard.h) or by layers, and several conversations (--slots) since 2026-12-26; not yet drafters or
+// images for this architecture.
 
   struct DsHp {
     int QL = 0, G = 0, OL = 0, W = 0, IH = 0, ID = 0, TOPK = 0, HC = 4, MIX = 24, iters = 20;
@@ -22,6 +23,7 @@
   struct DsLayer {
     int rt = 0, kvs = -1, ixs = -1, eng = -1;  // compress ratio; its KV source and index source layers; Engram index
     bool kv_own = false, ix_own = false;
+    bool here = true, kv_here = false;  // (this stage's layer; a KV source whose rows this stage holds: ds_stage)
     GpuWeight q_a, q_b, kv, out_b, comp_kv, comp_gate, ix_k, ix_qb, ix_proj, eng_kv;
     std::vector<GpuWeight> out_a;  // (one per output group: rows g*OL .. of attn_output_a)
     cl_mem q_a_norm = nullptr, kv_norm = nullptr, sinks = nullptr, hc_fn[2] = {}, hc_base[2] = {}, hc_scale[2] = {},
@@ -55,7 +57,8 @@
     static const int v = getenv("ARC_DS_LM") ? atoi(getenv("ARC_DS_LM")) : 0;
     return v;
   }
-  bool ds_lm_on() const { return hp.ds41 && ds_lm_env() > 0; }
+  // (not on a layer split: its hand-off, ds_pp_io, takes the chunk's selections from the one set of buffers)
+  bool ds_lm_on() const { return hp.ds41 && ds_lm_env() > 0 && opt.pp_size <= 1; }
   int ds_lm_seg() const { return ds_lm_env() == 1 ? 4096 : std::max(ds_lm_env(), 1); }
   struct DsChunkBufs {
     cl_mem rt[2] = {}, eng[2] = {}, mixF = nullptr, sel = nullptr, nsel = nullptr, cand = nullptr;
@@ -205,17 +208,127 @@
     }
     if (d.cand_k > 0 && (d.cand_src < 0 || d.cand_src >= hp.n_layer || !dsl_[d.cand_src].ix_own))
       throw std::runtime_error("deepseek41: the candidate source layer is not an index layer");
+    ds_stage();
     // (multi-GPU: the routed experts split over the GPUs, the rest whole on each, zero/mgpu/engine_tp_shard.h tp_setup)
-    if (opt.slots > 1 || opt.mtp || !opt.dflash.empty())
-      throw std::runtime_error("DeepSeek-V4.1: slots and drafters are not supported yet");
+    if (opt.mtp || !opt.dflash.empty()) throw std::runtime_error("DeepSeek-V4.1: drafters are not supported yet");
+  }
+
+  // ---- a layer split (zero/mgpu/engine_pp.h): the stage's layers, and what a token's row carries over a cut besides
+  // the streams, all of it a later layer would find in the buffers on one GPU:
+  //  - the last FFN site's mix (the next attention site collapses the streams with it);
+  //  - the compressed rows and index keys the chunk added to the KV source before the cut, when a later layer reads it:
+  //    each stage with such a layer holds a copy of that source's caches;
+  //  - the selection of the index source before the cut, when a later layer reuses it;
+  //  - the candidate blocks, when a later index source searches among them (the map is made again from them).
+  // Rows of 4-byte values, the integers' bits as they are: the same bits on every GPU, so the logits are too.
+  void ds_stage() {
+    for (int il = 0; il < hp.n_layer; ++il) {
+      DsLayer& L = dsl_[il];
+      L.here = il >= pp_lo() && il < pp_hi();
+      if (L.here && L.rt) dsl_[L.kvs].kv_here = true;
+    }
+  }
+  struct DsCut {
+    int kvs = -1;  // (the KV source whose new rows go over, -1: none)
+    bool sel = false, cand = false;
+  };
+  DsCut ds_cut_at(int cut) const {
+    DsCut c;
+    for (int il = std::max(cut, 0); il < hp.n_layer; ++il) {
+      const DsLayer& L = dsl_[il];
+      if (!L.rt) continue;
+      if (L.kvs < cut) c.kvs = L.kvs;
+      if (L.ixs < cut) c.sel = true;
+      if (L.ix_own && ds_.cand_k > 0 && ds_.cand_src < cut && L.kvs == dsl_[ds_.cand_src].kvs) c.cand = true;
+    }
+    return c;
+  }
+  size_t ds_ix_key_bytes() const { return (size_t)ds_.ID * ds_kvb(); }
+  int ds_pp_width(int cut) const {
+    const DsCut c = ds_cut_at(cut);
+    return hp.hce() + ds_.MIX + (c.kvs >= 0 ? (int)((ds_key_bytes() + ds_ix_key_bytes()) / 4) : 0) +
+           (c.sel ? 1 + ds_.TOPK : 0) + (c.cand ? 1 + ds_.cand_k : 0);
+  }
+  // rows [t0, t0 + T) of the call's hand-off at the cut, the chunk at position p0: out of the buffers into pp_out_, or
+  // from pp_in_ into them (load; the streams' rows T .. Mp zero, as embed leaves them)
+  void ds_pp_io(int cut, int t0, int T, int Mp, int p0, cl_mem x, bool load) {
+    const DsCut c = ds_cut_at(cut);
+    const size_t W = (size_t)ds_pp_width(cut) * 4;
+    uint8_t* const base = load ? (uint8_t*)pp_in_ + (size_t)t0 * W : (uint8_t*)pp_out_->data() + (size_t)t0 * W;
+    size_t at = 0;
+    // (n rows of rb bytes from row r0 of b on, side by side there, in the hand-off's columns from `at` on)
+    auto part = [&](cl_mem b, size_t rb, int r0, int n, int pad = 0) {
+      if (n > 0) {
+        std::vector<uint8_t> v((size_t)(n + pad) * rb);
+        if (!load) CL_CHECK(clEnqueueReadBuffer(cl_.queue, b, CL_TRUE, r0 * rb, n * rb, v.data(), 0, nullptr, nullptr));
+        for (int i = 0; i < n; ++i) {
+          uint8_t *h = base + (size_t)i * W + at, *d = v.data() + (size_t)i * rb;
+          if (load) memcpy(d, h, rb);
+          else memcpy(h, d, rb);
+        }
+        if (load)
+          CL_CHECK(clEnqueueWriteBuffer(cl_.queue, b, CL_TRUE, r0 * rb, v.size(), v.data(), 0, nullptr, nullptr));
+      }
+      at += rb;
+    };
+    part(x, (size_t)hp.hce() * 4, 0, T, load ? Mp - T : 0);
+    part(ds_mixF_, (size_t)ds_.MIX * 4, 0, T);
+    if (c.kvs >= 0) {
+      const DsLayer& S = dsl_[c.kvs];
+      const int n0 = p0 / S.rt, nn = (p0 + T) / S.rt - n0;
+      if (n0 + nn > S.cap) throw std::runtime_error("deepseek41: compressed cache full");
+      part(S.cc, ds_key_bytes(), n0, nn);
+      part(S.ic, ds_ix_key_bytes(), n0, nn);
+    }
+    if (c.sel) {
+      part(ds_nsel_, 4, 0, T);
+      part(ds_sel_, (size_t)ds_.TOPK * 4, 0, T);
+    }
+    if (!c.cand) return;
+    const bool any = (p0 + T) / dsl_[ds_.cand_src].rt > 0;  // (no compressed row yet: no candidates, ds_layer)
+    if (load) zero_k(ds_cand_, ((size_t)T * ds_nbmax_ + 3) / 4 * 4, "DS4.1 candidates: fill");
+    part(ds_nbsel_, 4, 0, any ? T : 0);
+    part(ds_bsel_, (size_t)ds_.cand_k * 4, 0, any ? T : 0);
+    if (load && any) ds_cand_map(0, T);
+  }
+  // the candidate map's rows [q0, q0 + n) from their blocks
+  void ds_cand_map(int q0, int n) {
+    cl_kernel k = kernel("ops", "", "ds_cand_map");
+    int ls = ds_.cand_k, tq = q0, nb = ds_nbmax_;
+    set_args(k, 0, ds_bsel_, ds_nbsel_, ls, tq, ds_cand_, nb);
+    size_t gws[2] = {(size_t)ds_.cand_k, (size_t)n};
+    run("ds_cand_map", k, 2, gws, nullptr);
+  }
+
+  // ---- conversation slots (add_slots, slot_bytes): each buffer that holds a conversation (the Engram history is in
+  // SlotHost)
+  template <typename Fn> void ds_state(Fn&& f) {
+    for (DsLayer& L : dsl_)
+      for (cl_mem* b : {&L.ring, &L.cc, &L.ic, &L.pend})
+        if (*b) f(*b);
+  }
+  size_t ds_slot_bytes() const {  // (but the compressed caches, which ctx_bytes has)
+    size_t n = 0;
+    for (const DsLayer& L : dsl_)
+      if (L.here) n += (size_t)ds_.W * ds_key_bytes() + (L.kv_own ? ds_pend_bytes(L) : 0);
+    return n;
   }
 
   void load_weights_ds41() {
-    layers_.resize(hp.n_layer);
+    const int lb = pp_lo(), le = pp_hi();
+    layers_.resize(le - lb);
     const DsHp& d = ds_;
     const int E = hp.n_embd, D = hp.head_dim, H = hp.n_head, GK = H / d.G * D;
-    for (int il = 0; il < hp.n_layer; ++il) {
-      Layer& L = layers_[il];
+    for (int il = 0; il < hp.n_layer; ++il) {  // (the KV sources' caches, one of an earlier stage's layers among them)
+      DsLayer& S = dsl_[il];
+      if (!S.kv_here) continue;
+      S.cap = ctx / S.rt + 2;
+      if (S.here) continue;
+      S.cc = buf((size_t)S.cap * ds_key_bytes());
+      S.ic = buf((size_t)S.cap * ds_ix_key_bytes());
+    }
+    for (int il = lb; il < le; ++il) {
+      Layer& L = layers_[il - lb];
       DsLayer& S = dsl_[il];
       L.il = il;
       const std::string p = "blk." + std::to_string(il) + ".";
@@ -269,9 +382,9 @@
         S.ix_k = load_w(p + "indexer.attn_k.weight");
         expect(S.ix_k, d.ID, D, p + "indexer.attn_k.weight");
         S.ix_knorm = load_vec(p + "indexer.k_norm.weight", d.ID);
-        S.cap = ctx / S.rt + 2;
+        S.cap = ctx / S.rt + 2;  // (a source no layer reads, too)
         S.cc = buf((size_t)S.cap * ds_key_bytes());
-        S.ic = buf((size_t)S.cap * d.ID * ds_kvb());
+        S.ic = buf((size_t)S.cap * ds_ix_key_bytes());
         S.pend = buf(ds_pend_bytes(S));
       }
       if (S.ix_own) {
@@ -307,7 +420,7 @@
   size_t ds_ctx_cache_bytes(int c) const {
     size_t n = 0;
     for (const DsLayer& S : dsl_)
-      if (S.kv_own) n += (size_t)(c / S.rt + 2) * (ds_key_bytes() + (size_t)ds_.ID * ds_kvb());
+      if (S.kv_here || (S.here && S.kv_own)) n += (size_t)(c / S.rt + 2) * (ds_key_bytes() + ds_ix_key_bytes());
     return n;
   }
   size_t ds_ctx_buf_bytes(int c) const {
@@ -415,6 +528,7 @@
     const size_t prb = ple_table_->nbytes / ple_table_->dims[1];
     std::vector<const uint8_t*> a((size_t)T * nc);  // (the rows, asked for in one list before they are read)
     for (size_t e = 0; e < d.ple_layers.size(); ++e) {
+      if (!dsl_[d.ple_layers[e]].here) continue;  // (another stage's)
       for (int t = 0; t < T; ++t) {
         uint64_t tk[8];
         // (as llama.cpp's engram_hash, the DeepSeek reference: once a shift is blocked, by the sequence start or a dead
@@ -463,6 +577,7 @@
     clFinish(cl_.queue);
     v.clear();
     for (DsLayer& L : dsl_) {
+      if (!L.here) continue;
       v.push_back(read_buf(L.ring, (size_t)ds_.W * ds_key_bytes()));
       if (L.kv_own) v.push_back(read_buf(L.pend, ds_pend_bytes(L)));
     }
@@ -471,6 +586,7 @@
   void ds_load(const std::vector<std::vector<uint8_t>>& v, const std::vector<int>& h) {
     size_t k = 0;
     for (DsLayer& L : dsl_) {
+      if (!L.here) continue;
       write_buf(L.ring, v.at(k++));
       if (L.kv_own) write_buf(L.pend, v.at(k++));
     }
@@ -524,6 +640,7 @@
   std::vector<Seg> ds_segs(int hi) {
     std::vector<Seg> v;
     for (DsLayer& L : dsl_) {
+      if (!L.here) continue;  // (a split's stage: its own; the server saves none there)
       v.push_back({L.ring, 0, (size_t)ds_.W * ds_key_bytes()});
       if (!L.kv_own) continue;
       const size_t n = (size_t)(hi / L.rt);
@@ -615,6 +732,7 @@
     // the snapshots' copies: sizes as ds_save makes them on this model
     std::vector<size_t> sizes;
     for (const DsLayer& L : dsl_) {
+      if (!L.here) continue;
       sizes.push_back((size_t)ds_.W * ds_key_bytes());
       if (L.kv_own) sizes.push_back(ds_pend_bytes(L));
     }
@@ -822,13 +940,7 @@
             run("ds_block_max", k, 2, gws, nullptr);
           }
           topk(ds_bsc_, ds_nbmax_, d.cand_k, d.cand_bs, ds_bsel_, ds_nbsel_, d.cand_k);
-          {
-            cl_kernel k = kernel("ops", "", "ds_cand_map");
-            int ls = d.cand_k, tq = q0, nb = ds_nbmax_;
-            set_args(k, 0, ds_bsel_, ds_nbsel_, ls, tq, ds_cand_, nb);
-            size_t gws[2] = {(size_t)d.cand_k, (size_t)Tq};
-            run("ds_cand_map", k, 2, gws, nullptr);
-          }
+          ds_cand_map(q0, Tq);
         }
         if (nrows > 0) topk(ds_sc_, ld, d.TOPK, 0, ds_sel_, ds_nsel_, d.TOPK);
         else zero_k(ds_nsel_, (size_t)T * 4);  // (a kernel: no wait)

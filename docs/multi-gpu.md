@@ -5,7 +5,8 @@
 tensor parallelism, Inkling 2 and Muse Glimmer 1.5 too; see "Mixture of experts", "Flash Next", "DeepSeek-V4.1-Flash",
 "Inkling 2" and "Muse Glimmer" below. Each GPU reads 1/N of the weights per token, so token generation can get up to N
 times faster. Generation is bound by memory bandwidth, so this is the only kind of split that speeds it up; a layer
-split (`--split layer`) only adds capacity. It takes every model but DeepSeek-V4.1.
+split (`--split layer`) only adds capacity. It takes every model (DeepSeek-V4.1 since
+2026-12-26, not run on several cards yet).
 The server uses both: `serverz --gpus N` (see "The server" below).
 
 ```

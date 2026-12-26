@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **DeepSeek-V4.1 holds several conversations and splits by layers.** `--slots 2` (up to 8) keeps several chats at
+  once, their answers taking turns; `--split layer` gives each GPU a range of its layers, at any cut. Both were
+  refused before.
 - **DeepSeek-V4.1 runs on more of the shared kernels.** Its prompt attention (the last 128 keys and the compressed rows
   chosen for each token) is now a form of the float attention that Gemma 4 and Qwen3 use, and its four residual streams
   are read and written by NemoChonk's kernels. The arithmetic is the same, in the same order

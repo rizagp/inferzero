@@ -1278,13 +1278,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   bool pp_emb() const { return pp_first() && pp_seg_lo_ <= 0; }  // (this call embeds the tokens)
   bool pp_end() const { return pp_last() && pp_seg_hi_ == INT_MAX; }  // (this call has the head)
   // floats a token of this call's output rows to the next call (the residual's; Inkling's hand-off)
-  size_t pp_w_out() const { return hp.inkling ? (size_t)ink_pp_width(pp_seg_hi_) : (size_t)hp.hce(); }
+  size_t pp_w_out() const {
+    return hp.inkling ? (size_t)ink_pp_width(pp_seg_hi_) : hp.ds41 ? (size_t)ds_pp_width(pp_hi()) : (size_t)hp.hce();
+  }
   void pp_load(int t0, int T, int Mp, cl_mem dst) {
     cur_T_ = T;
     if (hp.inkling) {  // (ink_forward reads the hand-off itself, these rows of it)
       ink_pp_t0_ = t0;
       return;
     }
+    if (hp.ds41) return ds_pp_io(pp_lo(), t0, T, Mp, pos, dst, true);
     const size_t W = hp.hce();
     std::fill(x_host_.begin(), x_host_.begin() + (size_t)Mp * W, 0.0f);
     std::copy(pp_in_ + (size_t)t0 * W, pp_in_ + (size_t)(t0 + T) * W, x_host_.begin());
@@ -1292,8 +1295,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   }
   // A later stage's rows into x_, from row t0 of the call, and what its first layer finds ready on one GPU.
   void pp_enter(int t0, int T, int Mp) { pp_load(t0, T, Mp, x_); }
+  // (after the rows' pass: pos past them)
   void pp_save(int t0, int T, cl_mem src) {
     if (hp.inkling) return ink_pp_io(pp_seg_hi_, t0, T, false);  // (the hand-off after this segment)
+    if (hp.ds41) return ds_pp_io(pp_hi(), t0, T, T, pos - T, src, false);
     const size_t W = hp.hce();
     CL_CHECK(clEnqueueReadBuffer(cl_.queue, src, CL_TRUE, 0, (size_t)T * W * 4, pp_out_->data() + (size_t)t0 * W, 0, nullptr,
                                  nullptr));
@@ -1372,6 +1377,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       else {
         pp_enter(c0, T, Mp);  // (a layer split's later stage: the stage before's rows)
         if (has_ple()) ple_embed_tokens(tokens + c0, T);
+        if (hp.ds41) ds_prepare(tokens + c0, T);
       }
       if (T >= 128) ple_read_ahead(tokens + c0 + T, std::min(step, n - c0 - T + more));
       media_pos(tokens + c0, T);

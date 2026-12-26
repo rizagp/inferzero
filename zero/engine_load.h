@@ -1322,11 +1322,10 @@
     // (a layer split's stage, opt.pp_begin / pp_end: its layers only, in layers_ from 0 with each layer's own il; the
     //  head and the MTP block on the last stage only; Qwen's dense, standard MoE and Flash Next / Qwen4 models (each
     //  stage its own expert cache for its layers, open_experts), Inkling 2 (2026-12-18: its stage's layers, its
-    //  visits in segments, engine_inkling.h), not DeepSeek yet)
+    //  visits in segments, engine_inkling.h), DeepSeek-V4.1 (2026-12-26: ds_stage, engine_ds41.h))
     const int lb = std::max(0, opt.pp_begin), le = opt.pp_end < 0 ? hp.n_layer : std::min(opt.pp_end, hp.n_layer);
-    if ((lb > 0 || le < hp.n_layer) && (hp.ds41 || (hp.moe && !hp.moe_std && !hp.inkling) || lb >= le))
-      throw std::runtime_error("--split layer: every model but DeepSeek-V4.1 (and GSQ MoE files), and a range of "
-                               "layers that is not empty");
+    if ((lb > 0 || le < hp.n_layer) && ((hp.moe && !hp.moe_std && !hp.inkling) || lb >= le))
+      throw std::runtime_error("--split layer: every model but GSQ MoE files, and a range of layers that is not empty");
     if (pp_last()) load_head();
     if (hp.hc && has_ple()) load_ple_table();
     if (hp.ds41) return load_weights_ds41();

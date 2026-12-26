@@ -1681,13 +1681,13 @@ static std::map<std::string, bool> model_words(const ModelInfo& m) {
   // (h8: the prompt GEMMs can run H8 on this model, as Engine::h8_auto_wanted's model half: a dense Qwen3.5 / 3.8,
   //  not MoE, Flash Next or Qwen3; whether the GPU takes H8 is the launchers' PC words)
   // (moe_std, 2026-11-22: a standard Qwen MoE (qwen35moe: the 35B-A3B), not Flash Next)
-  // (by_layers, 2026-12-25: the layer split takes it, Engine::load_weights' rule: every model but DeepSeek)
+  // (by_layers, 2026-12-25: the layer split takes it, Engine::load_weights' rule; DeepSeek-V4.1 since 2026-12-26)
   // (dflash, 2026-12-21: drafts with a DFlash2 GGUF and has no MTP block (Muse Glimmer): the MTP block's switches are
   //  not its, and its Drafting is Off or DFlash2)
   const bool glim = m.arch == "muse-glimmer";
   return {{"dense", !m.moe}, {"moe", m.moe}, {"moe_std", m.moe && m.arch == "qwen35moe"}, {"qsa", m.qsa},
           {"flashnext", m.flashnext}, {"mtp", m.mtp && !glim}, {"dflash", m.mtp && glim},
-          {"h8", !m.moe && m.arch == "qwen35"}, {"by_layers", m.supported && m.arch != "deepseek41"}};
+          {"h8", !m.moe && m.arch == "qwen35"}, {"by_layers", m.supported}};
 }
 // The modes a model really has, by Engine::mode_name's names (docs/design-three-modes.md): Qwen4 and Flash Next all
 // three; NemoChonk one int8 pass (fast) or two with its K/V cache in f16 (precise); the others one form, so none
