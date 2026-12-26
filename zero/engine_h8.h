@@ -124,7 +124,7 @@
     }
     if (h8_env() && (q2mm_ || !h8_model_ok()) && !opt.dry)
       zlog::eprintf("inferzero: ARC_H8 is not for %s: its prompt GEMMs stay as they are\n",
-                    q2mm_ ? "a two-pass model" : "Qwen3 dense");
+                    q2mm_ ? "a two-pass model" : hp.gemma4 ? "Gemma 4" : "Qwen3 dense");
     if (h8_env() && !q2mm_ && h8_model_ok() && npu_wanted() && !opt.dry)
       zlog::eprintf("inferzero: ARC_H8 is off with ARC_NPU (both convert the same weights)\n");
     // (H8 is this GPU's default, and the NPU turns it off: a B390's 27B 4K prompt 628 tok/s alone, 194-330 with the

@@ -22,8 +22,9 @@ static bool two_before(const AccuracyModel& m, const AccuracyEnv& e) {
 
 int main() {
   const struct { const char* name; AccuracyModel m; Accuracy need; bool h8; } models[] = {
-      {"Qwen3 dense", {true}, Accuracy::TwoPass, false},
-      {"the other models", {false}, Accuracy::OnePass, true},
+      {"Qwen3 dense", {true, false}, Accuracy::TwoPass, false},
+      {"Gemma 4", {false, true}, Accuracy::OnePass, false},
+      {"the other models", {false, false}, Accuracy::OnePass, true},
   };
   for (const auto& t : models)
     for (int q3 = -1; q3 <= 1; ++q3) {
@@ -40,7 +41,7 @@ int main() {
       // (the class matmul1 holds the routes to: one pass under a test switch)
       check(accuracy_ok(t.m, test ? run : t.need, false, (int)run), "its own tile or GEMV refused", t.name, e);
       check(accuracy_ok(t.m, t.need, false, 1) == one_ok, "a tile or GEMV run once", t.name, e);
-      // (H8: never on Qwen3 dense, a test switch set or not)
+      // (H8: never on Qwen3 dense or Gemma 4, a test switch set or not)
       for (int passes = 1; passes <= 2; ++passes)
         check(accuracy_ok(t.m, test ? run : t.need, true, passes) == t.h8, "an H8 route", t.name, e);
     }

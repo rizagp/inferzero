@@ -2218,7 +2218,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   size_t q2_aq_ = 0, q2_sc_ = 0, q2_ab_ = 0;  // bytes
   std::string q2_defs_;
   gemm::Accuracy acc_need_ = gemm::Accuracy::OnePass;  // (what matmul1 holds every route to: q2_init)
-  gemm::AccuracyModel accuracy_model() const { return {hp.qwen3}; }
+  gemm::AccuracyModel accuracy_model() const { return {hp.qwen3, hp.gemma4}; }
   void q2_init() {
     q2_ = fn_precise();  // (Flash Next's precise mode: two passes, the experts too)
     // (Qwen3 dense: float attention as well, the int8 one is far off: f32 reference, 72-token prompt, q / K / V rounded
