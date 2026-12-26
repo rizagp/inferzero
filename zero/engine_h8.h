@@ -62,10 +62,10 @@
   // weight's rounding, 8 bits a value at one scale a column, is most of that mode's KL; its residual is a second plane
   // made in the same decode, and a third GEMM adds activations x residual (residual x residual is left out)
   // ARC_H8_W2=2: the same three products in one launch on XMX (engine_xw.h xw_w2_matmul)
-  // Unset: =2 in Qwen4's precise mode where the kind has it (GpuDefaults::precise_one)
+  // Unset: =2 in Qwen4's precise mode where the kind has it (GpuDefaults::precise_one), and in Gemma 4's two-pass modes
   int h8_w2_env() const {
     static const int v = getenv("ARC_H8_W2") ? std::max(0, atoi(getenv("ARC_H8_W2"))) : -1;
-    return v >= 0 ? v : q4_forms() && gemm_defaults().precise_one ? 2 : 0;
+    return v >= 0 ? v : hp.gemma4 || (q4_forms() && gemm_defaults().precise_one) ? 2 : 0;
   }
   bool h8_w2() const { return h8_w2_env() != 0 && h8p_ && q2mm_ && h8_row(); }
   // (the one launch on 8 lanes adds both residuals' products in one sum: the activations' residual in 1/254 of its
@@ -74,8 +74,8 @@
   bool h8_w2_pass_ = false;  // (that third GEMM is running)
   cl_mem stage_r_[kRoles] = {};  // (a role's residual plane, N x K bytes, then its N column scales)
   size_t stage_r_bytes_[kRoles] = {};
-  // (a plane for the role's largest matrix; h8p_take's rows have 2,048 values or more, so its N scales fit in 1/512)
-  size_t h8_res_bytes(int role) const { return stage_need_q_[role] + stage_need_q_[role] / 512; }
+  // (a plane for the role's largest matrix; its N scales fit in 4 / K of it, K the shortest row h8p_take has)
+  size_t h8_res_bytes(int role) const { return stage_need_q_[role] + stage_need_q_[role] / (h8p_min_k() / 4); }
   // (with the stage buffers, alloc_buffers, a dry run too, so that the memory plan counts them: the roles h8p_take
   //  names, where a matrix of 1,024 x 2,048 or more is staged)
   void h8_w2_reserve() {
@@ -110,7 +110,9 @@
   size_t h8f_off_ = 0;
   bool h8_float() const {
     static const bool i8 = getenv("ARC_H8_INT") && atoi(getenv("ARC_H8_INT")) != 0;
-    return h8_row() && !i8 && !hp.hc && !h8p_;  // (h8p_: from the int8 rows, Inkling's too)
+    // (h8p_: from the int8 rows, Inkling's too; not in Gemma 4's one-pass mode, where the rows' first rounding is
+    //  most of the error, and a second plane made from them (ARC_H8_Q2=1) would not see it)
+    return h8_row() && !i8 && !hp.hc && (!h8p_ || (hp.gemma4 && !q2mm_));
   }
   // (q2_init has run: q2mm_ known)
   void h8_init() {

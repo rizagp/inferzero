@@ -96,10 +96,14 @@ normed rows: their norm's weights are taken out of its columns at load, so no se
 RAM tier and the CPU's experts are the shared ones. Its gate and up take decode + GEMM only on 16-lane XMX
 (`moe_gemm_pad_on`: 704 rows padded to 768); the A770's wide expert tile for it is the Optimizer's to measure.
 
-The H8 products are off for Gemma 4 by default until they are measured on this code, which is not a decision against
-them: one H8 pass gave KL 0.155 on the 12B in the old code. `ARC_H8=1` runs them in the one-pass mode, and
-`ARC_H8_DENSE=1` in the two-pass modes with the activations or the weights in two planes (`ARC_H8_W2`);
-`ARC_H8_ROLES` and `ARC_H8_LAYERS` keep them to some matrices and layers.
+**The wide H8** (branch `feat/gemma4-h8-wide`, to be merged once its KL holds on prose and at 2,048 positions). In
+balanced and precise the attention's and the feed-forward's products of prompt chunks from 512 tokens run in H8 on the
+wide XMX tile, with the activations and the weights in two int8 planes and the three products in one launch, by default
+on the kinds that have the tile (the B-series, Alchemist; `ARC_H8_DENSE=0`: off). No decoded copy of a weight stays on
+the card then: such a copy took the product off the tile, and 3.5 to 3.9 GiB of an A770. E2B's rows of 1,536 values
+take it too. Fast mode has it by the switch: `ARC_H8_DENSE=1` with one plane, `ARC_H8_Q2=1` beside it with the
+activations in two, both made from the rows before their first rounding. `ARC_H8_ROLES` and `ARC_H8_LAYERS` keep H8 to
+some matrices and layers. `make_tiny_gemma4 --embd 1536` writes a small model whose products are large enough for it.
 
 On Alchemist every XMX product takes the split form (DPASW, only on cards with fused EU pairs), the B-series the
 16-lane wide tile: the dense products through `gemm_xw8.cl`, the experts and the attention through the shared kernels as

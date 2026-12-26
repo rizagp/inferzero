@@ -484,11 +484,14 @@
   // prompt fell from 340-357 to 176 tok/s; PascalSoftwares, issue #5, 2026-11-15). A number still works there.
   void w8_part_auto() {
     // (p140_: the 140T preset takes only weights decoded just in time, p140_take; on a discrete A-series card, where it is
-    //  the default, they stay so, as measured on the 140T)
+    //  the default, they stay so, as measured on the 140T; h8p_ likewise, h8p_take: Gemma 4's, whose 12B kept 3.5-3.9
+    //  GiB of copies on an A770 that took those products off the wide tile)
     // (w8_budget_gb <= 0: an engine that asked for no resident W8, as the server's Qwen3-ASR (server_whisper_asr.h),
     //  loaded next to the chat model, whose memory gpu_bytes here does not see; runz --budget 0 likewise. Audit
     //  2026-11-16)
-    if (!w8_part_auto_env() || opt.dry || opt.no_weights || w8_resident || tp_on() || hp.moe || p140_ || opt.w8_budget_gb <= 0) return;
+    if (!w8_part_auto_env() || opt.dry || opt.no_weights || w8_resident || tp_on() || hp.moe || p140_ ||
+        h8p_ || opt.w8_budget_gb <= 0)
+      return;
     const double GiB = 1073741824.0;
     // (an iGPU with 16-lane XMX and a GPU share of 64 GiB or more, 2026-11-17. Panther Lake's B390 with 128 GB of RAM
     //  (a 114.5 GiB share), the 27B's 4K prompt 540-552 -> 583-592 tok/s with 16 GB resident (gee456, issue #1). The

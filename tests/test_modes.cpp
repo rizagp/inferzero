@@ -73,6 +73,7 @@ int main() {
     const ModeForm f = mode_form(ModeKind::Gemma4, mode);
     check(f.two_pass == (mode != 0) && f.kv == (mode == 1 ? KvForm::F16 : KvForm::Own) && f.runs == mode,
           "Gemma 4", "its form", mode, 0);
+    check(f.h8_dense == f.two_pass, "Gemma 4", "its dense products in H8", mode, 0);  // (one plane: KL 0.085)
   }
   // (the model whose class asks for two passes, Qwen3 dense, is "other": no mode lowers it)
   check(accuracy_of(AccuracyModel{true}) == Accuracy::TwoPass, "Qwen3 dense", "its class", -1, 0);

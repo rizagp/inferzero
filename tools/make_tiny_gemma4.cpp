@@ -18,9 +18,11 @@
 // The engine runs every kind, with its own types (zero/engine_gemma4.h gemma4_refusal); the reference all.
 //
 // --mats-type T, --tensor-type SUBSTR=T, --scale S: as make_tiny_glimmer's; the experts' matrices too.
+// --embd N (a multiple of 256): wider rows, with an FFN of 4 N from 1,024 on: 1,536 is E2B's shape, and from there the
+// prompt's dense products take the wide H8 tile (ARC_140T_MIN=128 with a short prompt).
 //
-// usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--mats-type T] [--tensor-type SUBSTR=T]
-//        [--scale S]
+// usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--embd N] [--mats-type T]
+//        [--tensor-type SUBSTR=T] [--scale S]
 #include "tiny_gguf.h"  // (Rng, the encoders, MatTypes, Model: the GGUF writer)
 #include <cstdio>
 #include <cstdlib>
@@ -32,11 +34,12 @@ namespace {
 
 using namespace tiny_gguf;
 
-const int E = 256, NL = 6, HD = 512, HD_SWA = 256, SWA = 16, NV = 512, NPL = 256;
+int E = 256;  // (--embd)
+const int NL = 6, HD = 512, HD_SWA = 256, SWA = 16, NV = 512, NPL = 256;
 const int NE = 32, NE_USED = 8, FF_EXP = 448;
 const std::vector<int64_t> SWA_PATTERN = {1, 1, 0, 1, 1, 0};
-const char* USAGE = "usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--mats-type T] "
-                    "[--tensor-type SUBSTR=T] [--scale S]\n";
+const char* USAGE = "usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--embd N] "
+                    "[--mats-type T] [--tensor-type SUBSTR=T] [--scale S]\n";
 
 // what differs between the family's branches
 struct Kind {
@@ -73,7 +76,10 @@ int main(int argc, char** argv) {
     std::string err;
     if (a == "--seed" && i + 1 < argc) seed = strtoull(argv[++i], nullptr, 10);
     else if (a == "--scale" && i + 1 < argc) init = std::max(0.01, atof(argv[++i]));
-    else if (a == "--kind" && i + 1 < argc) {
+    else if (a == "--embd" && i + 1 < argc) {
+      E = atoi(argv[++i]);
+      if (E < 256 || E > 8192 || E % 256) err = "--embd: a multiple of 256, 256 to 8192";
+    } else if (a == "--kind" && i + 1 < argc) {
       kind = argv[++i];
       if (!kind_of(kind, k)) err = "--kind: dense, moe or ple";
     } else if (!types.option(a, i + 1 < argc ? argv[i + 1] : nullptr, err)) err = "unknown option " + a;
@@ -83,6 +89,7 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+  if (E >= 1024) k.ff = 4 * E;
   try {
     Rng rng(seed);
     Model w;

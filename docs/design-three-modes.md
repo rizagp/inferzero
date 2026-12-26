@@ -128,6 +128,16 @@ without it every number is the plain fast mode's again.
 
 Nemotron-H 30B IQ4_XS, 480 tokens of code: one int8 pass, attention in float: 0.0405, 92.2 %; mode 0's candidate.
 
+Gemma 4 12B QAT Q4_0, 480 tokens of code, the old Gemma code with only the prompt's dense products changed; the speeds
+are 4K prompts, tok/s, A770 / B580. The same forms on the new code are to be measured:
+
+| Form of the dense products | Code | Prompt | Mode |
+|---|---|---|---|
+| int8, two passes | - | 595-597 / 831-832 | the form of before |
+| H8 wide, one plane | 0.0846, 90.8 % | - | none: over mode 0's 0.05 |
+| H8 wide, the activations in two planes | 0.0414, 94.5 % | 1,311-1,487 / 1,206-1,352 | 0's candidate (`ARC_H8_Q2=1` too) |
+| H8 wide, weights and activations in two planes, one launch | 0.00002, 100 % | 1,135-1,296 / - | 1 and 2 |
+
 ## 5. How it is built
 
 - **One table** beside the accuracy classes (`zero/gemm/accuracy.h`): model kind and mode -> the KV format, the passes,

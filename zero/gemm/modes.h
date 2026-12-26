@@ -42,6 +42,7 @@ struct ModeForm {
   KvForm kv;
   bool two_pass;   // every product twice, the second on what int8 rounded off; the small rows as the file has them
   bool one_scale;  // the prompt's experts with one weight scale a column, where the GPU kind's defaults have it
+  bool h8_dense = false;  // the prompt's larger dense products in H8 on the wide XMX tile, likewise (h8p_env)
 };
 
 inline ModeForm mode_form(ModeKind k, int mode) {
@@ -54,9 +55,10 @@ inline ModeForm mode_form(ModeKind k, int mode) {
       {0, KvForm::Own, false, false}, {2, KvForm::F16, true, false}, {2, KvForm::F16, true, false}};
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
-  // (Gemma 4: one pass gave KL 0.064 on the 12B, the old code's measurement)
+  // (Gemma 4: one pass gave KL 0.064 on the 12B, the old code's measurement. H8 there with the weights and the
+  //  activations in two planes, three products in one launch: 0.00002 on 480 tokens of code, with one plane 0.085)
   constexpr ModeForm kGemma4[3] = {
-      {0, KvForm::Own, false, false}, {1, KvForm::F16, true, false}, {2, KvForm::Own, true, false}};
+      {0, KvForm::Own, false, false}, {1, KvForm::F16, true, false, true}, {2, KvForm::Own, true, false, true}};
   constexpr ModeForm kOther = {2, KvForm::Own, false, false};
   const int i = mode < 0 || mode > 2 ? 2 : mode;
   switch (k) {

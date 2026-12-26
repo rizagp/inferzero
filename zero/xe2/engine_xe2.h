@@ -192,12 +192,14 @@
   int h8p_env() const {
     const int e = h8p_set();
     const gemm::GpuDefaults& d = gemm_defaults();
-    return e >= 0 ? e : (d.h8_dense && q4_forms()) || (d.h8_dense_ink && hp.inkling) ? 1 : 0;
+    return e >= 0 ? e : (d.h8_dense && (q4_forms() || mode_form().h8_dense)) || (d.h8_dense_ink && hp.inkling) ? 1 : 0;
   }
   // (the precise mode's two int8 passes in H8: asked for, or Qwen4's default there, with the weights in two planes)
-  // (Gemma 4: only asked for, in its two-pass modes, the feed-forward's products too)
+  // (Gemma 4: the feed-forward's products too. By default in its two-pass modes (gemm/modes.h) where the kind has the
+  //  tile, with the weights in two planes (h8_w2_env); in the fast mode only asked for: one plane of activations, or
+  //  two with ARC_H8_Q2=1)
   int h8p_last_role() const { return hp.gemma4 ? 9 : 6; }
-  bool h8p_gemma4() const { return hp.gemma4 && h8p_set() > 0; }
+  bool h8p_gemma4() const { return hp.gemma4 && h8p_env() > 0; }
   bool h8p_precise() const {
     return h8p_gemma4() || (hp.hc && (h8p_set() > 0 || (h8p_set() < 0 && q4_forms() && gemm_defaults().precise_one &&
                                                         h8_w2_env() != 0)));
@@ -226,8 +228,10 @@
   // (the attention's and the DeltaNet's projections, roles 0-6; from 1,024 columns and rows of 2,048 values, so the
   //  tile's six measured shapes and the DeltaNet gate's 4,096 x 2,048 between them, not 512 x 2,048, 2,048 x 512 or
   //  384 x 2,304, where it gained little; from the preset's chunk length, ARC_140T_MIN)
+  // (Gemma 4's E2B has rows of 1,536 values)
+  int h8p_min_k() const { return hp.gemma4 ? 1536 : 2048; }
   bool h8p_take(const GpuWeight& w, int Mp) const {
-    return h8p_ && xw_ && !w.wq && w.role >= 0 && w.role <= h8p_last_role() && w.N >= 1024 && w.K >= 2048 &&
+    return h8p_ && xw_ && !w.wq && w.role >= 0 && w.role <= h8p_last_role() && w.N >= 1024 && w.K >= h8p_min_k() &&
            Mp >= p140_min(false) && Mp % 32 == 0 && xw_takes_n(w.N);
   }
   // (gemm_xw8 as the preset runs it: its operands' order and work-groups)
