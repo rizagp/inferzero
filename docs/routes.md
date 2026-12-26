@@ -267,7 +267,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `vit_x.cl` | `vit_attn_x` | Phase 3: encoders | the encoders' attention on XMX, 16 and 8 lanes (`strategies/vit_attn.h`, `ARC_VIT_ATTN_XMX=1`) | owners of XMX cards with vision models | default on the B-series for Qwen's image encoders since 2026-12-18, opt-in elsewhere |
 | `vit_x.cl` | `vit_gemm_x` | Phase 3: encoders | the `f16_encoder` strategy on XMX, 16 and 8 lanes (`strategies/f16.h`, `ARC_VIT_XMX=1`) | owners of XMX cards with vision models | default on the B-series for Qwen's image encoders since 2026-12-18, opt-in elsewhere |
 | `vit_x.cl` | `vit_pack_x` | Phase 3: encoders | the `f16_encoder` strategy on XMX: the rows to f16 in front of `vit_gemm_x` | owners of XMX cards with vision models | default on the B-series for Qwen's image encoders since 2026-12-18, opt-in elsewhere |
-| `whisper.cl` | `wh_bias` | Phase 3: encoders | inside `wh_cross_part` (`-DQBIAS`) by default since 2026-12-26; a launch of its own with `ARC_WH_SHARED=0` | Whisper's logits bit for bit | old default |
+| `whisper.cl` | `wh_bias` | Phase 3: encoders | the cross-attention queries' bias and scale for the float attention (`ARC_WH_FA=1`); by default inside `wh_cross_part` (`-DQBIAS`) since 2026-12-26 | Whisper's logits | opt-in |
 | `whisper.cl` | `wh_bias_gelu` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_ckv_pack` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |
 | `whisper.cl` | `wh_cross_comb` | Phase 3: encoders | stays Whisper's own kernel (its products: `linear()`, since 2026-12-25) | contributor with Whisper | old default |

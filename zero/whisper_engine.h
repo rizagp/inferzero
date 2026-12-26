@@ -111,6 +111,7 @@ class WhisperEngine : public whisper::Backend {
       pl_ = buf(parts * 4);
       po_ = buf(parts * 64 * 4);
     }
+    if (cross_fa()) fa_part_ = buf((size_t)8 * hp_.n_head * 64 * (64 + 2) * 4);
     hmap_ = buf((size_t)hp_.n_head * 4);
     no_save_ = buf((size_t)hp_.n_head * 4);
     {
@@ -264,6 +265,7 @@ class WhisperEngine : public whisper::Backend {
   cl_mem hn_;                       // the encoder's output, [Ap_][d]
   cl_mem x_, qkv_, att_, y_, ff_;  // the decoder's rows
   cl_mem kc_, vc_, rtok_, rseq_, rpos_, logits_, hmap_, no_save_, pm_, pl_, po_;
+  cl_mem fa_part_ = nullptr;  // (ARC_WH_FA=1: the shared float attention's partial results)
   cl_mem save_ = nullptr;
   size_t save_bytes_ = 0;
   std::vector<int> lens_;
@@ -279,6 +281,12 @@ class WhisperEngine : public whisper::Backend {
   // Whether the decoder's small steps run inside their neighbours' launches (the default) or in ones of their own, as
   // before 2026-12-26 (ARC_WH_SHARED=0): the same values
   static bool folds() { return !WhisperEncoder::own_loop(); }
+  // ARC_WH_FA=1: the cross-attention on the shared float attention (float_cross_attention), not bit for bit; opt-in
+  // until measured. The layers whose scores the word times read stay on wh_cross_part, which writes them
+  static bool cross_fa() {
+    static const bool on = getenv("ARC_WH_FA") && atoi(getenv("ARC_WH_FA")) != 0;
+    return on;
+  }
   // C[Mp][N] = act . W^T on the shared layer; rows: a decoder pass's (1-8 take the GEMVs on the raw rows, the weights
   // read once a pass), 0: all Mp of them, the cross-attention keys / values of the encoder's output
   void gemm(const GpuWeight& w, int Mp, cl_mem C, int ldc, int rows = 0) {
@@ -324,10 +332,19 @@ class WhisperEngine : public whisper::Backend {
     if (!fold) e_.quant_rows(att_, d, Mp, n, 1);
   }
   // y_ (the queries, without their bias) -> the attention over the window's A keys. hmap: the slot in save_ of each
-  // head whose scores are kept, or -1
-  void cross_attention_rows(const DecL& W, int n, int Mp, int A, cl_mem hmap) {
+  // head whose scores are kept, or -1; keeps: this layer has one
+  void cross_attention_rows(const DecL& W, int n, int Mp, int A, cl_mem hmap, bool keeps) {
     int d = hp_.d, nn = n, a = A, ap = Ap_;
     const cl_mem ck = part_ ? W.ck16b : W.ck16, cv = part_ ? W.cv16b : W.cv16;
+    if (cross_fa() && !keeps) {
+      bias(y_, d, W.cq_b, 0.125f, n);
+      Engine::FloatCrossIn x;
+      x.a.nh = x.a.nkv = hp_.n_head, x.a.hd = 64, x.a.cap = Ap_, x.a.kf16 = true;
+      x.q = y_, x.k = ck, x.v = cv, x.out = att_, x.part = fa_part_, x.n = n, x.keys = A;
+      e_.float_cross_attention("cross_attn", x);
+      e_.quant_rows(att_, d, Mp, n, 1);
+      return;
+    }
     // (split over the positions: CP = 192 per work-group, then combined; whisper.cl wh_cross_part)
     // (RB: rows per work-group, as many as the pass has up to 5: one row's pass computes one row, a beam of 5
     //  reads the keys / values once instead of twice; more rows (word timestamps' pass) in groups of 5.
@@ -407,7 +424,7 @@ class WhisperEngine : public whisper::Backend {
           hm = hmap_;
         }
       }
-      cross_attention_rows(W, n, Mp, A, hm);
+      cross_attention_rows(W, n, Mp, A, hm, hm == hmap_);
       gemm(W.cout, Mp, y_, D, n);
       e_.ln_res_quant("ln_quant", x_, y_, W.cout_b, D, Mp, n, W.ln3g, W.ln3b);
       gemm(W.fc1, Mp, ff_, F, n);

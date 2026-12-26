@@ -121,7 +121,9 @@ transcript: greedy (speed matters there, the accurate pass fixes it afterwards).
   - the self-attention takes rows of several sequences, each with its own cache and position, in one launch. The shared
     float attention (`strategies/attn_float.h`) takes one sequence a launch, so a beam of 5 would need 15 launches a
     layer for it;
-  - the word times read some heads' raw scores, which the shared attentions do not give.
+  - the word times read some heads' raw scores, which the shared attentions do not give;
+  - without word times, `ARC_WH_FA=1` runs the cross-attention on the shared float attention (`attn_fa_g`, every key
+    in its span). Opt-in, not bit for bit.
 - **Launches a layer:**
 
   | | Floor (design-shared-gemm.md 3.7) | Until 2026-12-25 | Since |
@@ -129,6 +131,7 @@ transcript: greedy (speed matters there, the accurate pass fixes it afterwards).
   | encoder, a window | 5 | 10 (11 with the attention on XMX) | the same |
   | decoder, one token or a beam | 8 | 17 | 13 |
   | decoder, several rows of one sequence (prompt, word times) | 8 | 17 | 14 |
+  | decoder with `ARC_WH_FA=1`, up to 8 rows | 8 | 17 | 15 |
 
   The decoder's four: the row's key and value stored by its own attention, the queries' bias added inside the
   cross-attention, and both attentions writing the next product's int8 activations. `ARC_WH_SHARED=0` brings the

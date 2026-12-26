@@ -198,6 +198,12 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
 #define FVT float16
 #define FVLOAD_H(p) VLD16(p)
 #define FVSTORE vstore16
+#elif HD == 64  // (one chunk, 4 dims per lane)
+#define FDC 1
+#define FVW 4
+#define FVT float4
+#define FVLOAD_H(p) VLD4(p)
+#define FVSTORE vstore4
 #else  // (head 128: one chunk, 8 dims per lane)
 #define FDC 1
 #define FVW 8

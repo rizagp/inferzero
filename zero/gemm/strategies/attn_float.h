@@ -86,6 +86,31 @@ void float_scores(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0
   run(d.prof, kc, 3, g2, nullptr);
 }
 
+// Rows that all see the same keys, of another sequence (a decoder's cross-attention): the plain forms with every key in
+// a span without the causal mask. q [n][nh][hd] f32, scaled; k [nh][cap][hd] (f16 with a.kf16, else f32) and v (f16);
+// out [n][nh][hd]; part: room for 8 rows' splits (the Split form: 8 x nh x 64 x (hd + 2) floats). n <= keys, cap a
+// multiple of 16
+struct FloatCrossIn {
+  gemm::FloatAttn a;
+  cl_mem q = nullptr, k = nullptr, v = nullptr, out = nullptr, part = nullptr;
+  int n = 0, keys = 0;
+};
+void float_cross_attention(const char* name, const FloatCrossIn& x) {
+  static const gemm::FloatAttnEnv env = gemm::float_attn_env_read();
+  const gemm::FloatSpan span{0, x.keys - 1};
+  const gemm::FloatLaunch l = gemm::plan_float_attn(x.a, x.n, 0, span, env);
+  int nn = x.a.nh, nk = x.a.nkv, cap = x.a.cap, pp = 0, MM = x.n, w = 0, nlo = span.lo, nhi = span.hi, ns = l.splits;
+  cl_kernel k = kernel("ops", l.defs, l.form == gemm::FloatForm::Shared ? "attn_fa_gh" : "attn_fa_g");
+  set_args(k, 0, x.q, x.k, x.v, cap, nn, nk, pp, MM, x.out, w, nlo, nhi);
+  if (l.form == gemm::FloatForm::Split) set_args(k, 12, ns, x.part);
+  run(name, k, 3, l.gws, l.lws);
+  if (l.form != gemm::FloatForm::Split) return;
+  cl_kernel kc = kernel("ops", l.defs, "attn_fa_gc");
+  set_args(kc, 0, x.part, nn, pp, MM, x.out, w, nlo, nhi);
+  size_t g[3] = {(size_t)x.a.hd, (size_t)nn, (size_t)x.n};
+  run(name, kc, 3, g, nullptr);
+}
+
 // attn_ps on the int8 copy: head dims over 4 sub-groups of 4 q heads (8 tokens a work-group, as before 2026-10-22:
 // 870 -> 619 ms per layer at 13,921 tokens then)
 void float_i8_prompt(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0) {

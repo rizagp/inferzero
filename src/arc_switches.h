@@ -480,6 +480,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_W8_RESIDENT",
     "ARC_WAIT_STATS",
     "ARC_WDDM_BUDGET",
+    "ARC_WH_FA",
     "ARC_WH_FT",
     "ARC_WH_Q2",
     "ARC_WH_RB",

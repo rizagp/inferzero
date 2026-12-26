@@ -148,6 +148,20 @@ int main() {
           same("Qwen3", a, n, p0, qwen3(a, n, p0), gemm::plan_float_attn(a, n, p0, {}, {}));
         }
   }
+  // (a decoder's cross-attention, Engine::float_cross_attention: heads of 64, every row sees all the keys, whatever its
+  //  position: Whisper's 1,500 and its short context of 500)
+  for (int keys : {1500, 500})
+    for (int n : {1, 5, 8, 9, 100}) {
+      const gemm::FloatAttn a{20, 20, 64, 1504, 0, true};
+      const gemm::FloatLaunch l = gemm::plan_float_attn(a, n, 0, gemm::FloatSpan{0, keys - 1}, {});
+      const bool split = n <= 8;
+      const int blocks = (keys + 15) / 16, splits = split ? (blocks + 7) / 8 : 0;
+      const bool ok = l.form == (split ? gemm::FloatForm::Split : gemm::FloatForm::Plain) && l.splits == splits &&
+                      l.gws[0] == 16 && l.gws[1] == 20 && l.gws[2] == (size_t)n * (split ? splits : 1) &&
+                      l.defs.find("-DGQ=1") != std::string::npos && l.defs.find("-DFA_ROWS") == std::string::npos;
+      ++cases;
+      if (!ok) ++fails, printf("cross: %d keys, %d rows: %s, %d splits\n", keys, n, l.defs.c_str(), l.splits);
+    }
   printf("%d cases, %d failed: %s\n", cases, fails, fails ? "FAILED" : "ALL OK");
   return fails ? 1 : 0;
 }

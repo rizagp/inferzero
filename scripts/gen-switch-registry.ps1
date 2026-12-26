@@ -99,7 +99,7 @@ $rules = @(
   @('^(COPY_|DFL_|DSP_|MTP_|SELFTEST_DRAFT)', 'drafting', 'no'),
   @('^(NPU)', 'the NPU', 'yes'),
   @('^(HOST_CPU|HOST_GEMV)', 'the host CPU', 'yes'),
-  @('^(WH_Q2|WH_RB|WH_SHARED)', 'the encoders (vision, audio, speech)', 'yes'),
+  @('^(WH_Q2|WH_RB|WH_SHARED|WH_FA)', 'the encoders (vision, audio, speech)', 'yes'),
   @('^(VIT_F32|VIT_Q2|VIT_XMX|VIT_ATTN_XMX|ASR_Q2)', 'the encoders (vision, audio, speech)', 'yes'),
   @('^(ASR_|WH_|VIT_|VIS_|MEDIA_)', 'the encoders (vision, audio, speech)', 'no'),
   @('^F32_XMX', 'the prompt GEMMs', 'yes'),
@@ -195,6 +195,8 @@ $overrides["VIT_XMX_LANES"] = $hid  # (ARC_VIT_XMX=2's lanes, tests)
 # (refactor/whisper-shared-2: Whisper's encoder on zero/encoder.h, the decoder's small steps in their neighbours)
 $overrides["WH_SHARED"] = "=0 Whisper's encoder loop and small launches of before 2026-12-26, bit for bit; retired " +
   "once the GPUs have shown it"
+$overrides["WH_FA"] = "opt-in: Whisper's cross-attention on the shared float attention (attn_fa_g), KL-checked; the " +
+  "B580, the A770 and an iGPU to measure"
 $overrides["INK_SG"] =
   "3 on Meteor Lake / Arrow Lake without XMX, the B-series and Alchemist (2026-12-16), else opt-in (bit for bit)"
 $overrides["INK_DOWN_RG"] = "opt-in (16-lane XMX): a B70 and a B60 to measure, then the default where it wins"

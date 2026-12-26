@@ -5,6 +5,7 @@
 - **Whisper's encoder runs on the code the pictures and the other speech model use** (`zero/encoder.h`), and its
   decoder needs 13 launches a layer for a token instead of 17: the small steps between two products run inside the
   launches beside them, written to give the same values. `ARC_WH_SHARED=0` brings the former launches back.
+  `ARC_WH_FA=1` (opt-in) runs the decoder's cross-attention on the shared float attention.
 - **A change in a chat of a few thousand tokens no longer reads it all again on a card the model barely fits.** Where a
   Qwen model's weights are decoded just in time (the 27B on a 12 GB card), the points the server can go back to were
   8,192 to 16,384 tokens apart, so a shorter prompt had none: another last question in a 5,100-token chat read 5,072
