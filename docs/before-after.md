@@ -126,6 +126,8 @@ That property is what every speed change is held to:
   | | balanced | 77.2 -> 67.7 | +0.3 % | +0.6 % |
 
   - The logits are the same bit for bit on both, in both modes, and on two B50s with the split form.
+  - Our cards, Linux, Qwen4 UD-IQ2_XXS balanced, 2026-12-26, generation off / on / on / off: A770 54.5 / 54.5 / 54.5 / 54.6 tok/s,
+    B580 74.1 / 73.9 / 73.9 / 73.9. No gain there, so it stays opt-in.
   - `--prof` now gives the kernel's bandwidth too: 88-92 % of the measured one with the new form.
 
 - **2026-12-25, Qwen4's faster one-token mixers and its prompt mixer norm in one loop, the default on the B-series**

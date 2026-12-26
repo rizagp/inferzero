@@ -104,10 +104,24 @@ Qwen4 UD-IQ4_XS at 2,048 positions; the speeds are 4K code prompts of 2026-12-24
 |---|---|---|---|---|---|
 | int8 cache, four scales a row (the default) | 0.0113, 97.0 % | 0.0154, 96.7 % | A770 | 1,296-1,301 | 2 |
 | int8 cache, one scale, q and K rotated (`ARC_KV_QK8R`, a branch) | 0.0116, 96.7 % | 0.0151, 97.5 % | A770 | being measured | 2's candidate |
+| int8 cache, one scale, q, K and V rotated (`ARC_KV_V8R=3`) | 0.0108, 97.0 % | 0.0145, 97.2 % | A770 | being measured | 2's candidate |
+| the default, the same day | 0.0113, 97.0 % | 0.0154, 96.7 % | A770 | being measured | 2 |
+| int8 cache, one scale, q, K and V rotated | 0.0120, 96.9 % | 0.0150, 97.2 % | B580 | being measured | 2's candidate |
+| the default, the same day | 0.0116, 97.2 % | 0.0148, 97.3 % | B580 | being measured | 2 |
 | f16 cache (`ARC_FN_PRECISE=1`), accuracy of 2026-12-23 | 0.0066, 98.4 % | 0.0111, 97.0 % | A770 | 1,123-1,126 | 2's candidate; 1 until a stricter one |
 | f16 cache, the same | 0.0069, 98.1 % | 0.0119, 97.1 % | B580 | 2,714-2,723 (the default 2,862-2,864) | the same |
 | fast | 0.0215, 94.8 % | 0.0278, 95.2 % | A770 | - | 0 |
 | fast, q and K rotated | 0.0228, 93.6 % | - | A770 | - | none: less exact, no faster there |
+
+Three dense and MoE models in today's form at 480 and 2,048 positions, prose and code, on a B580 and an A770 (the
+lowest and highest reading; the top token without near-ties):
+
+| Model | KL | Same top token | Mode |
+|---|---|---|---|
+| Qwen3.8 27B GSQ IQ3_S | 0.0009-0.0013 | 99.4-100 % | 1 and 2 |
+| Qwen3.5 9B UD-Q4_K_XL | 0.0017-0.0027 | 98.9-99.8 % | 1 and 2 |
+| Qwen3.6 35B UD-IQ4_XS, prose | 0.0049-0.0077 | 97.1-98.2 % | 2 |
+| ... code | 0.0074-0.0135 | 96.2-97.2 % | 2; code at 480 positions is its lowest |
 
 Flash Next GSQ-RCO IQ3_S, the real model on an A770 (lact-lab, #308, 2026.12.25.01): prose only, the 256 positions
 3,328-3,583 against the f32 reference, KL and the same top token without near-ties, over the prompt and token by token.
