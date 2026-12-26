@@ -136,6 +136,7 @@ class AudioQwen3A : public AudioEncoder, public Encoder {
     e_.run("q3a_heads", k, 2, g, nullptr);
   }
 
+  bool rows128() const override { return true; }  // (H8 wide, ARC_VIT_H8: its rows padded in encode_group)
   void drop_load() override {
     drop_layers();
     drop({&c2_, &c3_, &cout_, &mm1_, &mm2_},
@@ -230,7 +231,7 @@ class AudioQwen3A : public AudioEncoder, public Encoder {
       }
       wtok.push_back((int)tpos.size() - wstart.back());
     }
-    const int N = (int)tpos.size(), Mp = (N + 15) / 16 * 16;
+    const int N = (int)tpos.size(), pad = h8_wide() ? 128 : 16, Mp = (N + pad - 1) / pad * pad;
     reserve(Mp);
     auto& q = e_.cl_.queue;
     CL_CHECK(clEnqueueWriteBuffer(q, tmap_, CL_TRUE, 0, (size_t)N * 4, tmap.data(), 0, nullptr, nullptr));

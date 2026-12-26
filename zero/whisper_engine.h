@@ -49,7 +49,7 @@ class WhisperEngine : public whisper::Backend {
     const double nl = (npu ? 0 : hp_.enc_layers) + hp_.dec_layers;  // (the scripts' progress bar: layers loaded)
     const char* what = "loading Whisper";
     loadp::step(what, 0, nl);
-    hn_ = buf((size_t)Ap_ * D * 4);
+    hn_ = buf((size_t)WhisperEncoder::pad128(A) * D * 4);
     if (!npu)
       enc_ = std::make_unique<WhisperEncoder>(m, e_, hn_, q2_from_, [&](int l) { loadp::step(what, l + 1, nl); });
     for (int l = 0; l < hp_.dec_layers; ++l) {
@@ -262,7 +262,7 @@ class WhisperEngine : public whisper::Backend {
   cl_mem h16_ = nullptr;
   bool two_ = false;
   const int q2_from_ = q2_env();
-  cl_mem hn_;                       // the encoder's output, [Ap_][d]
+  cl_mem hn_;                       // the encoder's output, [Ap_][d] (more rows held: H8 wide's)
   cl_mem x_, qkv_, att_, y_, ff_;  // the decoder's rows
   cl_mem kc_, vc_, rtok_, rseq_, rpos_, logits_, hmap_, no_save_, pm_, pl_, po_;
   cl_mem fa_part_ = nullptr;  // (ARC_WH_FA=1: the shared float attention's partial results)

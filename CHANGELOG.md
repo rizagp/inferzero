@@ -6,6 +6,12 @@
   decoder needs 13 launches a layer for a token instead of 17: the small steps between two products run inside the
   launches beside them, written to give the same values.
   `ARC_WH_FA=1` (opt-in) runs the decoder's cross-attention on the shared float attention.
+- **The encoders on Alchemist with the split DPAS, opt-in:** pictures and audio. The two halves of a fused pair of
+  execution units each read half of an operand and exchange them. The products (`ARC_VIT_DPASW=1`) share their rows,
+  with the same results; the attention (`ARC_VIT_ATTN_XMX=1`) shares the keys and values, whose reads made its first
+  XMX form slower than none there. Off until an A770 measures them.
+- **The encoders' products in H8 on the wide XMX tile, opt-in (`ARC_VIT_H8=1`):** the pictures of Qwen, Inkling 2 and
+  Muse Glimmer, Qwen3-ASR's audio and Whisper's; one int8 pass, on Alchemist with the split DPAS. Off until measured.
 - **Long prompts are faster on MoE files with MXFP4 experts in the fast mode.** Their experts took the slower per-tile
   kernels, which the start of the server said ("slower expert kernels"). They now take the same path as the other types
   with one scale per 32 values. NemoChonk UD-Q4_K_XL on a B60 and four B50s (`--split layer`): a 12K prompt from 449 to

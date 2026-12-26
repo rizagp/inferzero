@@ -67,6 +67,7 @@
   bool xw_wanted() const {
     const char* e = getenv("ARC_GEMM_XW");
     const bool on = e ? atoi(e) != 0 : (p140_ || h8_auto_);
+    if (enc_h8_scope_) return h8_row();  // (the encoders', whatever the text model runs on: gemm/strategies/enc_h8.h)
     return h8_ && h8_row() && (xw_try() || (on && xmx_) || h8p_);  // (h8p_: ARC_H8_DENSE, its own check below)
   }
   // ARC_GEMM_XW_PF=0 / 1 / 2 / 3 (16 lanes; B60 prefill plan 13.2): the weights (1), the activations (2, with 2D
@@ -1455,7 +1456,8 @@
       // (8 lanes, NC 2 / 4: a width of three column groups, which runs one a sub-group (xw_nc_for))
       if (xw_lanes() == 8 && xw_nc() > 1) shapes.push_back({2 * tm, 48, K0});
       // (ARC_GEMM_XW_NC_E: an n_embd-wide shape, which runs at its column groups)
-      if (xw_lanes() == 8 && xw_nc_e() && hp.n_embd % 32 == 0) shapes.push_back({2 * tm, hp.n_embd, K0});
+      if (xw_lanes() == 8 && xw_nc_e() && hp.n_embd > 0 && hp.n_embd % 32 == 0)
+        shapes.push_back({2 * tm, hp.n_embd, K0});
       // (the per-shape tiles: K0's shapes take the small one; a long K (33 superblocks) the big one, over two of its
       //  work-groups)
       if (xw_shape_on()) shapes.push_back({2 * tm, 128, 8448});

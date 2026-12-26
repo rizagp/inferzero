@@ -39,6 +39,13 @@ struct WhisperWeights {
     const int N = v.shape[0], K = (int)(v.count() / N);
     return q8(name, v, N, K, Np ? Np : N, K, raw);
   }
+  std::vector<float> values(const std::string& name) const {
+    const whisper::Ct2Var& v = f16(name);
+    std::vector<float> h(v.count());
+#pragma omp parallel for
+    for (int64_t i = 0; i < (int64_t)h.size(); ++i) h[i] = whisper::h2f(((const uint16_t*)v.data)[i]);
+    return h;
+  }
   // a convolution weight [N][C][3] as [N][C * 3] (K padded to Kp)
   GpuWeight conv(const std::string& name, int Kp) const {
     const whisper::Ct2Var& v = f16(name);
@@ -72,17 +79,18 @@ class WhisperEncoder : public Encoder {
  public:
   static constexpr int kConv1K = 512;  // (conv1's rows, 3 x the mel bins, padded to whole superblocks)
   static int pad16(int n) { return (n + 15) / 16 * 16; }
+  static int pad128(int n) { return (n + 127) / 128 * 128; }  // (the layers' rows in H8 wide: the buffers hold them)
   static int ffn_width(const whisper::Model& m) {
     return m.file->get("encoder/layer_0/ffn/linear_0/weight").shape[0];
   }
-  // the most values one of its products reads: 3,008 rows of conv1, 1,504 of conv2 (3 D) and of the FFN's second
+  // the most values one of its products reads: 3,008 rows of conv1, 1,536 of conv2 (3 D) and of the FFN's second
   // matrix (F)
   static size_t activations(const whisper::Model& m) {
-    const size_t D = m.hp.d, F = ffn_width(m), A = pad16(m.hp.n_audio_ctx), T = pad16(whisper::kWindowFrames);
+    const size_t D = m.hp.d, F = ffn_width(m), A = pad128(m.hp.n_audio_ctx), T = pad16(whisper::kWindowFrames);
     return std::max({T * kConv1K, A * 3 * D, A * F, T * D});
   }
 
-  // out: the encoder's output rows, f32 [pad16(n_audio_ctx)][d]; q2_from: the layers from this one on in two int8
+  // out: the encoder's output rows, f32 [pad128(n_audio_ctx)][d]; q2_from: the layers from this one on in two int8
   // passes (ARC_WH_Q2); loaded(l): layer l's weights are on the GPU
   WhisperEncoder(const whisper::Model& m, Engine& eng, cl_mem out, int q2_from, const std::function<void(int)>& loaded)
       : Encoder(eng, {"the speech encoder (Whisper)", "enc_gemm", "enc_attn", "ln_quant", "gelu_quant", "bias_res", 2,
@@ -93,7 +101,7 @@ class WhisperEncoder : public Encoder {
     q2_from_ = q2_from;
     hn_ = out;
     load(loaded);
-    const int D = n_embd, A = pad16(m.hp.n_audio_ctx), T = pad16(whisper::kWindowFrames);
+    const int D = n_embd, A = pad128(m.hp.n_audio_ctx), T = pad16(whisper::kWindowFrames);
     mel_ = e_.buf((size_t)mels_ * whisper::kWindowFrames * 4);
     col_ = e_.buf(std::max((size_t)T * kConv1K, (size_t)A * 3 * D) * 4);
     h1_ = e_.buf((size_t)T * D * 4);
@@ -134,7 +142,7 @@ class WhisperEncoder : public Encoder {
       conv_gelu(x_, conv2_b_, A, pos_);
     }
     if (watch_layers()) layer_out(-1, A);
-    run_layers(Ap, A, std::vector<Span>(1, Span{0, A}), 4);
+    run_layers(h8_ ? pad128(A) : Ap, A, std::vector<Span>(1, Span{0, A}), 4);
     cl_kernel k = wk("wh_layernorm");
     int d = D, mv = A;
     set_args(k, 0, x_, d, mv, ln_w_, ln_b_, hn_);
@@ -146,6 +154,7 @@ class WhisperEncoder : public Encoder {
   WhisperWeights w_;
   int mels_;
   FW conv1_, conv2_;
+  bool h8_ = false;  // (the layers before q2_from_ in H8 wide)
   cl_mem conv1_b_ = nullptr, conv2_b_ = nullptr, pos_ = nullptr, ln_w_ = nullptr, ln_b_ = nullptr;
   cl_mem mel_ = nullptr, col_ = nullptr, h1_ = nullptr;
 
@@ -160,20 +169,29 @@ class WhisperEncoder : public Encoder {
     conv2_ = rows(w_.conv("encoder/conv2/weight", 3 * n_embd));
     conv2_b_ = w_.half("encoder/conv2/bias");
     pos_ = w_.half("encoder/position_encodings/encodings");
+    const int D = n_embd, F = n_ff;
+    h8_ = q2_from_ > 0 && h8_wide() && e_.enc_h8_takes(3 * D, D) && e_.enc_h8_takes(D, D) && e_.enc_h8_takes(F, D) &&
+          e_.enc_h8_takes(D, F);
     for (int il = 0; il < n_layer; ++il) {
       const std::string p = "encoder/layer_" + std::to_string(il) + "/", a = p + "self_attention/", f = p + "ffn/";
       Layer& l = L_.emplace_back();
+      auto mat = [&](const std::string& n, int N, int K) {
+        if (!h8_ || il >= q2_from_) return rows(w_.matrix(n));
+        const std::vector<float> v = w_.values(n);
+        if (v.size() != (size_t)N * K) throw std::runtime_error("whisper: " + n + " does not have the model's shape");
+        return layer_fw(v, N, K, false);
+      };
       l.ln1w = w_.f32(a + "layer_norm/gamma");
       l.ln1b = w_.f32(a + "layer_norm/beta");
-      l.qkv = rows(w_.matrix(a + "linear_0/weight"));
+      l.qkv = mat(a + "linear_0/weight", 3 * D, D);
       l.qkv_b = w_.half(a + "linear_0/bias");  // (f16: wh_qkv_split's)
-      l.out = rows(w_.matrix(a + "linear_1/weight"));
+      l.out = mat(a + "linear_1/weight", D, D);
       l.out_b = w_.f32(a + "linear_1/bias");
       l.ln2w = w_.f32(f + "layer_norm/gamma");
       l.ln2b = w_.f32(f + "layer_norm/beta");
-      l.up = rows(w_.matrix(f + "linear_0/weight"));
+      l.up = mat(f + "linear_0/weight", F, D);
       l.up_b = w_.f32(f + "linear_0/bias");
-      l.down = rows(w_.matrix(f + "linear_1/weight"));
+      l.down = mat(f + "linear_1/weight", D, F);
       l.down_b = w_.f32(f + "linear_1/bias");
       loaded(il);
     }
@@ -199,6 +217,7 @@ class WhisperEncoder : public Encoder {
     e_.run("qkv_split", k, 2, g, nullptr);
   }
   bool kind_xmx() const override { return true; }
+  bool rows128() const override { return true; }  // (H8 wide, ARC_VIT_H8; its FFNs are whole tiles wide: 4 D)
 
   // (checks: WH_DUMP_DIR=<folder> writes the residual stream after each layer, L<n>.bin from 1 on, L-1: after the
   //  convolutions)

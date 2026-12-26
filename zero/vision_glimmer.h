@@ -197,6 +197,7 @@ class VisionGlimmer : public ImageGridEncoder {
 
  private:
   // (the XMX forms: vision_testz --compare measures them; off until it has)
+  bool rows128() const override { return true; }
   bool kind_xmx() const override { return false; }
   bool loaded_ = false;
   float mean_[3] = {0.5f, 0.5f, 0.5f}, std_[3] = {0.5f, 0.5f, 0.5f};

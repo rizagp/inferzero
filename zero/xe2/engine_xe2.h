@@ -225,7 +225,7 @@
            Mp % 32 == 0 && xw_takes_n(w.N);
   }
   // (gemm_xw8 as the preset runs it: its operands' order and work-groups)
-  bool xw8_preset() const { return p140_ || h8p_; }
+  bool xw8_preset() const { return p140_ || h8p_ || enc_h8_scope_; }
 
   // the dense prompt GEMM with the default register file (128) instead of 256 registers per thread: more threads per
   // core; on a Pro B60 the 27B's prompt went 450 -> 617 tok/s (issue #4, 2026-11-02). ARC_GEMM_GRF=256 as before.

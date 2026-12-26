@@ -6,6 +6,9 @@
 //   vit_attn_x (vit_x.cl): 8 query rows a sub-group, the scores and P . V as f16 DPAS, at the GPU's 16 or 8 lanes, over
 //   k and v that vit_attn_pack first laid out in place for it. Not bit-identical: P is rounded to f16 and the sums run
 //   in another order
+//   vit_attn_p (vit_x.cl): the same on 8 lanes with the split DPAS: 8 query rows a thread as its lanes, and the two
+//   threads of a fused EU pair each read half of a span's keys and values. vit_attn_x's own reads there, every thread
+//   all of K and V, made it slower than vit_attn_rows (an A770 689 -> 1,023 ms). ARC_VIT_ATTN_DPASW=0: vit_attn_x
 
 // ARC_VIT_ATTN_XMX: 1 on, 0 off, unset the GPU kind's default (GpuDefaults::vit_attn_xmx) for the encoders it was
 // measured with (enc); 2 the DPAS emulated, on any GPU (tests; ARC_VIT_XMX_LANES=8 its 8-lane form)
@@ -19,7 +22,10 @@ gemm::Plan plan_vit_attn(const gemm::VitAttnIn& a) {
   p.route = gemm::Route::VitAttn;
   p.shape = gemm::shape_of(a.n);
   p.why = "vit_attn_rows";
-  if (vit_attn_xmx_mode(a.kind_xmx) && vit_attn_x_ok(a.hd)) p.why = "vit_attn_x", p.vit_attn = vit_attn_x_params(a.hd);
+  if (vit_attn_xmx_mode(a.kind_xmx) && vit_attn_x_ok(a.hd)) {
+    p.vit_attn = vit_attn_x_params(a.hd);
+    p.why = p.vit_attn.pair ? "vit_attn_p" : "vit_attn_x";
+  }
   return p;
 }
 // (128 registers hold it at 16 lanes without a spill, ocloc 26.40. Heads of 64 are 1.3-1.5x faster there than at 256 on
@@ -27,7 +33,9 @@ gemm::Plan plan_vit_attn(const gemm::VitAttnIn& a) {
 //  pp_kit vit, #121, #123, #124, 2026-12-16)
 gemm::VitAttnParams vit_attn_x_params(int hd) const {
   gemm::VitAttnParams f;
+  static const bool pair = !(getenv("ARC_VIT_ATTN_DPASW") && atoi(getenv("ARC_VIT_ATTN_DPASW")) == 0);
   f.lanes = f16x_lanes();
+  f.pair = f.lanes == 8 && pair;
   f.grf = f.lanes == 16 && hd == 64 && vit_attn_xmx_mode() != 2 && gemm_defaults().vit_attn_grf128 ? 128 : 256;
   return f;
 }
@@ -44,14 +52,15 @@ void run_vit_attn(const char* name, const gemm::VitAttnIn& a, const gemm::VitAtt
   if (f.lanes) {
     const bool emu = vit_attn_xmx_mode() == 2;
     const std::string o = std::string(f.grf == 256 ? "-cl-intel-256-GRF-per-thread" : "") +
-                          (emu ? " -DTILE_EMU" : "") + " -DVX_PACKED -DVX_LANES=" + std::to_string(f.lanes) + hd;
+                          (emu ? " -DTILE_EMU" : "") + (f.pair ? " -DVX_PAIR" : "") +
+                          " -DVX_PACKED -DVX_LANES=" + std::to_string(f.lanes) + hd;
     if (n >= 16) {  // (whole spans of 16 keys; the kernel reads the rows after them plain)
-      cl_kernel kp = kernel("vitx", o, "vit_attn_pack");
+      cl_kernel kp = kernel("vitx", o, f.pair ? "vit_attn_pack_p" : "vit_attn_pack");
       set_args(kp, 0, a.k, a.v, mp);
       size_t gp[2] = {(size_t)(n / 16) * f.lanes, (size_t)nh}, lp[2] = {(size_t)f.lanes, 1};
       run(name, kp, 2, gp, lp);
     }
-    k = kernel("vitx", o, "vit_attn_x");
+    k = kernel("vitx", o, f.pair ? "vit_attn_p" : "vit_attn_x");
   } else {
     // (tiles of 4 keys, or of 8 where the encoder asks for them)
     k = kernel("ops", "-DVIT -cl-intel-256-GRF-per-thread" + hd + (a.keys == 8 ? " -DFT=8" : ""), "vit_attn_rows");
@@ -66,7 +75,7 @@ void run_vit_attn(const char* name, const gemm::VitAttnIn& a, const gemm::VitAtt
 // rows with soft and sharp scores against vit_attn_rows, the valid rows not a whole number of groups or key spans and
 // NaNs after them
 bool vit_attn_x_ok(int hd) {
-  if (hd != 64 && hd != 72 && hd != 96) return false;  // (vit_attn_x is built and checked for these)
+  if (hd != 64 && hd != 72 && hd != 96) return false;  // (built and checked for these)
   static std::mutex mu;
   static std::map<std::string, bool> known;
   std::lock_guard<std::mutex> g(mu);
@@ -93,7 +102,8 @@ bool vit_attn_x_check(int hd) {
   gemm::VitAttnIn a;
   a.n = n, a.Mp = Mp, a.nh = nh, a.hd = hd;
   const std::vector<float> out((size_t)Mp * nh * hd, 1.0f);
-  return enc_x_check("the encoders' attention", "vit_attn_x", "vit_attn_rows", out, nh * hd, n, 0, 1,
+  const char* kern = vit_attn_x_params(hd).pair ? "vit_attn_p" : "vit_attn_x";
+  return enc_x_check("the encoders' attention", kern, "vit_attn_rows", out, nh * hd, n, 0, 1,
                      [&](int, bool x, cl_mem o, const auto& mk) {
     if (!a.q) a.q = mk(q.data(), q.size() * 2), a.k = mk(k.data(), k.size() * 2), a.v = mk(v.data(), v.size() * 2);
     a.out = o;

@@ -441,6 +441,13 @@ struct GpuDefaults {
   bool hc_cnorm_ilp = false;
   int gdn_ahead = 0;       // (KindEntry::gdn_ahead)
   bool vit_xmx = false, vit_attn_xmx = false;  // (KindEntry's)
+  // (by architecture in defaults_for, kinds_xmx8 / kinds_xmx16, once measured:)
+  // the encoders' f16 products on 8 lanes with the split DPAS (vit_x.cl -DVX_DPASW, ARC_VIT_DPASW): off until an A770
+  // measures it
+  bool vit_dpasw = false;
+  // (their layers' products in H8 wide, one int8 pass: strategies/enc_h8.h, ARC_VIT_H8; KL-checked. Off on every kind
+  //  until measured)
+  bool vit_h8 = false;
   // the prompt chunk's f32 products (Qwen4's precise router, its PLE block) on XMX in BF16 halves (ARC_F32_XMX,
   // strategies/f32.h; KL-checked, not bit for bit): on the B-series since 2026-12-24 (a B580, Qwen4 UD-IQ4_XS in its
   // default mode, pp4096 1,527 -> 1,581 tok/s, +3.5 %). Alchemist stays off: an A770 at best 1,021 against 1,021

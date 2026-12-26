@@ -189,6 +189,7 @@ class VisionQwen3VL : public ImageGridEncoder {
   }
   // the GPU kind's default for the XMX forms holds here, but not with Flash Next, which magnifies the encoder's
   // rounding (tiles of 8 keys alone: KL 0.015, encode()) and has not been compared with them
+  bool rows128() const override { return true; }
   bool kind_xmx() const override { return !e_.hp.hc || e_.hp.qwen4; }
   // what encode() still has to put on the GPU for Mp patch rows
   size_t bytes_to_add(int Mp) const {
