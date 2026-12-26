@@ -167,8 +167,10 @@ start above them. Host time is the lowest of three runs.
 | E4B | B580 | 728 | 893 | 7,618,240 | 4,244,048,704 | 1,250 us |
 | 26B | A770 | 753 | 1,193 | 7,964,928 | 4,146,108,608 | 2,080 us |
 | 26B | B580 | 753 | 1,308 | 7,964,928 | 4,146,108,608 | 1,310 us |
+| 31B | A770 | 838 | 2,253 | 43,643,328 | 41,819,647,808 | 1,520 us |
+| 31B | B580 | 838 | 2,253 | 43,643,328 | 41,819,647,808 | 1,890 us |
 
-The 31B's are still to be measured.
+The 31B's host times are from one run each on a busy computer: rough.
 
 ## Done when
 
