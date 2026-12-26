@@ -77,6 +77,7 @@ struct AttnLayer {
   int nkv = 0, hd = 0;
   float rope_base = 0.0f;
   bool rope_ff = false, v_is_k = false;
+  int kv_from = -1;  // (the earlier layer whose K / V this one reads, writing none: Gemma 4 E2B / E4B; -1: its own)
 };
 inline const char* attn_prep_name(AttnPrep p) { return p == AttnPrep::Sized ? "sized" : "fixed"; }
 inline const char* attn_route_name(AttnRoute r) {

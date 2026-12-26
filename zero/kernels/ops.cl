@@ -160,6 +160,42 @@ inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool
 }
 // ---- swq end
 
+// Per-layer embeddings (zero/engine_ple.h: Gemma 4 E2B / E4B). pl rows hold the per-layer projection of the token
+// embedding (n_layer groups of NPL values); tok rows the scaled per-layer token embeddings. In place:
+// pl[g] = (rmsnorm(pl[g] * pre_scale) * w + tok[g]) * out_scale. grid (16 * n_layer, M), local (16, 1).
+#define NPL 256
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void ple_combine(__global float* pl, __global const float* tok, __global const float* w, int n_layer,
+                          int M_valid, float pre_scale, float eps, float out_scale) {
+  const int m = get_global_id(1), l = get_global_id(0) / SG, lane = get_sub_group_local_id();
+  if (m >= M_valid) return;
+  __global float* p = pl + ((size_t)m * n_layer + l) * NPL + lane * 16;
+  __global const float* t = tok + ((size_t)m * n_layer + l) * NPL + lane * 16;
+  float v[16], ss = 0.0f;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) { v[i] = p[i] * pre_scale; ss += v[i] * v[i]; }
+  ss = sub_group_reduce_add(ss);
+  const float r = rsqrt(ss / NPL + eps);
+#pragma unroll
+  for (int i = 0; i < 16; ++i) p[i] = (v[i] * r * w[lane * 16 + i] + t[i]) * out_scale;
+}
+
+// Per-layer input gate of layer `il`: v = gelu(g[m]) * pl[m][il], quantized for the following projection
+// (K = NPL, one superblock). grid (16, M), local (16, 1).
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void ple_gate_quant(__global const float* g, __global const float* pl, int il, int n_layer, int M,
+                             int M_valid, __global char* aq, __global float* asc, __global ushort* absum, int act32) {
+  const int m = get_global_id(1), lane = get_sub_group_local_id();
+  float v[16];
+  const bool valid = m < M_valid;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) {
+    const int e = lane * 16 + i;
+    v[i] = valid ? gelu_tanh(g[(size_t)m * NPL + e]) * pl[((size_t)m * n_layer + il) * NPL + e] : 0.0f;
+  }
+  quant_store16(v, 0, m, M, NPL, aq, asc, absum, act32);
+}
+
 // y = rmsnorm(x[row_off + m]) * w, quantized for the next GEMM. Optionally also stores y as f32.
 // Work-group: 256 items per row; grid (256, M), or (256 * G, T) for a 1-8 token pass: each of the G work-groups
 // sums the whole row's squares the same way (bit-identical r) and quantizes its share of the superblocks.

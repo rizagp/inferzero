@@ -122,6 +122,7 @@ struct Hparams {
   float embd_scale = 1.0f;
   bool ffn_gelu = false;
   bool gemma4 = false;  // (gemm::ModeKind::Gemma4)
+  int n_ple = 0;  // (values a token of each layer's own, zero/engine_ple.h: Gemma 4 E2B / E4B)
   float softcap = 0.0f;  // (the final logits' soft cap, Muse Glimmer's: head_defs)
   int n_swa = 0;         // (Inkling 2: its sliding layers' window, and which layers slide)
   std::vector<int> swa, kv_heads;
@@ -1324,7 +1325,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     struct DflCommit { Engine& e; int p0; ~DflCommit() { if (e.dfl_) e.dfl_commit_prompt(p0); } } dfl_commit{*this, pos};
     if (dfl_) dfl_window(pos, n, later);
     struct CkDone { std::vector<int>& w; ~CkDone() { w.clear(); } } ck_done{ck_want_};  // (ckpt_inside: this call only)
-    if (lm_prompts() && !x_views_.empty() && n > max_chunk && !hp.inkling && (!hp.ds41 || ds_lm_on())) {
+    if (lm_prompts() && !x_views_.empty() && n > max_chunk && !hp.inkling && !hp.n_ple && (!hp.ds41 || ds_lm_on())) {
       // layer-major in segments of up to lm_seg_ tokens (each matrix is decoded once per segment)
       prog_total_ = n;
       for (int s0 = 0; s0 < n; s0 += lm_seg_) {
@@ -1619,6 +1620,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * hp.n_embd * 4, x_host_.data(), 0, nullptr,
                                     nullptr));
     }
+    if (hp.n_ple) ple_inputs(nullptr, nullptr, n, Mp);
     att_guard(n);
     for (auto& L : layers_) run_layer(L, n, Mp);
     pos += n;
@@ -1965,6 +1967,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "engine_prompt.h"    // (long prompts layer by layer in the server)
 #include "engine_setup.h"  // (setup)
 #include "engine_glimmer.h"  // (Muse Glimmer's description: the shared layers run it)
+#include "engine_ple.h"  // (per-layer embeddings: Gemma 4 E2B / E4B)
 #include "engine_gemma4.h"  // (Gemma 4's description: the same)
 #include "engine_nemochonk.h"  // (NemoChonk's description: the same)
 #include "engine_load.h"  // (the kernels the forward passes use)
@@ -2482,6 +2485,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * hp.n_embd * 4, x_host_.data(), 0, nullptr,
                                     nullptr));
     }
+    if (hp.n_ple) ple_inputs(tokens, med, T, Mp);
   }
 
   int prof_group_ = -1;  // ARC_PROF_LAYERS=n: profile names carry the layer group (il / n)

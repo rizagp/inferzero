@@ -16,7 +16,7 @@
 
 **Gemma 4 (`gemma4`) does not run in this version**: its code is being written anew on the shared layers. The server and
 the model list say so for such a file; the releases up to 2026.12.25.01 run it. `runz` alone loads Google's QAT Q4_0
-files of the 12B and 31B, for tests, and refuses the others with one line.
+files of the 12B, 31B and E4B, for tests, and refuses the others with one line.
 
 **Fine-tunes of these architectures run as they are.** Checked 2026-11-01: Ornith 1.5 35B-A3B (ornith-ai, MIT; a
 Qwen 3.5 MoE fine-tune for coding agents; `ornith-ai/Ornith-1.5-35B-A3B-GGUF` Q4_K_M 21.7 GB with its MTP block, and

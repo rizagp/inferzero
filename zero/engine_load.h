@@ -1337,6 +1337,7 @@
                                "layers that is not empty");
     if (pp_last()) load_head();
     if (hp.hc && has_ple()) load_ple_table();
+    if (hp.n_ple) load_ple_inputs();
     if (hp.ds41) return load_weights_ds41();
     if (hp.inkling) return load_weights_inkling();
     if (std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(), [](const gemm::AttnLayer& a) { return a.rope_ff; }))
@@ -1385,6 +1386,7 @@
               throw std::runtime_error("unexpected tensor: " + p + "layer_output_scale.weight");
             if (t->data) memcpy(&L.out_scale, t->data, 4);
           }
+          if (hp.n_ple) load_ple_layer(L, p);
         }
       }
       if (hp.recurrent(il) && hp.mamba2) {

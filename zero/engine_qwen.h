@@ -840,10 +840,13 @@
     const int ldq = nh * hd * 2 + 2 * nkv * hd;
     const int a_in = act32_for(false);
     // (without q / k norms, attn_prep -DPREP_PLAIN: the weights a stand-in, never read)
-    const cl_mem qnw = hp.attn_plain ? qsc_ : L.q_norm, knw = hp.attn_plain ? qsc_ : L.k_norm;
+    // (a layer that reads another's K / V, AttnLayer::kv_from: q alone, attn_prep's grid without the kv heads)
+    const bool own = L.att.kv_from < 0;
+    const cl_mem qnw = hp.attn_plain ? qsc_ : L.q_norm, knw = hp.attn_plain || !own ? qsc_ : L.k_norm;
+    const size_t prep_g = (size_t)(own ? nh + nkv : nh) * 16;
     const float rbase = L.att.rope_base > 0.0f ? L.att.rope_base : hp.rope_base;
     const float qscale = hp.attn_scale > 0.0f ? hp.attn_scale : 1.0f / std::sqrt((float)hd);
-    if (!L.wk.N) {  // (q, k, v stacked: float weights, see load_attn; a gate of its own after them)
+    if (!L.wk.N && own) {  // (q, k, v stacked: float weights, see load_attn; a gate of its own after them)
       if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
       linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
       if (hp.attn_gate_sep) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, (nh + 2 * nkv) * hd, false, a_in);
@@ -863,8 +866,8 @@
           (dense_group_ok(T, {&L.wq, &L.wk, &L.wv}) || (T > 8 && group_h8_test())))
         dense_group(lg);
       linear("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
-      linear("gemm_k", L.wk, Mp, big_, ldq, qn, false, a_in);
-      if (!L.att.v_is_k) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
+      if (own) linear("gemm_k", L.wk, Mp, big_, ldq, qn, false, a_in);
+      if (own && !L.att.v_is_k) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
       if (hp.attn_gate_sep) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
       if (lg && T <= 8 && zrt::unordered() && batch_.empty() && L.qr > 0 && !hp.qsa_off && group_w(L.ix)) {
         linear("qsa_ix", L.ix, Mp, qsa_ixo_, (1 + hp.qsa_heads) * hp.qsa_dim, 0, 0, a_in);
@@ -888,7 +891,7 @@
         set_args(k_attn_prep_, 0, from(big_, (size_t)q.row * ldq * 4), ldq, nh, nkv, qnw, knw, Tq, p0, eps,
                  theta_scale, nr, kq_scale, qrope_, L.kc, L.vc, cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs,
                  L.att.rope_ff ? rope_ff_ : qsc_, ur, sect);
-        size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)Tq}, lws[2] = {16, 1};
+        size_t gws[2] = {prep_g, (size_t)Tq}, lws[2] = {16, 1};
         v4w_arg(k_attn_prep_, L);
         run("attn_prep", k_attn_prep_, 2, gws, lws);
         const bool sparse = L.qr > 0 && qsa_seq(L, q.row, Tq, q.pos, q.rs, 0);
@@ -910,7 +913,7 @@
       const cl_mem rp = tab ? qrope_table(p0 + rs, T, theta_scale) : L.att.rope_ff ? rope_ff_ : rpos_ ? rpos_ : qsc_;
       set_args(kp, 0, big_, ldq, nh, nkv, qnw, knw, T, p0, eps, theta_scale, nr, kq_scale, qrope_, L.kc, L.vc,
                cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs, rp, ur, sect);
-      size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)T}, lws[2] = {16, 1};
+      size_t gws[2] = {prep_g, (size_t)T}, lws[2] = {16, 1};
       v4w_arg(kp, L);
       run("attn_prep", kp, 2, gws, lws);
       if (L.att.ring) att_wrote(pos + T);  // (a ring's slots taken: engine_rings.h; a batch's, at its commit)
@@ -971,9 +974,9 @@
       attn_note(ar, T, ar == gemm::AttnRoute::Q8x ? "on XMX, checked" : "DP4a");
       int p0 = pos, cx = lcap;
       int win = lwin, nlo = -1, nhi = -1;
-      const bool own = attn_hpg_differs() && k_attn_q8_mtp_;  // (k_attn_q8_mtp_ is null only in a dry load)
-      const int tpw = own ? attn_q8_mtp_tpw_ : attn_tpw(), lsz = 16 * attn_nsp() * tpw;
-      cl_kernel kq8 = own ? k_attn_q8_mtp_ : k_attn_q8_;
+      const bool mtp = attn_hpg_differs() && k_attn_q8_mtp_;  // (k_attn_q8_mtp_ is null only in a dry load)
+      const int tpw = mtp ? attn_q8_mtp_tpw_ : attn_tpw(), lsz = 16 * attn_nsp() * tpw;
+      cl_kernel kq8 = mtp ? k_attn_q8_mtp_ : k_attn_q8_;
       set_args(kq8, 0, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, cx, nh, p0, T, o_, win, nlo, nhi);
       size_t gws[2] = {(size_t)(T + tpw - 1) / tpw * lsz, (size_t)nkv}, lws[2] = {(size_t)lsz, 1};
       launch_bytes(attn_bytes(nkv, hd, keys(pos, T), T, nh, 0), attn_ops(nh, hd, pos, T, lwin),
@@ -1079,5 +1082,6 @@
     }
     if (!hp.post_norms) return tp_out("gemm_down", L.down, Mp, a_dn);
     tp_out_to("gemm_down", L.down, Mp, a_dn, big_, false);
-    post_norm_add(L.ffn_out_norm, T, L.out_scale);
+    post_norm_add(L.ffn_out_norm, T, hp.n_ple ? 1.0f : L.out_scale);
+    if (hp.n_ple) ple_layer(L, T, Mp);
   }

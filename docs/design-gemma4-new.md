@@ -84,6 +84,10 @@ K / V on the sized prep, or f16 rows read by the shared float attention (`sized_
 int8 pass; balanced: the same with two; precise: f16 K / V and two. Compiled for every GPU kind and checked
 on the CPU; no GPU run yet, so its KL is not known. runz loads it; the server refuses it until step 12.
 
+Step 6 is written too, the same way untested on a GPU: the layers that read another layer's K / V (`AttnLayer::kv_from`,
+no cache of their own, their `attn_prep` launched for q alone) and the per-layer embeddings (`zero/engine_ple.h`). On
+one GPU; a prompt longer than a chunk runs chunk by chunk, not layer by layer.
+
 ## Done when
 
 Every mode of E4B, 12B, 26B and 31B is within its limit on a B580 and an A770, or the ledger says which is not and why;

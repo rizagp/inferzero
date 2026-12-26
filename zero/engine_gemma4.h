@@ -1,5 +1,5 @@
 // Gemma 4 (GGUF architecture gemma4), part of the Engine class: the model described in Hparams, run by the shared
-// layers (layer_attn, layer_ffn) with no code of its own. The 12B and 31B so far (docs/design-gemma4-new.md):
+// layers (layer_attn, layer_ffn) with no code of its own. The 12B, 31B, E4B and E2B so far (docs/design-gemma4-new.md):
 //  - a token's embedding times sqrt(n_embd) (embd_scale), an image's rows as they are;
 //  - attention: q and k RMS-normed per head with weights, v without (v_norm), no output gate (attn_no_gate), the
 //    scores not divided by sqrt(head) (attn_scale 1); RoPE over the whole head on NeoX's halves (rope_halves);
@@ -8,6 +8,8 @@
 //    no attn_v;
 //  - the attention's and the FFN's outputs RMS-normed before the residual add (post_norms), the sum after the FFN times
 //    a number of the layer's (Layer::out_scale); gelu(gate) * up in the FFN (ffn_gelu);
+//  - E2B and E4B: values of each layer's own for every token (n_ple, zero/engine_ple.h), and the last layers read the
+//    K / V of the last sliding or global layer that has its own (AttnLayer::kv_from);
 //  - the head: output_norm, the embeddings as the output matrix, a tanh softcap.
 // llama.cpp's graph is the reference; tools/ref_forward.cpp's gemma4_layers follows it in f32 for the KL.
 
@@ -24,10 +26,9 @@
           return "Gemma 4 runs from Google's QAT Q4_0 files only (huggingface.co/google, the "
                  "gemma-4-*-it-qat-q4_0-gguf repositories); " + name + " in this file is " + ggml_type_name(t->type);
       }
-    if (f.get_int(a + "expert_count", 0) > 0 || f.get_int(a + "embedding_length_per_layer_input", 0) > 0 ||
-        f.get_int(a + "attention.shared_kv_layers", 0) > 0)
-      return "Gemma 4's E2B, E4B and 26B do not run in this version: their code is being written anew (the releases up "
-             "to 2026.12.25.01 run them)";
+    if (f.get_int(a + "expert_count", 0) > 0)
+      return "Gemma 4's 26B does not run in this version: its code is being written anew (the releases up to "
+             "2026.12.25.01 run it)";
     return "";
   }
 
@@ -68,6 +69,12 @@
     const int win = I("attention.sliding_window"), hdg = I("attention.key_length"), hds = I("attention.key_length_swa");
     const float base = (float)f_.get_float(a + ".rope.freq_base", 1e6),
                 base_swa = (float)f_.get_float(a + ".rope.freq_base_swa", 1e4);
+    const int n_kv = hp.n_layer - (int)f_.get_int(a + ".attention.shared_kv_layers", 0);  // (layers with their own)
+    hp.n_ple = (int)f_.get_int(a + ".embedding_length_per_layer_input", 0);
+    if ((hp.n_ple != 0 && hp.n_ple != 256) || n_kv < 1 || n_kv > hp.n_layer)
+      throw std::runtime_error("unsupported Gemma 4 per-layer embedding size or shared layers");
+    if (hp.n_ple && (opt.pp_begin > 0 || opt.pp_end >= 0))
+      throw std::runtime_error("Gemma 4's E2B and E4B run on one GPU: their layer split is not written yet");
     const GgufTensor* ff = f_.find("rope_freqs.weight");
     hp.attn_layers.assign(hp.n_layer, gemm::AttnLayer{});
     bool ok = win > 0 && hds == 256 && (hdg == 512 || hdg == 256) && I("rope.dimension_count", hdg) == hdg &&
@@ -84,10 +91,17 @@
       L.hd = swa ? hds : hdg;
       L.rope_base = swa ? base_swa : base;
       L.rope_ff = !swa && ff;
-      L.v_is_k = !f_.find(p + "attn_v.weight");
+      if (il >= n_kv) {
+        L.kv_from = n_kv - (swa ? 2 : 1);
+        ok = ok && L.kv_from >= 0 && ((*pat)[L.kv_from] != 0) == swa && hp.attn_layers[L.kv_from].nkv == L.nkv;
+        if (!ok) break;
+      }
+      const bool own = L.kv_from < 0;
+      L.v_is_k = own && !f_.find(p + "attn_v.weight");
       // (the q heads a kv head: what attn_q8 and the decode take, a power of two up to 32)
       ok = ok && L.nkv > 0 && hp.n_head % L.nkv == 0 && gemm::attn_pow2(hp.n_head / L.nkv) && hp.n_head / L.nkv <= 32 &&
-           (hp.n_head * L.hd) % 256 == 0 && f_.find(p + "attn_k.weight") && f_.find(p + "post_ffw_norm.weight");
+           (hp.n_head * L.hd) % 256 == 0 && (!own || f_.find(p + "attn_k.weight")) &&
+           f_.find(p + "post_ffw_norm.weight");
     }
     if (!ok || swa0 < 0) throw std::runtime_error("unsupported Gemma 4 dimensions or tensors");
     // (the model's own numbers: a sliding layer's. What is read outside a layer takes the layers' own, att_nkv, att_hd)

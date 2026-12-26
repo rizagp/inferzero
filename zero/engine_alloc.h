@@ -211,6 +211,7 @@
         if (!line.empty() && first_for_device(("moe_per_tile " + line).c_str())) zlog::eprintf("%s", line.c_str());
       }
     }
+    if (hp.n_ple) alloc_ple(M);
     if (dfl_) dfl_buffers();
     if (has_mtp) {
       const size_t mb = mtp_block_ ? M : 1;  // (DFlash alone: no MTP block rows)
@@ -255,7 +256,7 @@
     if (lm_off_) return false;
     if (opt.prompt_layers >= 0 && stream_ && w8_resident && (opt.prompt_layers == 0 || !prompt_order_choice()))
       return false;
-    return lm_prompts() && !hp.inkling && (!hp.ds41 || ds_lm_on());
+    return lm_prompts() && !hp.inkling && !hp.n_ple && (!hp.ds41 || ds_lm_on());
   }
   // tokens per layer-major prompt segment (Flash Next: 8192, its residual rows are 4 streams wide)
   int lm_seg_for(int c) const {  // (small_plan_: plan_tight)

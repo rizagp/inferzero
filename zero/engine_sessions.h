@@ -200,6 +200,8 @@
     // (the attention's and the FFN's output norms before the residual add, Hparams::post_norms: block_out)
     cl_mem attn_out_norm = nullptr, ffn_out_norm = nullptr;
     float out_scale = 1.0f;  // (layer_output_scale.weight: the rows times it after the FFN's add)
+    GpuWeight ple_gate, ple_proj;  // (the per-layer embeddings' block, zero/engine_ple.h)
+    cl_mem ple_post = nullptr;
     cl_mem router_bf16 = nullptr;  // Flash Next precise: the router rows in BF16 (read by gemv_bf16 with f32 inputs)
     bool router_w32 = false;       // (Qwen4: router_bf16 holds the file's F32 rows; gemv_bf16 -DW_F32)
     // Flash Next hyper-connection mixers before the attention / DeltaNet block (0) and the FFN (1): stream norm,
@@ -385,7 +387,8 @@
   std::vector<KvGeom> kv_layers() {
     std::vector<KvGeom> v;
     for (auto& L : layers_) {
-      if (hp.attends(L.il) && (L.kq || L.kc)) {  // (an idle shard's attention layers hold no cache, #202)
+      // (an idle shard's attention layers hold no cache, #202; a layer on another's K / V, kv_from, none of its own)
+      if (hp.attends(L.il) && L.att.kv_from < 0 && (L.kq || L.kc)) {
         // (a ring's rows: att_cap)
         v.push_back({&L, att_nkv(L.att), att_hd(L.att), att_cap(L.att, ctx), kv8_sb(att_hd(L.att))});
       }

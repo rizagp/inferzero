@@ -1638,6 +1638,18 @@
 
   void load_attn(Layer& L, const std::string& p) {
     const AttnDims dims(*this, L.att);  // (its own kv heads and head size, where the layers differ)
+    if (L.att.kv_from >= 0) {  // (another layer's K / V: q and the output alone, that layer's buffers)
+      const int from = L.att.kv_from - layers_.front().il;
+      if (from < 0 || &layers_[from] >= &L) throw std::runtime_error("a layer's K / V come from a layer not loaded");
+      L.wq = load_w(p + "attn_q.weight");
+      expect(L.wq, hp.n_head * hp.head_dim, hp.n_embd, p + "attn_q.weight");
+      L.wo = load_w(p + "attn_output.weight");
+      expect(L.wo, hp.n_embd, hp.n_head * hp.head_dim, p + "attn_output.weight");
+      L.q_norm = load_vec(p + "attn_q_norm.weight", hp.head_dim);
+      const Layer& S = layers_[from];
+      L.kq = S.kq, L.vq = S.vq, L.ksc = S.ksc, L.vsc = S.vsc, L.kc = S.kc, L.vc = S.vc;
+      return;
+    }
     {
       // (Qwen3 dense: q, k, v as one stack, its output rows [q | k | v] as layer_float_attn lays them out; L.wk / L.wv
       //  stay empty. Qwen3-ASR, one token at 2048 of context: q + k + v 0.166 -> 0.139 ms a layer, gate + up (load_weights)

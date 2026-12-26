@@ -135,7 +135,7 @@
     size_t nl = mtp_block_ ? 1 : 0;
     if (mtp_block_) n += (size_t)c * hp.n_head_kv * kv_pos_bytes();
     for (const Layer& L : layers_)
-      if (hp.attends(L.il) && !tp_att_idle_)
+      if (hp.attends(L.il) && L.att.kv_from < 0 && !tp_att_idle_)
         ++nl, n += (size_t)att_cap(L.att, c) * att_nkv(L.att) * kv_pos_bytes_of(att_hd(L.att));
     n += nl * v4w_bytes();  // (+ ARC_KV_V4R_WIN's window)
     // (a tensor split's MTP block, on GPU 0, keeps the whole model's kv-heads; the layers hold this shard's)
