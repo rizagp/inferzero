@@ -234,8 +234,11 @@ int main(int argc, char** argv) {
   // row (SB); the blocks of slots not written stay zero. With -DGATE_SEP the gate is a matrix of its own: q's rows
   // without it (the row q | k | v | gate). gm: Gemma 4's forms, q's rows without a gate: 1 -DROPE_HALVES (NeoX's
   // halves over the whole head) and -DV_NORM (v RMS-normed without weights), q as it is; 2 with each
-  // angle divided by a factor and -DV_IS_K (v is k's row). Their angles come from a table of frequencies, so they are
-  // tried 32,768 positions on as well (rope 2: by rope_shift)
+  // angle divided by a factor and -DV_IS_K (v is k's row). Their angles are the position times a frequency from a
+  // table, in f32, tried 32,768 positions on as well (rope 2: by rope_shift). Two checks, so that the rounding any
+  // f32 angle has there (up to 4e-3 rad) hides no error of the kernel: its rows against the cosine and sine, in
+  // double, of that f32 angle, within 1e-5 at any position; and that angle against the exact one, within its two
+  // roundings (the frequency's and the product's, 2^-24 of the angle each)
   for (int gm : {0, 1, 2})
   for (int HD : {128, 256, 512}) {
     if (gm == 0 && HD == 512) continue;
@@ -252,8 +255,8 @@ int main(int argc, char** argv) {
         for (int rope : {1, 2, 0}) {
           if (rope == 2 && !gm) continue;
           const int rs = rope == 2 ? 32768 : 3;
-          // (at 32,768 the position times a float is off by up to 1e-3 rad, 1.5e-4 on average: what any f32 RoPE has)
-          const double lim = rope == 2 ? 3e-4 : 1e-5, lim8 = rope == 2 ? 3e-3 : 1e-5;
+          const double lim = 1e-5;
+          int angle_bad = 0;
           const float eps = 1e-6f, ts = std::pow(10000.0f, -2.0f / HD),
                       q_scale = gm ? 1.0f : 1.0f / std::sqrt((float)HD);
           std::vector<float> ff(HD / 2);  // (Gemma 4's file: 1 for a quarter of the head's dims, then 1e30)
@@ -311,8 +314,10 @@ int main(int argc, char** argv) {
             out = y;
             if (rope)
               for (int i = 0; i < HD / 2; ++i) {
-                const double th = (pos + rs) * std::pow(10000.0, -2.0 * i / HD) / (gm == 2 ? (double)ff[i] : 1.0),
-                             c = std::cos(th), s = std::sin(th);
+                const double exact = (pos + rs) * std::pow(10000.0, -2.0 * i / HD) / (gm == 2 ? (double)ff[i] : 1.0);
+                const float th32 = (float)(pos + rs) * fr[i];
+                if (gm && std::fabs(th32 - exact) > 1.001 * std::ldexp(exact, -23)) ++angle_bad;
+                const double th = gm ? (double)th32 : exact, c = std::cos(th), s = std::sin(th);
                 const int a = gm ? i : 2 * i, b = gm ? i + HD / 2 : 2 * i + 1;
                 out[a] = y[a] * c - y[b] * s;
                 out[b] = y[b] * c + y[a] * s;
@@ -328,9 +333,9 @@ int main(int argc, char** argv) {
               double amax = 0;
               for (int d = b * n; d < (b + 1) * n; ++d) amax = std::max(amax, std::fabs(ref[d]));
               const double sc = scale(b);
-              if (std::fabs(sc - amax / 127.0) > lim8 * amax) ++i8_bad;
+              if (std::fabs(sc - amax / 127.0) > lim * amax) ++i8_bad;
               for (int d = b * n; d < (b + 1) * n; ++d)
-                if (std::fabs(byte(d) * sc - ref[d]) > 0.5 * sc + lim8 * amax) ++i8_bad;
+                if (std::fabs(byte(d) * sc - ref[d]) > 0.5 * sc + lim * amax) ++i8_bad;
             }
           };
           std::vector<float> gq, gk, gv;
@@ -382,13 +387,13 @@ int main(int argc, char** argv) {
             }
           // (K's float rows are f16: within its rounding)
           const double eq = rel_err(gq, rq), ek = rel_err(gk, rk), ev = rel_err(gv, rv);
-          const bool ok = eq < lim && ek < 1e-3 && (gm ? ev < 1e-3 : ev == 0.0) && i8_bad == 0 && stray == 0;
+          const bool ok =
+              eq < lim && ek < 1e-3 && (gm ? ev < 1e-3 : ev == 0.0) && i8_bad == 0 && stray == 0 && angle_bad == 0;
           printf("attn_prep PREP_HD %d %-15s %-4s SB %d %-8s %-8s q rel err %.2e, k %.2e, v %.2e, int8 %d off, "
-                 "%d stray "
-                 "%s\n",
+                 "%d stray, %d angles off %s\n",
                  HD, gm == 2 ? "halves, factors" : gm ? "halves" : "NORM", ring ? "ring" : "flat", sb,
                  gs ? "gate own" : "q|gate", rope == 2 ? "RoPE 32K" : rope ? "RoPE" : "no RoPE", eq, ek, ev,
-                 i8_bad, stray, ok ? "OK" : "FAIL");
+                 i8_bad, stray, angle_bad, ok ? "OK" : "FAIL");
           fails += !ok;
         }
       }
