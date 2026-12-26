@@ -76,8 +76,12 @@ Each step ends with its check. DP4a first in each step, then XMX: DP4a runs on e
 10. The layer split and the tensor split, 2, 3 and 4 GPUs, with the drafter.
 11. Images and audio on the shared encoder.
 12. The server and web UI: chat format, thinking, tool calls, `--ctx auto`, `--plan-for`, the catalog, the launchers.
-13. Other weight types than Q4_0 on small synthetic files (`tools/make_tiny_gemma4`), a type without a fast form on
-    the slower one with a line in the log.
+13. Google's QAT files (Q4_0) only: a Gemma 4 file of other weight types is refused with one line that names the type.
+
+Written so far (2026-12-26): step 2's shared part, with the 12B and 31B described (`zero/engine_gemma4.h`): layers of
+two geometries, each with its own attention plan and kernels (`Engine::AttnDims`, `zero/gemm/strategies/attn.h`), int8
+K / V on the sized prep, one int8 pass in the fast mode and two in the others. Compiled for every GPU kind and checked
+on the CPU; no GPU run yet, so its KL is not known. runz loads it; the server refuses it until step 12.
 
 ## Done when
 

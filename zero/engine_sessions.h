@@ -197,6 +197,7 @@
     GpuWeight wg;       // (the attention's output gate as a matrix of its own, Hparams::attn_gate_sep)
     // (the attention's and the FFN's output norms before the residual add, Hparams::post_norms: block_out)
     cl_mem attn_out_norm = nullptr, ffn_out_norm = nullptr;
+    float out_scale = 1.0f;  // (layer_output_scale.weight: the rows times it after the FFN's add)
     cl_mem router_bf16 = nullptr;  // Flash Next precise: the router rows in BF16 (read by gemv_bf16 with f32 inputs)
     bool router_w32 = false;       // (Qwen4: router_bf16 holds the file's F32 rows; gemv_bf16 -DW_F32)
     // Flash Next hyper-connection mixers before the attention / DeltaNet block (0) and the FFN (1): stream norm,
@@ -384,7 +385,7 @@
     for (auto& L : layers_) {
       if (hp.attends(L.il) && (L.kq || L.kc)) {  // (an idle shard's attention layers hold no cache, #202)
         // (a ring's rows: att_cap)
-        v.push_back({&L, hp.n_head_kv, hp.head_dim, att_cap(L.att, ctx), kv8_sb(hp.head_dim)});
+        v.push_back({&L, att_nkv(L.att), att_hd(L.att), att_cap(L.att, ctx), kv8_sb(att_hd(L.att))});
       }
     }
     if (mtp_block_) v.push_back({&mtp_, std::max(hp.n_head_kv, mtp_g_nkv_), hp.head_dim, ctx, kv8_sb(hp.head_dim)});
@@ -538,6 +539,8 @@
             k_gdn_recur_ = nullptr, k_gnorm_ = nullptr, k_attn_prep_ = nullptr, k_attn_ = nullptr,
             k_attn_gate_ = nullptr, k_gdn_gates_ = nullptr, k_attn_q8_ = nullptr,
             k_attn_comb_ = nullptr;
+  cl_mem rope_ff_ = nullptr;  // (rope_freqs.weight: AttnLayer::rope_ff's layers)
+  cl_kernel k_post_norm_s_ = nullptr;  // (post_norm_add -DPNA_SCALE: Layer::out_scale)
   cl_kernel k_conv_upd_c_ = nullptr, k_gnorm_c_ = nullptr;  // (over 8 rows: engine.h chunk_grf)
   // (DeltaNet with fewer launches, bit-identical, ARC_GDN_FUSE=0 off: gdn_conv storing the conv history for one
   //  token, gdn_recur computing the gates; not in verification passes, whose replay needs the separate results)
@@ -715,20 +718,20 @@
       double n = 0;
       for (int il = lb; il < le; ++il) {
         if (!hp.attends(il)) continue;
-        const int nkv = il < (int)hp.kv_heads.size() && hp.kv_heads[il] > 0 ? hp.kv_heads[il] : hp.n_head_kv;
-        const int hd = hp.head_dim;
+        const gemm::AttnLayer al = attn_layer(il);
+        const int nkv = il < (int)hp.kv_heads.size() && hp.kv_heads[il] > 0 ? hp.kv_heads[il] : att_nkv(al);
+        const int hd = att_hd(al);
         // (the shared attention plan's rings, Muse Glimmer's sliding layers: the window and a chunk's rows, as att_cap
         //  allocates them (the tight chunk here). They were counted at the whole context: a B60's Glimmer at --ctx
         //  auto's 1,048,576 tokens put 7.92 GiB of its weights in RAM (as much as the RAM allowed) where none were
         //  needed, 2026-12-20. The old rule: the window and 2,048)
-        const gemm::AttnLayer al = attn_layer(il);
         if (!exact) {
           n += (al.ring ? std::min(c, (double)al.window + 2048) : c) * nkv * (hd * 6.0);
           continue;
         }
         const double rows = std::ceil(c / 16) * 16;
         n += (al.ring ? std::min(rows, (double)((al.window + ch_est + 15) / 16 * 16)) : rows) * nkv *
-             (double)kv_pos_bytes();
+             (double)kv_pos_bytes_of(hd);
       }
       return n;
     };
@@ -777,12 +780,12 @@
         //  int8 one) counted whether H8 runs or not, and 10 % more. The rule above counted 0.63 GiB for the 27B's
         //  1,024-token chunk against 0.37 allocated, and its automatic room kept 1.02 GiB of weights in RAM on
         //  d-dorok's B580 where 0.34 ran fastest: generation 9.69 -> 15.18 tok/s, issue #37, 2026-11-23)
-        const double mk = (double)aq_max_k(), nhd = (double)hp.n_head * hp.head_dim;
-        const double ldq = nhd * 2 + 2.0 * hp.n_head_kv * hp.head_dim;
+        const double mk = (double)aq_max_k(), nhd = (double)hp.n_head * att_hd_max();
+        const double ldq = att_ldq_max(hp.n_head, hp.n_head_kv);
         const double big_w = std::max({(double)hp.conv_dim(), 2.0 * hp.n_ff, ldq});
         const double row = hp.hce() * 4.0 + mk * (q2mm_ ? 2 : 1) + mk * 4 + mk + mk / 32 * 4 + mk / 16 * 2 + big_w * 4 +
                            hp.ssm_d_inner * 4.0 + hp.conv_dim() * 4.0 + std::max((double)hp.ssm_d_inner, nhd) * 4 + nhd * 4 +
-                           nhd + hp.n_head * (hp.head_dim / 64) * 4.0 + (double)hp.gdn_nab() * 4;
+                           nhd + hp.n_head * (att_hd_max() / 64) * 4.0 + (double)hp.gdn_nab() * 4;
         act = std::min(act, ch * row * 1.1);
       }
       // (the layer-major residual: a segment of up to 16K tokens (8K with hc) and a chunk, engine_alloc.h)
@@ -820,7 +823,7 @@
       const bool mtp_loads = mtp_on && pp_last() && has_nextn();
       const double mtp_part =
           mtp_loads ? (double)ctx * hp.n_head_kv * (double)kv_pos_bytes() * std::max(opt.slots, 1) + 0.12 * GiB : 0.0;
-      const double apart = 4.0 * std::max(ctx / 256 + 1, 512) * hp.n_head * (hp.head_dim + 2) * 4.0;
+      const double apart = 4.0 * std::max(ctx / 256 + 1, 512) * hp.n_head * (att_hd_max() + 2) * 4.0;
       // (the slots' KV together past one 32K context, as keep_extra counts it: 2 slots of 32K used the credit up too)
       const double kv_long = std::max(0.0, kv_est(ctx, true) * std::max(opt.slots, 1) - kv_est(32768, true));
       const double credit = std::max(0.0, driver_slack() - kv_long);

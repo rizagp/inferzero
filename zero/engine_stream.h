@@ -1637,6 +1637,7 @@
   }
 
   void load_attn(Layer& L, const std::string& p) {
+    const AttnDims dims(*this, L.att);  // (its own kv heads and head size, where the layers differ)
     {
       // (Qwen3 dense: q, k, v as one stack, its output rows [q | k | v] as layer_float_attn lays them out; L.wk / L.wv
       //  stay empty. Qwen3-ASR, one token at 2048 of context: q + k + v 0.166 -> 0.139 ms a layer, gate + up (load_weights)
@@ -1645,7 +1646,8 @@
       // (also float ones of the gated attention (a BF16 GGUF: Xiaomi-OCR-0): rows [q + gate | k | v] as layer_attn reads
       //  them, one GEMV for the three)
       const bool stack = (hp.qwen3 || (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))) &&
-                         !hp.n_embd_file && f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type &&
+                         !hp.n_embd_file && !L.att.v_is_k &&
+                         f_.get(p + "attn_q.weight").type == f_.get(p + "attn_k.weight").type &&
                          f_.get(p + "attn_q.weight").type == f_.get(p + "attn_v.weight").type;
       {
         if (stack) {
@@ -1653,7 +1655,7 @@
         } else {
           L.wq = load_w(p + "attn_q.weight");
           L.wk = load_w(p + "attn_k.weight");
-          L.wv = load_w(p + "attn_v.weight");
+          if (!L.att.v_is_k) L.wv = load_w(p + "attn_v.weight");
         }
         L.wo = load_w(p + "attn_output.weight");
         expect(L.wo, hp.n_embd, -1, p + "attn_output.weight");
@@ -1664,7 +1666,12 @@
         expect(L.wq, -1, hp.n_embd, p + "attn_q.weight");
         if (!stack) {
           expect(L.wk, -1, hp.n_embd, p + "attn_k.weight");
-          expect(L.wv, -1, hp.n_embd, p + "attn_v.weight");
+          if (!L.att.v_is_k) expect(L.wv, -1, hp.n_embd, p + "attn_v.weight");
+        }
+        if (L.att.hd > 0) {  // (a geometry of the layer's own: the file's shapes must be its)
+          expect(L.wq, hp.n_head * hp.head_dim, hp.n_embd, p + "attn_q.weight");
+          expect(L.wk, hp.n_head_kv * hp.head_dim, hp.n_embd, p + "attn_k.weight");
+          if (!L.att.v_is_k) expect(L.wv, hp.n_head_kv * hp.head_dim, hp.n_embd, p + "attn_v.weight");
         }
         if (!hp.attn_plain) {
           L.q_norm = load_f32(p + "attn_q_norm.weight");

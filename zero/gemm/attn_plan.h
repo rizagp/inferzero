@@ -65,11 +65,18 @@ enum class AttnPrep : int { Fixed, Sized };
 // A layer's attention as the model's header describes it (Hparams::attn_layers, Layer::att): a sliding window of
 // `window` keys (a query at p sees p - window + 1 .. p; 0: every key before it), its K / V in a ring (key p at slot
 // p % cap, the cap the window and a prompt chunk: Engine::att_cap) rather than a row a position, RoPE or not. Muse
-// Glimmer: 39 sliding layers with RoPE in rings, 13 full ones without RoPE
+// Glimmer: 39 sliding layers with RoPE in rings, 13 full ones without RoPE.
+// Its own kv heads and head size where the model's layers differ (Gemma 4: 8 of 256 dims sliding, 1 of 512 full; 0: the
+// model's), RoPE base (0: the model's), frequency factors (rope_ff: rope_freqs.weight), and no V matrix (v_is_k: V is
+// the K projection). The layers of one head size
+// and kv-head count are a geometry: a plan and a set of kernels each (Engine::AttnDims, strategies/attn.h)
 struct AttnLayer {
   int window = 0;
   bool ring = false;
   bool rope = true;
+  int nkv = 0, hd = 0;
+  float rope_base = 0.0f;
+  bool rope_ff = false, v_is_k = false;
 };
 inline const char* attn_prep_name(AttnPrep p) { return p == AttnPrep::Sized ? "sized" : "fixed"; }
 inline const char* attn_route_name(AttnRoute r) {
@@ -151,6 +158,7 @@ struct AttnIn {
   bool qwen4 = false;       // Qwen4 (attn_fxq's KL was checked on it alone: the kind's qfx)
   bool qwen3 = false;       // Qwen3 dense (the float route, layer_float_attn: the prep is not read)
   bool rope_norm = false;   // RoPE on consecutive pairs (LLAMA_ROPE_TYPE_NORM: Muse Glimmer), not NEOX's halves
+  bool rope_halves = false; // RoPE over the whole head on NeoX's halves (Gemma 4: attn_prep -DROPE_HALVES)
   bool nope = false;        // some layers without RoPE (Muse Glimmer's full-attention layers)
   bool window = false;      // some layers with a sliding window (AttnLayer::window: attn_q8 and the decode take it)
   bool ring = false;        // ... their K / V in a ring (AttnLayer::ring: attn_prep -DPREP_RING)
@@ -326,7 +334,8 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   }
 
   // ---- attn_q8: hs, nsp, tpw
-  p.hs = attn_hs_q8(hpg);
+  // (from 512 dims on one q head a sub-group, as attn_decode_rows: a head's output row alone is 32 values a lane)
+  p.hs = in.hd >= 512 && attn_pow2(hpg) && hpg <= 32 ? 1 : attn_hs_q8(hpg);
   if (hs.set) {
     if (hs.v >= 1 && hpg % hs.v == 0 && attn_pow2(hpg / hs.v) && hpg / hs.v <= 32) p.hs = hs.v, p.hs_set = true;
     else note("hs=" + std::to_string(hs.v) + " left out: it must divide " + std::to_string(hpg) + " q heads into a power of two of sub-groups, at most 32");
@@ -432,7 +441,7 @@ inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string
   //      built for the head size, both with the window; attn_ps (256 dims) and the XMX forms (not checked at other
   //      sizes; attn_fx without a window) left out. Inkling 2 and Qwen3 dense have their own: not read
   if (!in.inkling && !in.qwen3 &&
-      (in.hd != 256 || in.rope_norm || in.nope || in.window || in.ring || in.gate_sep)) {
+      (in.hd != 256 || in.rope_norm || in.rope_halves || in.nope || in.window || in.ring || in.gate_sep)) {
     p.prep = AttnPrep::Sized;
     if (p.route_set && p.route != AttnRoute::Q8)
       note(std::string("route ") + attn_route_name(p.route) +

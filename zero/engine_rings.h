@@ -161,9 +161,9 @@
   // the bytes of one such copy on this GPU, before one is taken (ckpt_one_bytes): a whole window at a 16-aligned
   // position (a prompt checkpoint's, a chunk's end); one block more elsewhere
   size_t att_take_bytes() const {
-    size_t rl = 0;
-    for (const gemm::AttnLayer& a : hp.attn_layers) rl += a.ring ? 1 : 0;
-    return rl * (size_t)((att_ring_win() + 15) / 16) * 16 * hp.n_head_kv * kv_pos_bytes();
+    size_t row = 0;  // (a position's bytes over the ring layers)
+    for (const gemm::AttnLayer& a : hp.attn_layers) row += a.ring ? att_nkv(a) * kv_pos_bytes_of(att_hd(a)) : 0;
+    return row * (size_t)((att_ring_win() + 15) / 16) * 16;
   }
   // a saved conversation (save_layout): the first position the ring layers keep, the window before keep_from (the
   // earliest position it should be resumable at), block-aligned, no older than what the rings still hold

@@ -18,6 +18,13 @@
 // over the tiles with the launch's y size as stride. Activation row of slot r: rowmap[r] (use_map) or r itself;
 // C row r (row stride ldc); rowscale[r] multiplies the result (use_scale: the routing weight).
 
+// the gate's activation of the fused SwiGLU (accumulate 2): SiLU; -DFFN_GELU (Hparams::ffn_gelu, Gemma 4) GELU's
+// tanh form
+#ifdef FFN_GELU
+#define GU_ACT(g) (0.5f * (g) * (1.0f + tanh(0.7978845608f * ((g) + 0.044715f * (g) * (g) * (g)))))
+#else
+#define GU_ACT(g) ((g) / (1.0f + exp(-(g))))
+#endif
 #define SG 16
 #ifndef TM
 #define TM 16  // tokens per sub-group (16 or 32)
@@ -1039,7 +1046,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       const float es = esc_gu[e];
       v = gemm_situ(gate * es, v * es);
 #else
-      v *= gate / (1.0f + exp(-gate));
+      v *= GU_ACT(gate);
 #endif
     }
     intel_sub_group_block_write(cp, as_uint(v));

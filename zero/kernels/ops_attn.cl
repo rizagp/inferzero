@@ -93,6 +93,11 @@ __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta
 // -DROPE_NORM: RoPE on consecutive pairs (2i, 2i + 1), both in a lane, pair i at theta = (pos + rope_shift) *
 // theta_scale^i over the first n_rot dims (LLAMA_ROPE_TYPE_NORM); n_rot 0: none, a layer without RoPE. The text
 // rows' positions only (no use_rpos); NeoX's halves are for 256-dim heads.
+// -DROPE_HALVES: RoPE over the whole head on (e, e + n / 2), NeoX's halves (Gemma 4), at any head size: the partner
+// value is in lane l ^ 8. The text rows' positions only; n_rot 0: none. -DROPE_FF: each pair's angle divided by its
+// factor (rope_freqs.weight, n / 2 values), a buffer in rpos's place
+// -DV_NORM: v RMS-normed over the head without weights (Gemma 4). -DV_IS_K: v is k's row before its norm (its global
+// layers, without a V matrix)
 // -DPREP_RING: K / V at slot pos % ctx, a ring of ctx positions (a layer with a window)
 // -DGATE_SEP: the output gate is a matrix of its own (Muse Glimmer: its quant type differs from q's in the files), so
 // the row is q (nh * n) | k | v, the gate after them, read by attn_gate_quant -DGATE_SEP
@@ -112,20 +117,25 @@ __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta
 #if PREP_HD % 64 != 0
 #error "attn_prep: PREP_HD is a multiple of 64"
 #endif
-#if PREP_HD != 256 && !defined(ROPE_NORM)
-#error "attn_prep: NeoX RoPE at heads of other than 256 dims is not built yet (only a guard: -DROPE_NORM is)"
+#if PREP_HD != 256 && !defined(ROPE_NORM) && !defined(ROPE_HALVES)
+#error "attn_prep: NeoX RoPE on a part of a head of other than 256 dims is not built (-DROPE_NORM, -DROPE_HALVES are)"
 #endif
 #if PREP_HD != 256 && defined(V4R)
 #error "attn_prep: V4R is for 256-dim heads"
 #endif
-#if defined(ROPE_NORM) && defined(ROPE_TAB)
-#error "attn_prep: -DROPE_NORM computes its angles itself"
+#if (defined(ROPE_NORM) || defined(ROPE_HALVES)) && defined(ROPE_TAB)
+#error "attn_prep: -DROPE_NORM and -DROPE_HALVES compute their angles themselves"
+#endif
+#if defined(V_NORM) && (defined(V4R) || defined(KV8_RING))
+#error "attn_prep: V_NORM is not built with V4R or the f16 ring"
 #endif
 #if defined(PREP_RING) && defined(V4R)
 #error "attn_prep: V4R's window copy follows the position, not a ring"
 #endif
 #ifdef ROPE_TAB
 #define PREP_RPOS __global const float* rt
+#elif defined(ROPE_FF)
+#define PREP_RPOS __global const float* rff
 #else
 #define PREP_RPOS __global const int* rpos
 #endif
@@ -172,6 +182,22 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
       v[j + 1] = a * sn + b * c;
     }
   }
+#elif defined(ROPE_HALVES)
+  // (pair fi: dims fi and fi + PREP_HD / 2, in lanes l < 8 and l ^ 8. Each partner shuffled in its own step, as below)
+  const int pos = pos0 + m, rp_text = pos + rope_shift;
+  if (n_rot > 0) {
+#pragma unroll
+    for (int i = 0; i < PREP_VPL; ++i) {
+      const float pvi = intel_sub_group_shuffle_xor(v[i], 8);
+      const int fi = PREP_VPL * (lane & 7) + i;
+      float theta = (float)rp_text * pow(theta_scale, (float)fi);
+#ifdef ROPE_FF
+      theta /= rff[fi];
+#endif
+      const float c = cos(theta), sn = sin(theta);
+      v[i] = lane < 8 ? v[i] * c - pvi * sn : v[i] * c + pvi * sn;
+    }
+  }
 #else
   // RoPE (n_rot = 64): pairs (e, e + n_rot/2) live in lanes l and l ^ 2 for l < 4. The rotary position is the cache
   // position plus rope_shift (text after images, whose tokens advance the rotary position by max(grid w, h) only);
@@ -215,7 +241,28 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #pragma unroll
     for (int i = 0; i < PREP_VPL; ++i) v[i] *= kq_scale;
   const int kvh = hs - nh;
+#ifdef V_IS_K
+  __global const float* vs = row + nh * PREP_QS + kvh * PREP_HD + PREP_VPL * lane;
+#else
   __global const float* vs = row + nh * PREP_QS + nkv * PREP_HD + kvh * PREP_HD + PREP_VPL * lane;
+#endif
+#ifdef V_NORM
+  float vn[PREP_VPL];
+  if (!isq) {
+    float vss = 0.0f;
+#pragma unroll
+    for (int i = 0; i < PREP_VPL; ++i) {
+      vn[i] = vs[i];
+      vss += vn[i] * vn[i];
+    }
+    const float vr = rsqrt(sub_group_reduce_add(vss) / (float)PREP_HD + eps);
+#pragma unroll
+    for (int i = 0; i < PREP_VPL; ++i) vn[i] *= vr;
+  }
+#define PREP_V(i) vn[i]
+#else
+#define PREP_V(i) vs[i]
+#endif
 #ifdef PREP_RING
   const int slot = pos % ctx;  // (a ring of ctx positions)
 #else
@@ -245,7 +292,7 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
       __global half* kd = kc + ((size_t)kvh * ctx + slot) * PREP_HD + PREP_VPL * lane;
       __global half* vd = vc + ((size_t)kvh * ctx + slot) * PREP_HD + PREP_VPL * lane;
 #pragma unroll
-      for (int i = 0; i < PREP_VPL; ++i) { vstore_half(v[i], i, kd); vstore_half(vs[i], i, vd); }
+      for (int i = 0; i < PREP_VPL; ++i) { vstore_half(v[i], i, kd); vstore_half(PREP_V(i), i, vd); }
     }
     return;
   }
@@ -339,7 +386,7 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
 #else
   float vv[PREP_VPL], vmax = 0.0f;
 #pragma unroll
-  for (int i = 0; i < PREP_VPL; ++i) vv[i] = vs[i];
+  for (int i = 0; i < PREP_VPL; ++i) vv[i] = PREP_V(i);
 #pragma unroll
   for (int i = 0; i < PREP_VPL; ++i) vmax = fmax(vmax, fabs(vv[i]));
 #pragma unroll

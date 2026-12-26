@@ -653,6 +653,15 @@ int main() {
                         std::string::npos,
                 std::string("the sized prep with ARC_ATTN_PLAN=") + r + ", " + at + " (notes: " + notes + ")");
         }
+        // (Gemma 4: RoPE on the whole head's halves; from 512 dims on one q head a sub-group in attn_q8)
+        gemm::AttnIn hal = base, g512 = base;
+        hal.rope_halves = true;
+        g512.rope_halves = true, g512.hd = 512;
+        const gemm::AttnPlan ph = gemm::plan_attention(hal, env_of(Sw{})),
+                             pg = gemm::plan_attention(g512, env_of(Sw{}));
+        check(ph.prep == gemm::AttnPrep::Sized && ph.hs == q.hs && pg.prep == gemm::AttnPrep::Sized && pg.hs == 1 &&
+                  pg.nsp == hpg && 16 * pg.nsp * pg.tpw == 512,
+              "Gemma 4's heads: the sized prep, one q head a sub-group at 512 dims, " + at);
         gemm::AttnIn ink = g128, q3 = g128, q4 = g128;
         ink.inkling = true, q3.qwen3 = true, q4.qwen4 = true;
         check(gemm::plan_attention(ink, env_of(Sw{})).prep == gemm::AttnPrep::Fixed &&

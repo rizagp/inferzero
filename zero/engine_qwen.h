@@ -828,6 +828,7 @@
   void layer_attn(Layer& L, int T, int Mp) {
     qsa_ix_for_ = nullptr;  // (no indexer rows carried in from another layer, qsa_prepare)
     if (float_attn_model()) return layer_float_attn(L, T, Mp);
+    const AttnDims dims(*this, L.att);  // (its own kv heads, head size and kernels, where the layers differ)
     // (the attention plan's sized prep, AttnPrep::Sized: attn_prep built at the model's head size, zero/engine_load.h;
     //  a layer's window, ring and RoPE from Layer::att: lwin keys a query sees (0: all), K / V in lcap rows (a ring,
     //  att_cap, or the context's), n_rot 0 without RoPE. Every model but Muse Glimmer: 0, ctx and its n_rot, as before)
@@ -840,6 +841,8 @@
     const int a_in = act32_for(false);
     // (without q / k norms, attn_prep -DPREP_PLAIN: the weights a stand-in, never read)
     const cl_mem qnw = hp.attn_plain ? qsc_ : L.q_norm, knw = hp.attn_plain ? qsc_ : L.k_norm;
+    const float rbase = L.att.rope_base > 0.0f ? L.att.rope_base : hp.rope_base;
+    const float qscale = hp.attn_scale > 0.0f ? hp.attn_scale : 1.0f / std::sqrt((float)hd);
     if (!L.wk.N) {  // (q, k, v stacked: float weights, see load_attn; a gate of its own after them)
       if (!hp.streams()) rmsnorm_quant(x_, 0, L.attn_norm, E, Mp, T, a_in);
       linear("gemm_qkv", L.wq, Mp, big_, ldq, 0, false, a_in);
@@ -852,16 +855,16 @@
       //  with ARC_ZE_UNORDERED=1, so the launch order without it is as before)
       // (q | gate interleaved per head in the file's q, or q alone with the gate a matrix of its own, Layer::wg, after
       //  k and v, Hparams::attn_gate_sep: the row [q | k | v | gate], each product with its own type)
-      // (no gate at all, Hparams::attn_plain: q alone too)
-      const int qn = hp.attn_gate_sep || hp.attn_plain ? nh * hd : nh * hd * 2;
+      // (no gate at all, Hparams::no_gate: q alone too)
+      const int qn = hp.attn_gate_sep || hp.no_gate() ? nh * hd : nh * hd * 2;
       // (no group with a separate gate (Muse Glimmer): #135's groups cover the Qwen / Qwen4 / Flash Next layers only)
       std::optional<zrt::LaunchGroup> lg;
-      if (!hp.attn_gate_sep && !hp.attn_plain &&
+      if (!hp.attn_gate_sep && !hp.no_gate() &&
           (dense_group_ok(T, {&L.wq, &L.wk, &L.wv}) || (T > 8 && group_h8_test())))
         dense_group(lg);
       linear("gemm_q", L.wq, Mp, big_, ldq, 0, false, a_in);
       linear("gemm_k", L.wk, Mp, big_, ldq, qn, false, a_in);
-      linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
+      if (!L.att.v_is_k) linear("gemm_v", L.wv, Mp, big_, ldq, qn + nkv * hd, false, a_in);
       if (hp.attn_gate_sep) linear("gemm_attn_gate", L.wg, Mp, big_, ldq, qn + 2 * nkv * hd, false, a_in);
       if (lg && T <= 8 && zrt::unordered() && batch_.empty() && L.qr > 0 && !hp.qsa_off && group_w(L.ix)) {
         linear("qsa_ix", L.ix, Mp, qsa_ixo_, (1 + hp.qsa_heads) * hp.qsa_dim, 0, 0, a_in);
@@ -874,8 +877,8 @@
       if (L.qr > 0 && !hp.qsa_off) qsa_ix_rows(L, T, Mp, a_in);
       for (const BatchSeq& q : batch_) {
         point_to(q.slot);
-        float eps = hp.eps, kq_scale = 1.0f / std::sqrt((float)hd);
-        float theta_scale = hp.n_rot ? std::pow(hp.rope_base, -2.0f / hp.n_rot) : 0.0f;
+        float eps = hp.eps, kq_scale = qscale;
+        float theta_scale = hp.n_rot ? std::pow(rbase, -2.0f / hp.n_rot) : 0.0f;
         int p0 = q.pos, nr = lrot, cx = lcap, f32a = hp.streams() && !opt.attn_int8 ? 1 : 0, rs = q.rs, ur = 0,
             Tq = q.n;
         struct alignas(16) Int4 { int x, y, z, w; } sect = {hp.rope_sect[0], hp.rope_sect[1], hp.rope_sect[2], hp.rope_sect[3]};
@@ -883,7 +886,8 @@
         qsc_ = from(qsc0, (size_t)q.row * nh * 4);
         o_ = from(o0, (size_t)q.row * nh * hd * 4);
         set_args(k_attn_prep_, 0, from(big_, (size_t)q.row * ldq * 4), ldq, nh, nkv, qnw, knw, Tq, p0, eps,
-                 theta_scale, nr, kq_scale, qrope_, L.kc, L.vc, cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs, qsc_, ur, sect);
+                 theta_scale, nr, kq_scale, qrope_, L.kc, L.vc, cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs,
+                 L.att.rope_ff ? rope_ff_ : qsc_, ur, sect);
         size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)Tq}, lws[2] = {16, 1};
         v4w_arg(k_attn_prep_, L);
         run("attn_prep", k_attn_prep_, 2, gws, lws);
@@ -896,13 +900,13 @@
       qsc_ = qsc0;
       o_ = o0;
     } else {
-      float eps = hp.eps, kq_scale = 1.0f / std::sqrt((float)hd);
-      float theta_scale = hp.n_rot ? std::pow(hp.rope_base, -2.0f / hp.n_rot) : 0.0f;
+      float eps = hp.eps, kq_scale = qscale;
+      float theta_scale = hp.n_rot ? std::pow(rbase, -2.0f / hp.n_rot) : 0.0f;
       int p0 = pos, nr = lrot, cx = lcap, f32a = opt.attn_int8 ? 0 : 1, rs = rope_shift, ur = use_rpos_;
       struct alignas(16) Int4 { int x, y, z, w; } sect = {hp.rope_sect[0], hp.rope_sect[1], hp.rope_sect[2], hp.rope_sect[3]};
       const bool tab = k_attn_prep_t_ && !ur;  // (ARC_ROPE_TAB: the angles' table in rpos's place)
       cl_kernel kp = tab ? k_attn_prep_t_ : k_attn_prep_;
-      const cl_mem rp = tab ? qrope_table(p0 + rs, T, theta_scale) : rpos_ ? rpos_ : qsc_;
+      const cl_mem rp = tab ? qrope_table(p0 + rs, T, theta_scale) : L.att.rope_ff ? rope_ff_ : rpos_ ? rpos_ : qsc_;
       set_args(kp, 0, big_, ldq, nh, nkv, qnw, knw, T, p0, eps, theta_scale, nr, kq_scale, qrope_, L.kc, L.vc,
                cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs, rp, ur, sect);
       size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)T}, lws[2] = {16, 1};
@@ -929,7 +933,7 @@
     } else if (ar == gemm::AttnRoute::Fa && L.qr > 0) {
       attn_note(ar, T, qsa ? "float, sparse masks" : "float");
       // (the plan's fgate: only where attn_gate_quant would run below, not the H8 output's attn_gate_h8r, not V4R)
-      const bool fg = ap.fa_fgate && !hp.attn_plain && v4r_opt().empty() &&
+      const bool fg = ap.fa_fgate && !hp.no_gate() && v4r_opt().empty() &&
                       (hp.streams() || !h8_out_ok(L.wo, nh * hd, Mp, T));
       gated = qsa_float_attention(L, T, pos, qsa, Mp, fg ? act32_for(true) : -1);
     } else if (qsa) {
@@ -1014,14 +1018,18 @@
     tp_out_to(name, wt, Mp, act32, big_, false);
     post_norm_add(w, T);
   }
-  // x_ += rmsnorm(big_) * w at post_eps, T rows (block_out, and a split's shard without attention heads)
-  void post_norm_add(cl_mem w, int T) {
-    if (!k_post_norm_) k_post_norm_ = kernel("ops", "", "post_norm_add");
+  // x_ += rmsnorm(big_) * w at post_eps, T rows (block_out, and a split's shard without attention heads); the sum
+  // times `scale` after a layer's FFN (Layer::out_scale)
+  void post_norm_add(cl_mem w, int T, float scale = 1.0f) {
+    const bool sc = scale != 1.0f;
+    cl_kernel& k = sc ? k_post_norm_s_ : k_post_norm_;
+    if (!k) k = kernel("ops", sc ? "-DPNA_SCALE" : "", "post_norm_add");
     int E = hp.n_embd;
     float eps = hp.post_eps;
-    set_args(k_post_norm_, 0, x_, big_, w, E, eps);
+    set_args(k, 0, x_, big_, w, E, eps);
+    if (sc) set_args(k, 5, scale);
     size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
-    run("post_norm_add", k_post_norm_, 2, gws, lws);
+    run("post_norm_add", k, 2, gws, lws);
   }
   void layer_ffn(Layer& L, int T, int Mp) {
     // (ARC_NPU=1: a share of gate / up on the NPU, zero/npu/engine_npu.h; its output added as tp_out's, so not with
@@ -1067,5 +1075,5 @@
     }
     if (!hp.post_norms) return tp_out("gemm_down", L.down, Mp, a_dn);
     tp_out_to("gemm_down", L.down, Mp, a_dn, big_, false);
-    post_norm_add(L.ffn_out_norm, T);
+    post_norm_add(L.ffn_out_norm, T, L.out_scale);
   }

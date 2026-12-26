@@ -14,6 +14,7 @@ enum class ModeKind : int {
   FlashNext,  // Qwen3.8 Flash Next
   NemoChonk,  // residual streams with small matrices
   NemotronH,  // one mixer a layer
+  Gemma4,     // Gemma 4
   Other,      // one form for every mode so far
 };
 struct ModeModel {
@@ -21,11 +22,13 @@ struct ModeModel {
   bool qwen4 = false;      // ... at Qwen4's shapes
   bool hc_lin = false;     // NemoChonk
   bool one_mixer = false;  // Nemotron-H
+  bool gemma4 = false;     // Gemma 4
 };
 inline ModeKind mode_kind(const ModeModel& m) {
   return m.one_mixer ? ModeKind::NemotronH
          : m.hc      ? (m.qwen4 ? ModeKind::Qwen4 : ModeKind::FlashNext)
          : m.hc_lin  ? ModeKind::NemoChonk
+         : m.gemma4  ? ModeKind::Gemma4
                      : ModeKind::Other;
 }
 
@@ -51,6 +54,9 @@ inline ModeForm mode_form(ModeKind k, int mode) {
       {0, KvForm::Own, false, false}, {2, KvForm::F16, true, false}, {2, KvForm::F16, true, false}};
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
+  // (Gemma 4: one pass gave KL 0.064 on the 12B, the old code's measurement; precise has no form of its own yet)
+  constexpr ModeForm kGemma4[3] = {
+      {0, KvForm::Own, false, false}, {2, KvForm::Own, true, false}, {2, KvForm::Own, true, false}};
   constexpr ModeForm kOther = {2, KvForm::Own, false, false};
   const int i = mode < 0 || mode > 2 ? 2 : mode;
   switch (k) {
@@ -58,6 +64,7 @@ inline ModeForm mode_form(ModeKind k, int mode) {
     case ModeKind::FlashNext: return kFlashNext[i];
     case ModeKind::NemoChonk: return kNemoChonk[i];
     case ModeKind::NemotronH: return kNemotronH;
+    case ModeKind::Gemma4: return kGemma4[i];
     default: return kOther;
   }
 }

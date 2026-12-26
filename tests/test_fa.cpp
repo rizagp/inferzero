@@ -231,25 +231,34 @@ int main(int argc, char** argv) {
   // cache's plus rope_shift. Its float rows (f32_attn: q f32, K / V f16) and its int8 ones (q; K / V in the 16-key
   // blocks), at the position or with -DPREP_RING at slot pos % ctx (positions past a ring of 64); one or two scales a
   // row (SB); the blocks of slots not written stay zero. With -DGATE_SEP the gate is a matrix of its own: q's rows
-  // without it (the row q | k | v | gate)
-  for (int HD : {128, 256}) {
+  // without it (the row q | k | v | gate). gm: Gemma 4's forms, q's rows without a gate: 1 -DROPE_HALVES (NeoX's
+  // halves over the whole head) and -DV_NORM (v RMS-normed without weights), q as it is; 2 those with -DROPE_FF (each
+  // angle divided by its factor) and -DV_IS_K (v is k's row)
+  for (int gm : {0, 1, 2})
+  for (int HD : {128, 256, 512}) {
+    if (gm == 0 && HD == 512) continue;
     for (int ring = 0; ring < 2; ++ring) {
       for (int form = 0; form < 4; ++form) {  // (SB 2 / 1, then the same with a gate of its own)
         const int sb = form % 2 ? 1 : 2, gs = form / 2;
+        if (gm && !gs) continue;
         const int Mr = 4, pos0 = 100, rs = 3, cap = ring ? 64 : 128, ldq = (2 * nh + 2 * nkv) * HD;
         const size_t qs = gs ? HD : 2 * HD, kvoff = (size_t)nh * qs;
         cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + " -DPREP_HD=" +
-                                          std::to_string(HD) + " -DROPE_NORM" + (ring ? " -DPREP_RING" : "") +
+                                          std::to_string(HD) + (gm ? " -DROPE_HALVES -DV_NORM" : " -DROPE_NORM") +
+                                          (gm == 2 ? " -DROPE_FF -DV_IS_K" : "") + (ring ? " -DPREP_RING" : "") +
                                           (gs ? " -DGATE_SEP" : ""));
         for (int rope : {1, 0}) {
-          const float eps = 1e-6f, ts = std::pow(10000.0f, -2.0f / HD), q_scale = 1.0f / std::sqrt((float)HD);
+          const float eps = 1e-6f, ts = std::pow(10000.0f, -2.0f / HD),
+                      q_scale = gm ? 1.0f : 1.0f / std::sqrt((float)HD);
+          std::vector<float> ff(HD / 2);  // (Gemma 4's file: 1 for a quarter of the head's dims, then 1e30)
+          for (int i = 0; i < HD / 2; ++i) ff[i] = i < HD / 8 ? 1.0f + 0.01f * i : 1e30f;
           std::vector<float> qkv((size_t)Mr * ldq), qn(HD), kn(HD);
           for (auto& x : qkv) x = nd(rng);
           for (auto& x : qn) x = 1.0f + 0.3f * nd(rng);
           for (auto& x : kn) x = 1.0f + 0.3f * nd(rng);
           auto in = [&](const std::vector<float>& v) { return cl.buffer(CL_MEM_READ_ONLY, v.size() * 4, v.data()); };
           auto rw = [&](size_t n, const void* init = nullptr) { return cl.buffer(CL_MEM_READ_WRITE, n, init); };
-          cl_mem bqkv = in(qkv), bqn = in(qn), bkn = in(kn);
+          cl_mem bqkv = in(qkv), bqn = in(qn), bkn = in(kn), bff = in(ff);
           cl_mem bqf = rw((size_t)Mr * nh * HD * 4);
           cl_mem bkc = rw((size_t)nkv * cap * HD * 2), bvc = rw((size_t)nkv * cap * HD * 2);
           // (the int8 copies, zeroed: the blocks of slots not written must stay zero)
@@ -265,7 +274,7 @@ int main(int argc, char** argv) {
             int ur = 0;
             float ep = eps, tsc = ts, q_s = q_scale;
             set_args(k, 0, bqkv, ld, nn, nk, bqn, bkn, MM, pp, ep, tsc, nr, q_s, bqf, bkc, bvc, cp, bqi, bqsc, bkq,
-                     bksc, bvq, bvsc, fa, rsh, bqsc, ur, sect);
+                     bksc, bvq, bvsc, fa, rsh, gm == 2 ? bff : bqsc, ur, sect);
             size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)Mr}, lws[2] = {16, 1};
             CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 2, nullptr, gws, lws, 0, nullptr, nullptr));
           }
@@ -282,7 +291,7 @@ int main(int argc, char** argv) {
           CL_CHECK(clEnqueueReadBuffer(cl.queue, bvq, CL_TRUE, 0, vq.size(), vq.data(), 0, nullptr, nullptr));
           CL_CHECK(clEnqueueReadBuffer(cl.queue, bksc, CL_TRUE, 0, ksc.size() * 4, ksc.data(), 0, nullptr, nullptr));
           CL_CHECK(clEnqueueReadBuffer(cl.queue, bvsc, CL_TRUE, 0, vsc.size() * 4, vsc.data(), 0, nullptr, nullptr));
-          // CPU: the same steps in double (NORM: pair i is dims 2i and 2i + 1)
+          // CPU: the same steps in double (NORM: pair i is dims 2i and 2i + 1; halves: i and i + HD / 2)
           auto head = [&](const float* x, const float* w, int pos, double scale, std::vector<double>& out) {
             double ss = 0;
             for (int d = 0; d < HD; ++d) ss += (double)x[d] * x[d];
@@ -292,9 +301,11 @@ int main(int argc, char** argv) {
             out = y;
             if (rope)
               for (int i = 0; i < HD / 2; ++i) {
-                const double th = (pos + rs) * std::pow(10000.0, -2.0 * i / HD), c = std::cos(th), s = std::sin(th);
-                out[2 * i] = y[2 * i] * c - y[2 * i + 1] * s;
-                out[2 * i + 1] = y[2 * i + 1] * c + y[2 * i] * s;
+                const double th = (pos + rs) * std::pow(10000.0, -2.0 * i / HD) / (gm == 2 ? (double)ff[i] : 1.0),
+                             c = std::cos(th), s = std::sin(th);
+                const int a = gm ? i : 2 * i, b = gm ? i + HD / 2 : 2 * i + 1;
+                out[a] = y[a] * c - y[b] * s;
+                out[b] = y[b] * c + y[a] * s;
               }
             for (double& v : out) v *= scale;
           };
@@ -333,10 +344,13 @@ int main(int argc, char** argv) {
               const size_t at = ((size_t)g * cap + slot) * HD, blk = (size_t)g * (cap / 16) + slot / 16;
               written[(size_t)g * cap + slot] = true;
               std::vector<double> vr(HD);
+              const float* v0 = &qkv[(size_t)m * ldq + kvoff + (size_t)((gm == 2 ? 0 : nkv) + g) * HD];
+              double vss = 0;
+              for (int d = 0; d < HD; ++d) vss += (double)v0[d] * v0[d];
               for (int d = 0; d < HD; ++d) {
-                const float v = qkv[(size_t)m * ldq + kvoff + (size_t)(nkv + g) * HD + d];
+                const float v = gm ? (float)(v0[d] / std::sqrt(vss / HD + eps)) : v0[d];
                 vr[d] = v;
-                rv.push_back(fp16_to_f32(f32_to_fp16(v)));
+                rv.push_back(gm ? (double)v : (double)fp16_to_f32(f32_to_fp16(v)));
                 gv.push_back(fp16_to_f32(vcg[at + d]));
                 gk.push_back(fp16_to_f32(kcg[at + d]));
               }
@@ -358,10 +372,12 @@ int main(int argc, char** argv) {
             }
           // (K's float rows are f16: within its rounding)
           const double eq = rel_err(gq, rq), ek = rel_err(gk, rk), ev = rel_err(gv, rv);
-          const bool ok = eq < 1e-5 && ek < 1e-3 && ev == 0.0 && i8_bad == 0 && stray == 0;
-          printf("attn_prep PREP_HD %d NORM %-4s SB %d %-8s %-8s q rel err %.2e, k %.2e, v %.2e, int8 %d off, %d stray "
+          const bool ok = eq < 1e-5 && ek < 1e-3 && (gm ? ev < 1e-3 : ev == 0.0) && i8_bad == 0 && stray == 0;
+          printf("attn_prep PREP_HD %d %-15s %-4s SB %d %-8s %-8s q rel err %.2e, k %.2e, v %.2e, int8 %d off, "
+                 "%d stray "
                  "%s\n",
-                 HD, ring ? "ring" : "flat", sb, gs ? "gate own" : "q|gate", rope ? "RoPE" : "no RoPE", eq, ek, ev,
+                 HD, gm == 2 ? "halves, factors" : gm ? "halves" : "NORM", ring ? "ring" : "flat", sb,
+                 gs ? "gate own" : "q|gate", rope ? "RoPE" : "no RoPE", eq, ek, ev,
                  i8_bad, stray, ok ? "OK" : "FAIL");
           fails += !ok;
         }

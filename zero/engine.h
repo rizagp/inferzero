@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <optional>  // (Engine::InkRowsIn in a loop, engine_inkling.h)
+#include <list>
 #include <set>
 #include <source_location>  // (Engine::run's caller for ARC_GEMM_PLAN=1, zero/gemm_plan.h)
 #include <cstdlib>
@@ -103,6 +104,11 @@ struct Hparams {
   //  with q; each layer's window, ring and RoPE, attn_layers, Layer::att (empty: every layer full, with RoPE). Muse
   //  Glimmer has all three)
   bool rope_norm = false, attn_gate_sep = false;
+  // (and Gemma 4's: RoPE over the whole head on NeoX's halves; no output gate, with q's and k's norms; v RMS-normed
+  //  without weights; the scores times attn_scale in place of 1 / sqrt(head_dim), 0: that one)
+  bool rope_halves = false, attn_no_gate = false, v_norm = false;
+  float attn_scale = 0.0f;
+  bool no_gate() const { return attn_plain || attn_no_gate; }
   std::vector<gemm::AttnLayer> attn_layers;
   // (the shared layers' norms past Qwen's, Muse Glimmer's: the embeddings RMS-normed without weights before the first
   //  layer, embd_norm (embed); the attention's and the FFN's outputs RMS-normed at post_eps with weights of their own,
@@ -110,6 +116,12 @@ struct Hparams {
   //  logit_scale before the softcap, folded into output_norm's weights (load_head))
   bool embd_norm = false, post_norms = false;
   float post_eps = 0.0f, logit_scale = 1.0f;
+  // (Gemma 4's: a token's embedding times embd_scale, an image's rows as they are; the FFN's gate through GELU, its
+  //  tanh form, in place of SiLU, -DFFN_GELU in every kernel (Engine::kernel); each layer's rows times
+  //  Layer::out_scale, layer_output_scale.weight, after its FFN)
+  float embd_scale = 1.0f;
+  bool ffn_gelu = false;
+  bool gemma4 = false;  // (gemm::ModeKind::Gemma4)
   float softcap = 0.0f;  // (the final logits' soft cap, Muse Glimmer's: head_defs)
   int n_swa = 0;         // (Inkling 2: its sliding layers' window, and which layers slide)
   std::vector<int> swa, kv_heads;
@@ -1953,6 +1965,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "engine_prompt.h"    // (long prompts layer by layer in the server)
 #include "engine_setup.h"  // (setup)
 #include "engine_glimmer.h"  // (Muse Glimmer's description: the shared layers run it)
+#include "engine_gemma4.h"  // (Gemma 4's description: the same)
 #include "engine_nemochonk.h"  // (NemoChonk's description: the same)
 #include "engine_load.h"  // (the kernels the forward passes use)
 #include "engine_stream.h"  // (expert streaming)
@@ -2235,7 +2248,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // the longest row written into aq_ (the shared expert's input, and the MTP head's 2 * n_embd, count too)
   int aq_max_k() const {
     return std::max({hp.n_embd, 2 * hp.n_embd, std::max(hp.n_ff, mtp_g_ff_), hp.ssm_d_inner,
-                     std::max(hp.n_head, mtp_g_nh_) * hp.head_dim, hp.hce(), hp.n_ff_exp_pad, hp.n_ff_shexp,
+                     std::max(hp.n_head, mtp_g_nh_) * att_hd_max(), hp.hce(), hp.n_ff_exp_pad, hp.n_ff_shexp,
                      dfl_ ? std::max(dfl_F_, dfl_nh_ * 128) : 0});
   }
   // (ARC_ZE_UNORDERED=1 launch groups, #135: a dense product of T rows is one GEMV launch, plan_dense's Gemv or GemvMt
@@ -2250,7 +2263,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
               const std::source_location plan_loc = std::source_location::current()) {
     const PlanScope plan_scope(this, &w, plan_loc);  // (ARC_GEMM_PLAN=1: this weight's type and memory, and its caller)
     // (a two-pass output head with a logit softcap: the cap belongs to the sum of both passes, and the head GEMVs cap
-    //  in their epilogue. No model has both: Muse Glimmer runs one pass)
+    //  in their epilogue. head_rows runs that product in one pass: Gemma 4)
     if (q2mm_ && !q2_off_ && &w == &lm_head_ && hp.softcap > 0.0f)
       throw std::logic_error("two-pass output head with a logit softcap");
     // (one token: the GEMV runs both passes over one read of the weights, -DQ2F; it says so in q2_fused_)
@@ -2452,6 +2465,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
                   &x_host_[(size_t)t * hp.n_embd]);
       std::fill_n(&x_host_[(size_t)t * hp.n_embd + Ef], hp.n_embd - Ef, 0.0f);
       if (hp.embd_norm) embd_norm_row(&x_host_[(size_t)t * hp.n_embd]);
+      if (hp.embd_scale != 1.0f)
+        for (int i = 0; i < hp.n_embd; ++i) x_host_[(size_t)t * hp.n_embd + i] *= hp.embd_scale;
     }
     // blocking: x_host_ is refilled by the next chunk while this write may still be queued behind earlier work. A
     // one-token step: from staging of its own, no round trip (write_nowait, design-step-waits.md step 2)
@@ -2859,7 +2874,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  sums written, and the f32 rows to hout when asked)
     launch_bytes((uint64_t)n * E * 4 + (uint64_t)E * 4 + (uint64_t)n * (E + E / 32 * 4 + E / 16 * 2 + (hout ? (uint64_t)E * 4 : 0)));
     run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
-    linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+    {
+      // (two passes with a logit softcap: the head's product in one, the cap in its epilogue; matmul's guard)
+      struct OnePass { bool& f; bool was; ~OnePass() { f = was; } } one{q2_off_, q2_off_};
+      if (hp.softcap > 0.0f) q2_off_ = true;
+      linear(hw ? "lm_head_draft" : "lm_head", H, 16, logits_, nl, 0, 0, true);
+    }
     if (hp.inkling) ink_mask_logits(n, nl);  // (the head's rows past the vocabulary)
     cur_T_ = saved;
   }

@@ -14,8 +14,9 @@
 | `muse-glimmer` | Muse Glimmer 1.5 30B, a dense 28B (Unsloth's UD-IQ4_XS and other quants, ISTA-DASLab's GSQ-RCO files) | since 2026-12-20 on the shared layers, with Qwen's switches; KL 0.0019 against the f32 reference; `reasoning_effort` `low` to `xhigh` sets its thinking; images with its `mmproj`; drafts with its DFlash2 drafter (`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf`, found next to the model or in a `dflash` folder); splits over several GPUs by tensors (2 to 4) and by layers, with drafting on both |
 | `nemotron_h_moe` | Nemotron-Labs Cascade 3 30B-A3B (mradermacher's i1-IQ4_XS in the catalog) | Mamba-2, attention and MoE layers, 128 experts streamed like the 35B's; text only; KL at most 0.001 in its default mode on the IQ4_XS file (a B580, an A770 and a Core Ultra 5 245K's iGPU, up to 2,048 tokens of code and prose); drafts with a DFlash2 drafter |
 
-**Gemma 4 (`gemma4`) does not run in this version**: its code is being written anew on the shared layers. runz, the server
-and the model list say so for such a file; the releases before this change run it.
+**Gemma 4 (`gemma4`) does not run in this version**: its code is being written anew on the shared layers. The server and
+the model list say so for such a file; the releases up to 2026.12.25.01 run it. `runz` alone loads Google's QAT Q4_0
+files of the 12B and 31B, for tests, and refuses the others with one line.
 
 **Fine-tunes of these architectures run as they are.** Checked 2026-11-01: Ornith 1.5 35B-A3B (ornith-ai, MIT; a
 Qwen 3.5 MoE fine-tune for coding agents; `ornith-ai/Ornith-1.5-35B-A3B-GGUF` Q4_K_M 21.7 GB with its MTP block, and

@@ -11,7 +11,7 @@
   size_t ctx_buf_bytes(int c) const {
     c = (c + 15) / 16 * 16;
     if (hp.ds41) return ds_ctx_buf_bytes(c);  // (DeepSeek-V4.1: its own caches and buffers, zero/engine_ds41.h)
-    size_t n = 4 * (size_t)std::max(c / 256 + 1, 512) * hp.n_head * (hp.head_dim + 2) * 4;  // apart_
+    size_t n = 4 * (size_t)std::max(c / 256 + 1, 512) * hp.n_head * (att_hd_max() + 2) * 4;  // apart_
     if (stage_qsa_count() > 0)
       n += (size_t)256 * qsa_blocks(c) * 4 + (size_t)max_chunk * qsa_mask_words(c) * 4 +  // QSA scores, masks
            (attn_plan().qsl ? (size_t)8 * qsa_tls(c) * 4 : 0);  // and the seen tiles' lists
@@ -29,9 +29,10 @@
   static int mode_by_name(const std::string& s) {
     return s == "fast" ? 0 : s == "precise" ? 1 : s == "balanced" ? 2 : -1;
   }
-  // a Gemma 4 file: refused with these words wherever one is named (load_hparams, the server's model list and switch)
-  static constexpr const char* kNoGemma4 =
-      "Gemma 4 does not run in this version: its code is being written anew (the releases before this one run it)";
+  // Gemma 4 in the server: refused with these words wherever a file is named (the model list, a switch, a start) until
+  // its chat format is written again (docs/design-gemma4-new.md step 12); runz runs what gemma4_refusal lets through
+  static constexpr const char* kNoGemma4 = "the server does not run Gemma 4 in this version: its code is being written "
+                                           "anew (the releases up to 2026.12.25.01 run it)";
   static const char* mode_name(int m) { return m == 0 ? "fast" : m == 1 ? "precise" : "balanced"; }
   // (what to write for a switch of before 2026-12-25; null: not one of them)
   static const char* old_mode_flag(const std::string& a) {
@@ -80,11 +81,12 @@
   int kv8_ring() const { return kv8_win() > 0 ? 1024 : 0; }
   // KV cache bytes of the MTP block's attention layer (allocated with the block)
   // Qwen KV bytes per position and kv head: K and V int8 + their scales
-  size_t kv_pos_bytes() const {
-    if (!opt.attn_int8) return 4 * (size_t)hp.head_dim;  // (--attn-f32: f16 K and V rows, load_attn's kc / vc)
-    if (float_attn_model()) return (size_t)(kc_bytes() + 2) * hp.head_dim;  // (f16 (or f32) K and f16 V rows only)
-    if (kv_v4r()) return (size_t)hp.head_dim + hp.head_dim / 2 + 8;  // (ARC_KV_V4R: V in 4 bits, load_attn)
-    return 2 * (size_t)hp.head_dim + 2 * (size_t)kv8_sb(hp.head_dim) * 4;
+  size_t kv_pos_bytes() const { return kv_pos_bytes_of(hp.head_dim); }
+  size_t kv_pos_bytes_of(int hd) const {
+    if (!opt.attn_int8) return 4 * (size_t)hd;  // (--attn-f32: f16 K and V rows, load_attn's kc / vc)
+    if (float_attn_model()) return (size_t)(kc_bytes() + 2) * hd;  // (f16 (or f32) K and f16 V rows only)
+    if (kv_v4r()) return (size_t)hd + hd / 2 + 8;  // (ARC_KV_V4R: V in 4 bits, load_attn)
+    return 2 * (size_t)hd + 2 * (size_t)kv8_sb(hd) * 4;
   }
   size_t mtp_kv_bytes(int c) const {
     c = (c + 15) / 16 * 16;
@@ -129,10 +131,13 @@
     if (hp.inkling) return n + ink_ctx_cache_bytes(c);  // (zero/engine_inkling.h)
     // (a layer's rows: c, or its ring's, att_cap: Muse Glimmer's sliding layers; the MTP block's c. An idle shard:
     //  none, #202)
-    size_t nl = mtp_block_ ? 1 : 0, rows = mtp_block_ ? (size_t)c : 0;
+    // (its kv heads and head size its own where the layers differ, att_nkv / att_hd)
+    size_t nl = mtp_block_ ? 1 : 0;
+    if (mtp_block_) n += (size_t)c * hp.n_head_kv * kv_pos_bytes();
     for (const Layer& L : layers_)
-      if (hp.attends(L.il) && !tp_att_idle_) ++nl, rows += (size_t)att_cap(L.att, c);
-    n += rows * hp.n_head_kv * kv_pos_bytes() + nl * v4w_bytes();  // (+ ARC_KV_V4R_WIN's window)
+      if (hp.attends(L.il) && !tp_att_idle_)
+        ++nl, n += (size_t)att_cap(L.att, c) * att_nkv(L.att) * kv_pos_bytes_of(att_hd(L.att));
+    n += nl * v4w_bytes();  // (+ ARC_KV_V4R_WIN's window)
     // (a tensor split's MTP block, on GPU 0, keeps the whole model's kv-heads; the layers hold this shard's)
     if (mtp_block_ && mtp_g_nkv_ > hp.n_head_kv) n += (size_t)c * (mtp_g_nkv_ - hp.n_head_kv) * kv_pos_bytes();
     n += (size_t)stage_qsa_count() * qsa_blocks(c) * hp.qsa_dim * 4;  // QSA pooled keys

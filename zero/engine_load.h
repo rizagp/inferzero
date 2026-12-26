@@ -110,6 +110,8 @@
     // (the attention plan's sized prep, zero/gemm/attn_plan.h AttnPrep::Sized: attn_prep at the model's head size,
     //  -DPREP_HD, with its rotary form, -DROPE_NORM, and -DPREP_RING where layers keep K / V in a ring; Muse
     //  Glimmer's. Its routes keep int8 K / V: the float attention (attn_fa) is for 256-dim heads without a window)
+    // (layers of more than one geometry, gemm::AttnLayer nkv / hd: the prep, the gate and attn_q8 for each, attn_sets_)
+    attn_sets_make();
     const bool sized = attn_plan().prep == gemm::AttnPrep::Sized;
     if (sized && !opt.attn_int8)
       throw std::runtime_error("the float attention is for 256-dim heads without a window; this model's attention is "
@@ -120,12 +122,18 @@
       throw std::runtime_error("ARC_KV_V4R: not built for a model whose layers keep K / V in a ring");
     // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v)
     const std::string gate_sep = sized && hp.attn_gate_sep ? " -DGATE_SEP" : "";
-    const std::string prep_defs = sized ? " -DPREP_HD=" + std::to_string(hp.head_dim) +
-                                              (hp.rope_norm ? " -DROPE_NORM" : "") + (ring ? " -DPREP_RING" : "") +
-                                              (hp.attn_plain ? " -DPREP_PLAIN" : "") +
-                                              gate_sep
-                                        : hp.attn_plain ? " -DPREP_PLAIN" : "";
-    k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + prep_defs, "attn_prep");
+    // (no gate, with q's and k's norms: q's rows as with a gate of its own)
+    const auto build_prep = [&](bool ff, bool vk) {
+      const std::string prep_defs = sized ? " -DPREP_HD=" + std::to_string(hp.head_dim) +
+                                                (hp.rope_norm ? " -DROPE_NORM" : "") +
+                                                (hp.rope_halves ? " -DROPE_HALVES" : "") + (ff ? " -DROPE_FF" : "") +
+                                                (ring ? " -DPREP_RING" : "") + (hp.attn_plain ? " -DPREP_PLAIN" : "") +
+                                                (hp.attn_no_gate ? " -DGATE_SEP" : gate_sep) +
+                                                (hp.v_norm ? " -DV_NORM" : "") + (vk ? " -DV_IS_K" : "")
+                                          : hp.attn_plain ? " -DPREP_PLAIN" : "";
+      k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + prep_defs, "attn_prep");
+    };
+    build_prep(false, false);
     // (ARC_ROPE_TAB=1 / 0, else the kind's, gemm::GpuDefaults::rope_tab: the rotary angles from one table a pass,
     //  qrope_table, in place of every layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an
     //  image's, which have their own positions. Only where n_rot is a multiple of 32 up to 256: attn_prep -DROPE_TAB
@@ -139,9 +147,12 @@
       qrope_tab_ = buf((size_t)max_chunk * hp.n_rot * 4);  // (n_rot 64: 256 bytes a row, 2 MB at a chunk of 8,192)
     }
     // (the sized prep's heads: the gate read at their size, -DGATE_HD)
-    k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() + (hp.attn_plain ? " -DNO_GATE" : "") +
-                                     (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") +
-                                     gate_sep, "attn_gate_quant");
+    const auto build_gate = [&] {
+      k_attn_gate_ = kernel("ops", h8f_defs_ + v4r_opt() + (hp.no_gate() ? " -DNO_GATE" : "") +
+                                       (sized ? " -DGATE_HD=" + std::to_string(hp.head_dim) : "") +
+                                       gate_sep, "attn_gate_quant");
+    };
+    build_gate();
     k_gdn_gates_ = kernel("ops", gdn_defs_, "gdn_gates");
     const std::string big = "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(gq());
     k_attn_ = kernel("ops", "-cl-intel-256-GRF-per-thread -DGQ=" + std::to_string(fa_gq()) + fa_vb_def() + fa_u1_def() + attn_fa_defs(), "attn_fa");
@@ -162,9 +173,16 @@
     k_gdn_recur_g_ = kernel("ops", big + gpf + " -DFUSE_GATES", "gdn_recur");
     auto att = [&](int tpw) { return attn_q8_opts(tpw); };
     // (a hand-set tpw past the driver's limit for the built kernel goes back to the default here: zero/gemm/strategies/attn.h)
-    k_attn_q8_ = attn_q8_kernel(att);
-    attn_built_hpg_ = hp.n_head / hp.n_head_kv;
-    attn_q8_defs_ = att(attn_tpw());  // (attnx_init builds the XMX form with the same options: zero/xe2/engine_xe2.h)
+    const auto build_q8 = [&] {
+      k_attn_q8_ = attn_q8_kernel(att);
+      attn_built_hpg_ = hp.n_head / hp.n_head_kv;
+      attn_q8_defs_ = att(attn_tpw());  // (attnx_init builds the XMX form with the same options: zero/xe2/engine_xe2.h)
+    };
+    build_q8();
+    for (AttnSet& s : attn_sets_) {
+      const AttnDims dims(*this, s.a);
+      build_prep(s.a.rope_ff, s.a.v_is_k), build_gate(), build_q8();
+    }
     k_attn_comb_ = kernel("ops", "", "attn_combine");
     k_mtp_concat_ = kernel("ops", "", "mtp_concat");
     auto tabs = build_iq_tables();
@@ -889,7 +907,7 @@
   // (Nemotron-H has the precise mode only: one int8 pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top
   //  token, with its attention in float already; the two passes 0.00045 and 100 %. IQ4_XS, 2026-12-24)
   // (the table: zero/gemm/modes.h, a model's kind and mode -> its form; every other model has one form so far, mode 2)
-  gemm::ModeKind mode_kind() const { return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer}); }
+  gemm::ModeKind mode_kind() const { return gemm::mode_kind({hp.hc, hp.qwen4, hp.hc_lin, hp.one_mixer, hp.gemma4}); }
   // the mode asked for: 0 / 1 / 2, or -1 for the model's own
   int mode_asked() const {
     const int m = opt.fn_precise >= 0 ? opt.fn_precise : fn_mode_env();  // (EngineOptions::fn_precise: a variant's)
@@ -1324,6 +1342,8 @@
     if (hp.hc && has_ple()) load_ple_table();
     if (hp.ds41) return load_weights_ds41();
     if (hp.inkling) return load_weights_inkling();
+    if (std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(), [](const gemm::AttnLayer& a) { return a.rope_ff; }))
+      rope_ff_ = load_f32("rope_freqs.weight");  // (attn_prep -DROPE_FF)
     layers_.resize(le - lb);
     for (int il = lb; il < le; ++il) {
       Layer& L = layers_[il - lb];
@@ -1363,6 +1383,11 @@
         if (hp.post_norms) {
           L.attn_out_norm = load_vec(p + "post_attention_norm.weight", hp.n_embd);
           L.ffn_out_norm = load_vec(p + "post_ffw_norm.weight", hp.n_embd);
+          if (const GgufTensor* t = f_.find(p + "layer_output_scale.weight")) {
+            if (t->type != GGML_F32 || t->nelements() != 1)
+              throw std::runtime_error("unexpected tensor: " + p + "layer_output_scale.weight");
+            if (t->data) memcpy(&L.out_scale, t->data, 4);
+          }
         }
       }
       if (hp.recurrent(il) && hp.mamba2) {

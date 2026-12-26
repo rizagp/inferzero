@@ -37,7 +37,7 @@
   void load_hparams() {
     const std::string a = f_.get_str("general.architecture");
     hp.arch = a;
-    if (a == "gemma4") throw std::runtime_error(kNoGemma4);
+    if (a == "gemma4") return load_hparams_gemma4();  // (zero/engine_gemma4.h)
     if (a == "qwen3" || a == "qwen3vl") return load_hparams_qwen3();
     if (a == "deepseek41") return load_hparams_ds41();
     if (a == "inkling2" || a == "inkling2_loop") return load_hparams_inkling();  // (zero/engine_inkling.h)
@@ -519,7 +519,8 @@
     return t && w8_mins_on() ? defs + " -DPMIN" : defs;
   }
   cl_kernel kernel(const std::string& which, const std::string& defs0, const char* name) {
-    const std::string defs = pmin_defs(defs0);
+    // (Hparams::ffn_gelu: the FFN's gate through GELU in every kernel that applies it: GU_ACT, ops.cl swiglu_sb)
+    const std::string defs = pmin_defs(defs0) + (hp.ffn_gelu ? " -DFFN_GELU" : "");
     const std::string key = which + defs + "|" + name;
     auto it = kcache_.find(key);
     if (it != kcache_.end()) return it->second;
@@ -1052,8 +1053,10 @@
     if (!opt.dry) h8p_init();  // (ARC_H8_DENSE, after the tile's check: the same file)
     if (!opt.dry && hp.ssm_nv > 0) gdnx_init();  // (the chunked DeltaNet on XMX, ARC_GDN_CHUNK=3: the same file)
     if (!opt.dry && hp.ssm_nv > 0) gdna_init();  // (its products made ahead, ARC_GDN_AHEAD: the same file)
-    if (!opt.dry && k_attn_q8_) attnx_init();      // (the prompt attention on XMX, ARC_ATTN_XMX=1: the same file)
-    if (!opt.dry && k_attn_q8_) attnfx_init();     // (the prompt attention as flash attention on XMX, ARC_ATTN_FX=1: the same file)
+    // (the prompt attention on XMX, ARC_ATTN_XMX=1, and as flash attention on XMX, ARC_ATTN_FX=1: the same file; each
+    //  for every geometry of the layers' attention, strategies/attn.h)
+    if (!opt.dry && k_attn_q8_) each_attn_geometry([&] { attnx_init(); });
+    if (!opt.dry && k_attn_q8_) each_attn_geometry([&] { attnfx_init(); });
   }
   // (the check's MoE tile cases (100 / 101 / 8 "moe"), only for a model with experts: a dense model never launches
   //  those kernels, yet built them at start-up, QTYPE 8's tile among them, which spills on a B580 (cbetti's log,

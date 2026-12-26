@@ -9,15 +9,27 @@
 // (built again when the q heads per kv head change: load_hparams' shape check reads it before a split's tp_setup, and
 //  ARC_TP_ATT_QSPLIT=1 gives a shard fewer q heads per kv head than the model's: Qwen4 over 3, 4 of its 8. Planned for
 //  8, attn_fa's 8 q heads a sub-group left that shard's 4 heads with no sub-group at all (4 / 8 = 0 launched), and
-//  the attention output was never written: KL 0.26 against one GPU. One plan an engine otherwise, as before)
+//  the attention output was never written: KL 0.26 against one GPU. One plan an engine otherwise, as before.
+//  Since 2026-12-26 a plan for each q heads per kv head and head size, kept: Gemma 4's layers have two of them, and a
+//  pass goes back and forth between them, AttnDims below)
+struct AttnPlanOf {
+  int hpg = 0, hd = 0;
+  gemm::AttnPlan p;
+};
 mutable std::mutex attn_mu_;
-mutable std::atomic<int> attn_hpg_{-1};
-mutable gemm::AttnPlan attn_plan_;
-const gemm::AttnPlan& attn_plan() const {
-  const int hpg = hp.n_head_kv > 0 ? hp.n_head / hp.n_head_kv : 1;
-  if (attn_hpg_.load(std::memory_order_acquire) == hpg) return attn_plan_;
+mutable std::list<AttnPlanOf> attn_plans_;
+mutable std::atomic<AttnPlanOf*> attn_cur_{nullptr};
+gemm::AttnPlan& attn_plan_mut() const {
+  const int hpg = hp.n_head_kv > 0 ? hp.n_head / hp.n_head_kv : 1, hd = hp.head_dim;
+  AttnPlanOf* c = attn_cur_.load(std::memory_order_acquire);
+  if (c && c->hpg == hpg && c->hd == hd) return c->p;
   std::lock_guard<std::mutex> lock(attn_mu_);
-  if (attn_hpg_.load(std::memory_order_relaxed) == hpg) return attn_plan_;
+  for (AttnPlanOf& a : attn_plans_)
+    if (a.hpg == hpg && a.hd == hd) {
+      attn_cur_.store(&a, std::memory_order_release);
+      return a.p;
+    }
+  AttnPlanOf made{hpg, hd, {}};
   {
     gemm::AttnIn in;
     in.kind = gemm_kind(), in.dpas = cl_.xmx, in.integrated = zrt::integrated();
@@ -28,11 +40,12 @@ const gemm::AttnPlan& attn_plan() const {
     in.xmx8 = (cl_.xmx && cl_.sg8) || attn_xemu8();
     in.qwen4 = q4_forms();
     in.qwen3 = hp.qwen3, in.rope_norm = hp.rope_norm, in.gate_sep = hp.attn_gate_sep;
+    in.rope_halves = hp.rope_halves;
     for (const gemm::AttnLayer& a : hp.attn_layers)
       in.nope = in.nope || !a.rope, in.window = in.window || a.window > 0, in.ring = in.ring || a.ring;
     const gemm::AttnEnv env = gemm::attn_env_read();
     std::string notes;
-    attn_plan_ = gemm::plan_attention(in, env, &notes);
+    made.p = gemm::plan_attention(in, env, &notes);
     // (the plan's line said once a process for each q heads per kv head: the engines of a split read the same switches,
     //  but a shard of ARC_TP_ATT_QSPLIT=1 may plan for fewer q heads than the model, and its notes differ; the first
     //  line as before, a later ratio's with it)
@@ -47,7 +60,8 @@ const gemm::AttnPlan& attn_plan() const {
       }
     }
     if (first || again) {
-      const std::string at = again ? " (a shard of " + std::to_string(hpg) + " q heads a kv head)" : "";
+      const std::string at = again ? std::string(hp.attn_layers.empty() ? " (a shard of " : " (layers of ") +
+                                         std::to_string(hpg) + " q heads a kv head)" : "";
       if (!env.plan.empty())
         zlog::eprintf("inferzero: ARC_ATTN_PLAN=%s%s%s%s\n", env.plan.c_str(), at.c_str(), notes.empty() ? "" : ": ", notes.c_str());
       else if (!notes.empty())
@@ -60,9 +74,11 @@ const gemm::AttnPlan& attn_plan() const {
       if (env.fa_gq_set) zlog::eprintf("inferzero: ARC_ATTN_FA_GQ is an alias of ARC_ATTN_PLAN's key gq=\n");
     }
   }
-  attn_hpg_.store(hpg, std::memory_order_release);
-  return attn_plan_;
+  attn_plans_.push_back(std::move(made));
+  attn_cur_.store(&attn_plans_.back(), std::memory_order_release);
+  return attn_plans_.back().p;
 }
+const gemm::AttnPlan& attn_plan() const { return attn_plan_mut(); }
 // attn_q8's work-group: 16 x its sub-groups a token x its tokens (512 by default; attn_tpw, attn_nsp)
 int attn_lsz() const { return 16 * attn_nsp() * attn_tpw(); }
 // The driver's limit for a hand-set work-group, read from the built kernel (the plan's 512 cap for the 256-register
@@ -108,7 +124,7 @@ template <class F> cl_kernel attn_q8_kernel(F opts0) {
   uint32_t lim = 0;
   if (kernel_group_fits(k, (uint32_t)attn_lsz(), &lim)) return k;
   attn_wg_drop(("tpw=" + std::to_string(attn_tpw())).c_str(), "attn_q8", attn_lsz(), lim);
-  attn_plan_.tpw = 32 / attn_nsp();
+  attn_plan_mut().tpw = 32 / attn_nsp();
   return kernel("ops", opts(attn_tpw()), "attn_q8");
 }
 // attn_ps's work-group (16 x its head groups x tokens a sub-group's share x dim groups) and kernel; nullptr when the
@@ -127,7 +143,7 @@ cl_kernel attn_ps_kernel(int hd) {
   uint32_t lim = 0;
   if (kernel_group_fits(k, (uint32_t)lsz, &lim)) return k;
   attn_wg_drop("the ps keys", "attn_ps", lsz, lim);
-  attn_plan_.ps_pns = 0;
+  attn_plan_mut().ps_pns = 0;
   return nullptr;
 }
 bool attn_q8x_on_ = false;  // (k_attn_q8_ is the XMX form: attnx_init built it, its check passed)
@@ -176,6 +192,78 @@ static gemm::Route attn_catalog_route(gemm::AttnRoute r) {
 // a layer's attention (Hparams::attn_layers; a layer it does not list: full, with RoPE)
 gemm::AttnLayer attn_layer(int il) const {
   return il >= 0 && il < (int)hp.attn_layers.size() ? hp.attn_layers[il] : gemm::AttnLayer{};
+}
+// its kv heads and head size: its own, or the model's
+int att_nkv(const gemm::AttnLayer& a) const { return a.nkv > 0 ? a.nkv : hp.n_head_kv; }
+int att_hd(const gemm::AttnLayer& a) const { return a.hd > 0 ? a.hd : hp.head_dim; }
+// the largest over the layers, for the buffers they share: a head's dims; a row of [q | gate | k | v]
+int att_hd_max() const {
+  int m = hp.head_dim;
+  for (const gemm::AttnLayer& a : hp.attn_layers) m = std::max(m, att_hd(a));
+  return m;
+}
+int att_ldq_max(int nh, int nkv) const {
+  int m = nh * hp.head_dim * 2 + 2 * nkv * hp.head_dim;
+  for (const gemm::AttnLayer& a : hp.attn_layers)
+    if (a.hd > 0 || a.nkv > 0) m = std::max(m, (nh * 2 + 2 * att_nkv(a)) * att_hd(a));
+  return m;
+}
+// The attention kernels of one geometry (AttnLayer: head size, kv heads, frequency factors, no V matrix), as
+// build_kernels and the XMX forms' set-up leave them in the k_attn_* members
+struct AttnSet {
+  gemm::AttnLayer a;
+  bool is(const gemm::AttnLayer& b) const {
+    return a.nkv == b.nkv && a.hd == b.hd && a.rope_ff == b.rope_ff && a.v_is_k == b.v_is_k;
+  }
+  cl_kernel prep = nullptr, gate = nullptr, q8 = nullptr, fx = nullptr;
+  std::string q8_defs;
+  int built_hpg = 0, fx_nt = 0, fx_nh = 0;
+  bool q8x_on = false;
+};
+std::vector<AttnSet> attn_sets_;  // (one a geometry; empty where every layer has the model's)
+void attn_set_swap(AttnSet& s) {
+  std::swap(k_attn_prep_, s.prep), std::swap(k_attn_gate_, s.gate), std::swap(k_attn_q8_, s.q8);
+  std::swap(k_attn_fx_, s.fx), std::swap(attn_q8_defs_, s.q8_defs), std::swap(attn_built_hpg_, s.built_hpg);
+  std::swap(fx_nt_, s.fx_nt), std::swap(fx_nh_, s.fx_nh), std::swap(attn_q8x_on_, s.q8x_on);
+}
+// Within this scope the engine has a layer's geometry: its kv heads, head size and rotary dims in hp, and its kernels
+// in k_attn_* (as MtpDims gives the MTP layer its own head counts). Nothing for a layer with the model's own
+struct AttnDims {
+  Engine& e;
+  int nkv, hd, rot;
+  AttnSet* set = nullptr;
+  AttnDims(Engine& x, const gemm::AttnLayer& a) : e(x), nkv(x.hp.n_head_kv), hd(x.hp.head_dim), rot(x.hp.n_rot) {
+    if (a.hd <= 0 && a.nkv <= 0) return;
+    for (AttnSet& s : e.attn_sets_)
+      if (s.is(a)) set = &s;
+    e.hp.n_head_kv = e.att_nkv(a), e.hp.head_dim = e.att_hd(a);
+    if (rot == hd) e.hp.n_rot = e.hp.head_dim;
+    if (set) e.attn_set_swap(*set);
+  }
+  ~AttnDims() {
+    if (set) e.attn_set_swap(*set);
+    e.hp.n_head_kv = nkv, e.hp.head_dim = hd, e.hp.n_rot = rot;
+  }
+  AttnDims(const AttnDims&) = delete;
+  AttnDims& operator=(const AttnDims&) = delete;
+};
+// f() once for each geometry of the model's layers, inside its scope; once as is where they all have the model's
+template <class F> void each_attn_geometry(F f) {
+  if (attn_sets_.empty()) return f();
+  for (const AttnSet& s : attn_sets_) {
+    const AttnDims dims(*this, s.a);
+    f();
+  }
+}
+// the geometries of the layers (build_kernels)
+void attn_sets_make() {
+  attn_sets_.clear();
+  for (const gemm::AttnLayer& a : hp.attn_layers) {
+    if (a.hd <= 0 && a.nkv <= 0) continue;
+    if (std::any_of(attn_sets_.begin(), attn_sets_.end(), [&](const AttnSet& s) { return s.is(a); })) continue;
+    attn_sets_.emplace_back();
+    attn_sets_.back().a = a;
+  }
 }
 // a layer's K / V rows for a context of c: c, or its ring's, the window and a prompt chunk (a chunk's first query
 // still sees its whole window while the chunk's keys are written), 16-aligned for the int8 blocks, at most c

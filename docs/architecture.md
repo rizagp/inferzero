@@ -104,9 +104,9 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             engine_inkling.h + engine_dspark.h (Inkling 2 and its DSpark drafter),
             engine_nemochonk.h (NemoChonk: its hyperparameters),
             engine_nemotron.h (Nemotron-H: its hyperparameters, Mamba-2, one mixer a layer), engine_streams.h
-            (NemoChonk's residual streams and latent experts), engine_glimmer.h (Muse Glimmer: its hyperparameters only; the shared
-            layers run it), engine_h8.h (the H8 prompt GEMMs), clrt.h (OpenCL-style calls on Level
-            Zero) + ze_min.h, xcache.h + expert_store.h + io_beat.h (MoE experts on the SSD, in RAM, GPU cache;
+            (NemoChonk's residual streams and latent experts), engine_glimmer.h and engine_gemma4.h (Muse
+            Glimmer, Gemma 4: their hyperparameters only; the shared layers run them), engine_h8.h
+            (the H8 prompt GEMMs), clrt.h (OpenCL-style calls on Level Zero) + ze_min.h, xcache.h + expert_store.h + io_beat.h (MoE experts on the SSD, in RAM, GPU cache;
             xtrace_replay.h replays a route trace through the cache; tier_free.h and xram_plan.h: the RAM tier's free
             space and its room on Windows), hc_rows.h (how Flash Next's and Qwen4's mixers are stored),
             kernel_kit.h (runz --kernel-kit: each kernel's forms timed alone), gemm_check.h + gemm_plan.h (the
@@ -190,7 +190,7 @@ setup.cmd   setup.ps1: checks, builds, downloads models, connects Pi;  build.ps1
 - `tools/ref_forward` is an independent f32 CPU implementation of the model; `runz --kl-ref` reports the KL
   divergence of the engine's next-token distributions against it (averaged over the prompt positions), and
   `--kl-decode` does the same through the token-by-token generation path.
-- `tools/make_tiny_inkling2`, `make_tiny_glimmer`, `make_tiny_nemochonk`, `make_tiny_nemotron` and
+- `tools/make_tiny_inkling2`, `make_tiny_glimmer`, `make_tiny_nemochonk`, `make_tiny_gemma4`, `make_tiny_nemotron` and
   `make_tiny_flashnext` write small models with the real files' keys and tensor names and random weights (their encoders
   and writer shared, `tools/tiny_gguf.h`): `--mats-type T` puts every matrix in one GGUF type, so each type's path is
   checked against `tools/ref_forward` without the real model.

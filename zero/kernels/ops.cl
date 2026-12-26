@@ -112,6 +112,9 @@ inline float relu2(float x) {
 #endif
   return r * r;
 }
+#ifdef FFN_GELU  // (Hparams::ffn_gelu, Gemma 4: gelu(gate) * up, GELU's tanh form)
+inline float gelu_tanh(float x) { return 0.5f * x * (1.0f + tanh(0.7978845608f * (x + 0.044715f * x * x * x))); }
+#endif
 // superblock s of row m of y = silu(gate) * up (with `fused` gr holds y already), quantized:
 // swiglu_quant's body, and moe_gateup_q's -DGU_SWQ row (decode_moe.cl). gr: the row, [gate | up] (2F) or y (F)
 inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool valid, int fused,
@@ -145,7 +148,11 @@ inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool
       for (int i = 0; i < 16; ++i) v[i] = silu(fmin(gv[i], SWI_CLAMP)) * clamp(uv[i], -SWI_CLAMP, SWI_CLAMP);
 #else
 #pragma unroll
+#ifdef FFN_GELU
+      for (int i = 0; i < 16; ++i) v[i] = gelu_tanh(gv[i]) * uv[i];
+#else
       for (int i = 0; i < 16; ++i) v[i] = silu(gv[i]) * uv[i];
+#endif
 #endif
     }
   }
@@ -254,8 +261,15 @@ __kernel void stream_write(__global float* x, __global const float* u, float16 m
 // x[m] += rmsnorm(t[m]) * w at eps: an attention's or FFN's output norm added to the residual stream
 // (Hparams::post_norms, Muse Glimmer: at its own eps, 1e-8, not the pre-norms'; zero/engine_qwen.h block_out).
 // t holds the output product, a split's sum whole there. Work-group: 256 items per row; grid (256, M).
+// -DPNA_SCALE: the sum times s, a layer's output scale (Layer::out_scale)
+#ifdef PNA_SCALE
+#define PNA_ARG , float s
+#else
+#define PNA_ARG
+#endif
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void post_norm_add(__global float* x, __global const float* t, __global const float* w, int K, float eps) {
+__kernel void post_norm_add(__global float* x, __global const float* t, __global const float* w, int K,
+                            float eps PNA_ARG) {
   const int m = get_group_id(1);
   __global const float* tr = t + (size_t)m * K;
   __global float* xr = x + (size_t)m * K;
@@ -263,7 +277,11 @@ __kernel void post_norm_add(__global float* x, __global const float* t, __global
   for (int i = get_local_id(0); i < K; i += get_local_size(0)) ss += tr[i] * tr[i];
   ss = work_group_reduce_add(ss);
   const float r = rsqrt(ss / K + eps);
+#ifdef PNA_SCALE
+  for (int i = get_local_id(0); i < K; i += get_local_size(0)) xr[i] = (xr[i] + tr[i] * r * w[i]) * s;
+#else
   for (int i = get_local_id(0); i < K; i += get_local_size(0)) xr[i] += tr[i] * r * w[i];
+#endif
 }
 // (zero/engine_outch.h: a product's missing part, row m's kept value times the weight's column)
 __kernel void outch_add(__global float* C, int ldc, int c_off, __global const float* col, __global const float* kept,

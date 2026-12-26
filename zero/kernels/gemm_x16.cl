@@ -22,6 +22,13 @@
 
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 
+// the gate's activation of the fused SwiGLU (accumulate 2): SiLU; -DFFN_GELU (Hparams::ffn_gelu, Gemma 4) GELU's
+// tanh form
+#ifdef FFN_GELU
+#define GU_ACT(g) (0.5f * (g) * (1.0f + tanh(0.7978845608f * ((g) + 0.044715f * (g) * (g) * (g)))))
+#else
+#define GU_ACT(g) ((g) / (1.0f + exp(-(g))))
+#endif
 #define SG 16
 #ifndef X16_TM
 #define X16_TM 32  // tokens per sub-group: X16_TM / 8 accumulators
@@ -189,7 +196,7 @@ __kernel void gemm_x16(__global const uint* restrict wq, __global const uint* re
         v += as_float(intel_sub_group_block_read(cp));
       } else if (accumulate == 2) {  // fused SwiGLU: C holds the gate projection, v the up projection
         const float gt = as_float(intel_sub_group_block_read(cp));
-        v *= gt / (1.0f + exp(-gt));
+        v *= GU_ACT(gt);
       }
       intel_sub_group_block_write(cp, as_uint(v));
     }
@@ -309,7 +316,7 @@ __kernel void gemm_x16(__global const uint* restrict wq, __global const uint* re
         v += as_float(intel_sub_group_block_read(cp));
       } else if (accumulate == 2) {  // fused SwiGLU: C holds the gate projection, v the up projection
         const float gt = as_float(intel_sub_group_block_read(cp));
-        v *= gt / (1.0f + exp(-gt));
+        v *= GU_ACT(gt);
       }
       intel_sub_group_block_write(cp, as_uint(v));
     }

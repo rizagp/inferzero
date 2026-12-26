@@ -165,6 +165,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   // (an iGPU's share on Linux counts the RAM available now, the model before this one unloaded: the catalog's plans
   //  (--ctx auto) and the engine's count the same figure in this load. #127)
   Engine::note_ram_available();
+  if (gguf_arch_peek(model) == "gemma4") throw std::runtime_error(Engine::kNoGemma4);  // (its chat format: not yet)
   const ServeOpts so_given = so;  // (failsafe: a split that cannot load loads on one GPU with these)
   if (so.gpus > 1) {  // (MTP, DFlash2 and copy drafting run across the GPUs on both splits)
     if (so.eo.copy_draft || (getenv("ARC_COPY_DRAFT") && atoi(getenv("ARC_COPY_DRAFT")) != 0))

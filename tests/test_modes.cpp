@@ -67,6 +67,13 @@ int main() {
   // (Nemotron-H on one pass: KL 0.0405, so never in modes 1 and 2; its class is OnePass, the table asks for two)
   for (int mode = 1; mode <= 2; ++mode)
     check(mode_form(ModeKind::NemotronH, mode).two_pass, "Nemotron-H", "one pass outside mode 0", mode, 0);
+  // (Gemma 4, new since the rules above: one pass in the fast mode only, two in the others)
+  check(mode_kind(ModeModel{false, false, false, false, true}) == ModeKind::Gemma4, "Gemma 4", "its kind", -1, 0);
+  for (int mode = 0; mode <= 2; ++mode) {
+    const ModeForm f = mode_form(ModeKind::Gemma4, mode);
+    check(f.two_pass == (mode != 0) && f.kv == KvForm::Own && mode_form(ModeKind::Gemma4, f.runs).runs == f.runs,
+          "Gemma 4", "its form", mode, 0);
+  }
   // (the model whose class asks for two passes, Qwen3 dense, is "other": no mode lowers it)
   check(accuracy_of(AccuracyModel{true}) == Accuracy::TwoPass, "Qwen3 dense", "its class", -1, 0);
   printf("test_modes: %d cases, %d failed\n%s\n", cases, fails, fails ? "FAILED" : "ALL OK");
