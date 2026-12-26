@@ -65,7 +65,7 @@
   // (precise mode with the int8 K/V cache, Qwen4 and Flash Next: ARC_FN_PRECISE=2, Qwen4's default since 2026-12-22,
   //  Flash Next's when asked for or with ARC_FN_QWEN4=1; not with ARC_FN_KV16, and kv8_precise_on not with
   //  --attn-f32 either)
-  bool kv8_hc() const { return hp.hc && fn_mode() == 2 && !fn_kv16(); }
+  bool kv8_hc() const { return mode_form().kv == gemm::KvForm::Int8Blocks && !fn_kv16(); }
   bool kv8_precise_on() const { return kv8_hc() && opt.attn_int8; }
   // int8 attention scale blocks per row: Gemma 4's rings and the precise KV8 cache use one per 64 dims; other Qwen
   // int8 caches keep one a row
@@ -507,6 +507,14 @@
       ckpts_.push_back(std::move(hsnap_));
     }
     hsnap_ = std::move(keep);
+    ckpt_count_ram();
+  }
+  // after every change of the stored checkpoints: the RAM those of all slots take
+  void ckpt_count_ram() {
+    uint64_t n = ckpt_bytes();
+    for (const auto& h : slot_host_)
+      for (const auto& c : h.ckpts) n += host_snap_bytes(c);
+    ckpt_ram_->store(n);
   }
   int ckpt_count() const { return (int)ckpts_.size(); }
   int ckpt_pos(int i) const { return ckpts_[i].pos; }
@@ -526,11 +534,13 @@
   void ckpt_drop(int i) {
     TP_MIRROR(ckpt_drop(i), TpMirror::kNone, 0);
     if (i >= 0 && i < (int)ckpts_.size()) ckpts_.erase(ckpts_.begin() + i);
+    ckpt_count_ram();
   }
   // every checkpoint past position p
   void ckpt_drop_after(int p) {
     TP_MIRROR(ckpt_drop_after(p), TpMirror::kNone, 0);
     while (!ckpts_.empty() && ckpts_.back().pos > p) ckpts_.pop_back();
+    ckpt_count_ram();
   }
   bool ckpt_restore(int i) {
     TP_MIRROR(ckpt_restore(i), TpMirror::kNone, 0);

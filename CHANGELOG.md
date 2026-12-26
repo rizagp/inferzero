@@ -1,5 +1,69 @@
 # Changelog
 
+## Unreleased
+
+- **Stopping the server keeps the open chat.** With a session cache on (the launchers' default), Ctrl+C, `docker stop`,
+  a closed console window and the Linux launcher ended the server without saving the chat it held, so the next start
+  read it all again; and with `--no-webui` `zero-server stop` and `restart` could not save it either, without a word.
+  Now every stop saves it first, within 8 seconds (4 when Windows closes the console), and says so when it could not. A
+  second Ctrl+C ends the server at once. A chat whose answer is still being written is lost, as before.
+- **NemoChonk: a saved chat is used again when the client sends back only the answer, without its reasoning.** Saving
+  dropped the one point the next turn could resume from, so after a reload the whole prompt was processed again (#283).
+- **The experts kept in RAM stop growing when RAM runs short.** Their size was planned at the start and then filled
+  while requests ran, whatever other programs had taken since: a prompt on a Linux PC went down to 0.65 GiB of free RAM
+  and ended with "out of memory". Now the free RAM is read before each further GiB: below the margin kept for the
+  system (4 GiB, or 2 with `--expert-ram-gb`) they stay at the size they have, with one line, and the rest are read
+  from the SSD. A copy into them that still runs out of memory is dropped instead of ending the program.
+- **A failed SSD read while a MoE model's experts are loaded no longer ends the start.** The load reads experts into the
+  GPU's cache and, for a model larger than it, the others into RAM; one read that failed there stopped the whole start.
+  Now the fill ends with a line that says so, what was read before stays, and the experts left are read when a request
+  needs them. The kernels' warm-up, which reads experts too, no longer ends the start either. On a model split over
+  several GPUs the warm-up goes on with zeros in place of what could not be read, so the GPUs stay in step, and a GPU
+  that had such a read empties its expert cache afterwards.
+- **A GGUF whose tensors overlap is refused with the reason**, instead of answering nonsense. llama.cpp's
+  `llama-gguf-split --merge` cuts Unsloth's MXFP8 tables short, which garbled a merged DeepSeek-V4.1-Flash-1214 (found by
+  manoreken2, #131). Load the first of the original parts: no merging is needed.
+- **The three modes (`ARC_FN_PRECISE`) come from one table** (`zero/gemm/modes.h`), the first step towards having them on
+  every model (`docs/design-three-modes.md`). No model runs differently yet. A model that has one form for all modes says
+  so at load when another one is asked for (`--mode fast` on a Qwen3.8 27B, for example).
+- **Generation with a drafter is faster on the A770 and the B580, the same text:** Qwen4 35B with DFlash2 on an A770
+  (Linux) 84 to 103 tok/s on code and 85 to 110 after a long prompt with UD-IQ2_XXS, 56 to 64 and 42 to 53 with
+  UD-IQ4_XS; on prose 50 to 62 and 44 to 55, still below generation without a drafter there. On a B580 UD-IQ2_XXS code
+  goes from 93 to 115 tok/s and prose from 64 to 81, still under plain generation there (86). A check of the drafts
+  now shares its attention and its expert routing between the rows it checks (every GPU, MTP too), and DFlash2 finds
+  its candidates on the GPU, in one int8 pass. On Alchemist and the B-series Qwen4's DFlash2 also stops drafting
+  sooner. `ARC_DFL_P=0.3` brings the longer drafts back.
+- **The server applies a GGUF's `suppress_tokens` to sampling.** Some files list tokens to keep out of the output
+  (`tokenizer.ggml.suppress_tokens`), and the list was not read. Gemma 4 12B QAT could write `<audio|>` in the middle of
+  a German word ("Flächenheiz<audio|>" for "Flächenheizungen"), with and without the drafter. The log says at the start
+  how many tokens are banned.
+- **Qwen4 on the B-series: generation 0.6-3.5 % faster without a drafter, the same text** (WitcherWanderer's
+  `ARC_HC_DEC=3`, now the default there), and prompts 0.4-1.2 % faster on a B60, B50 and B580
+  (`ARC_HC_CNORM_ILP=1`). Measured by WitcherWanderer (B70), catduckgnaf (B60, B50) and CNBFTSDE (B580, Windows).
+- **Prompts of MoE models 1-4 % faster on Alchemist and the B-series, the same text** (`ARC_W8_FAST=3`,
+  WitcherWanderer's, now the default there): Qwen4 in fast mode and models with Q4_K / Q5_K / Q2_K experts. Qwen4 on
+  Alchemist also generates 0.2-0.9 % faster (`ARC_HC_DEC=2`). Measured by lact-lab (A770, Windows).
+- **Linux: a stop while kernels compile always ends the program.** During a first start or the first one after an
+  update, the graphics driver's compiler takes over the stop signals (`docker stop`, Ctrl+C). A stop then ended the
+  server with an internal compiler error and error -11, or was lost and the server went on: 5 of 64 tries on a 245K's
+  iGPU. Now a thread of our own receives them: 0 of 64 lost, the usual exit status, no error lines. runz and split
+  models too. Windows is unchanged.
+- **Split MoE models with several expert types: the first prompt's check makes and frees no GPU memory** (#131: on four
+  B60s under Windows, Qwen4 UD-IQ4_XS and GSQ and Flash Next GSQ ended in the driver during their first prompt). The
+  check that the XMX kernel gives the DP4a one's bytes ran on a copy in GPU memory, made and freed while the other GPUs
+  worked; now both run on the layer's own buffer and are compared in RAM. Whether that was the cause is not known: no
+  four-card computer has run this version yet. The sparse attention's check (Qwen4's fast mode) moved from the first prompt to a split's load, and a card too
+  full for its buffers keeps the older kernel instead of ending the program.
+- **runz says when it could not write a file and ends with an error.** With a full disk, `--dump-logits` left an empty
+  or cut file and the run still ended with code 0, so a comparison took it for a result. Now every file runz writes
+  (`--dump-logits`, `--dump-ids`, the perplexity and KL files) is checked when it is closed, and so is its printed
+  output when that goes to a file: a line names the file, and the exit code is 1.
+- **Arc A770 and A750 on Linux: dense models are a little faster.** Qwen3.8 27B on an A770 writes 25.3 tokens a second
+  instead of 24.7, and reads a 4K prompt about 0.6 % faster, with the same answers.
+- **Arc A770 and A750: generation up to 3 % faster with Q4_K and Q5_K weights** (`ARC_GEMV_PAIR64`, lact-lab's #315, now
+  the default there). Qwen3.5 9B on an A770 under Windows writes 57.7 tokens a second instead of 56.0; Qwen4 in fast
+  mode gains 1.3-3.4 %, on Linux too. The last digits of the results change, the accuracy does not. `=0` turns it off.
+
 ## 2026-12-25: released as 2026.12.25.01
 
 - **A change in the middle of a long chat no longer reads everything again** (Andr010-lang, #239). The server keeps
