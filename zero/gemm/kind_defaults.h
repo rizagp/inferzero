@@ -283,12 +283,6 @@ struct KindEntry {
   //  the same on both. The form's KL: the laptop's emulation, 262 tokens against f32, 0.00319 against 0.00347
   //  without it)
   bool vit_xmx = false;
-  // the encoders' f16 products on 8 lanes with the split DPAS (vit_x.cl -DVX_DPASW, ARC_VIT_DPASW): off until an A770
-  // measures it
-  bool vit_dpasw = false;
-  // (their layers' products in H8 wide, one int8 pass: strategies/enc_h8.h, ARC_VIT_H8; KL-checked. Off on every kind
-  //  until measured)
-  bool vit_h8 = false;
   // (their attention on XMX, vit_x.cl vit_attn_x: zero/gemm/strategies/vit_attn.h, ARC_VIT_ATTN_XMX;
   //  VitAttnIn::kind_xmx, as above. The B-series since 2026-12-18: with the products a B60 727 -> 260 ms (#121),
   //  a B580 640 -> 226 (#123), KL at most 0.0007; slower on 8 lanes, the 140T and the A770)
@@ -310,6 +304,12 @@ struct KindEntry {
   //  ARC_MOE_LEAN=0 +0.8 % / +1.9 % (WitcherWanderer, #122), ~0 on another B70 and a B60 (#122, #121); its layouts
   //  100 / 101 keep the lean tile: Inkling GSQ IQ3_S on a B60 +5.5 % / +5.3 % with it (#121))
   bool moe_lean_q8 = false;
+  // the encoders' f16 products on 8 lanes with the split DPAS (vit_x.cl -DVX_DPASW, ARC_VIT_DPASW): off until an A770
+  // measures it
+  bool vit_dpasw = false;
+  // (their layers' products in H8 wide, one int8 pass: strategies/enc_h8.h, ARC_VIT_H8; KL-checked. Off on every kind
+  //  until measured)
+  bool vit_h8 = false;
 };
 
 // (one row a kind, in Kind's order)
