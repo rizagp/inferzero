@@ -236,6 +236,9 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_vit.cl` | `vit_qkv_norm` | Phase 3: encoders | the attention's input for `Desc::sandwich`: a norm a head, 2-D rotary positions, f16 | contributor with vision / audio models | none (new with Gemma 4's encoders) |
 | `ops_vit.cl` | `vit_geglu` | Phase 3: encoders | the gated FFN of `Desc::sandwich` | contributor with vision / audio models | none (new with Gemma 4's encoders) |
 | `ops_vit.cl` | `vit_pool_rms` | Phase 3: encoders | the mean of a token's patches and its norm (Gemma 4) | contributor with vision / audio models | none (new with Gemma 4's encoders) |
+| `ops_vit.cl` | `aud_silu` | Phase 3: encoders | the conformer's SiLU between its product's clamp ranges | contributor with vision / audio models | none (new with Gemma 4's encoders) |
+| `ops_vit.cl` | `aud_attn` | Phase 3: encoders | the conformer's attention: 12 keys back, relative positions, a soft cap | contributor with vision / audio models | none (new with Gemma 4's encoders) |
+| `ops_vit.cl` | `aud_conv` | Phase 3: encoders | the conformer's convolution module: GLU, a depthwise convolution, an RMS norm, SiLU | contributor with vision / audio models | none (new with Gemma 4's encoders) |
 | `ops_vit.cl` | `vit_ln` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`) | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_qkv_rope` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`) | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_quant_pad` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`) | contributor with vision / audio models | old default |

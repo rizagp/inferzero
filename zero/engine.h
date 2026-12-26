@@ -307,6 +307,9 @@ class Engine {
   friend class VisionGemma4;
   friend class VisionGemma4U;
   friend class AudioQwen3A;
+  friend class Gemma4AudioEncoder;
+  friend class AudioGemma4;
+  friend class AudioGemma4U;
   friend class WhisperEngine;  // (an engine without a language model, Bare)
   friend struct TpMirror;
 

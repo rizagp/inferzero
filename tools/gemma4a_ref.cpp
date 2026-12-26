@@ -1,102 +1,19 @@
-// f32 CPU reference of the Gemma 4 audio encoder of the small models (mmproj gemma4a: E2B / E4B), written from the
-// mmproj and llama.cpp's tools/mtmd/models/gemma4a.cpp + mtmd-audio.cpp (mtmd_audio_preprocessor_gemma4a): 30-second
-// clips; log-mel (semicausal padding, 320-sample periodic Hann window in a 512-point DFT, hop 160, magnitude, 128 HTK
-// mel bins, ln(max(mel, 0.001)); in double); two 3x3 stride-2 convolutions with a LayerNorm over channels and ReLU;
-// the input projection; 12 conformer blocks (half-step SiLU FFN, chunked local attention: 12 keys back including
-// itself, sinusoidal relative positions through attn_k_rel, q * 1/sqrt(D)/ln 2 * per_dim_scale, k * ln(1+e)/ln 2,
-// soft cap 50; a convolution module: GLU, causal depthwise conv of width 5, RMS norm, SiLU; a second half-step FFN;
-// the block's RMS norm), every matrix with the mmproj's input / output clamps; the output projection with its bias,
-// an RMS norm without weight and the projection into the language model. Weights are the mmproj's (BF16 / F32) as
-// f32, activations f32, sums of products in f32 FMA (8 lanes), norms in double.
-// Compares with the GPU encoder's rows that bin/vision_testz.exe writes (<clip>.g4a.bin) and writes its own rows with
-// the same header to <clip>.g4a.ref.bin (for vision_testz ARC_AUDIO_EMB and tools/ref_forward REF_EMB).
-// Lower-precision simulations (environment): REF_AW=f16 the weights rounded to f16 as the GPU stores them.
-// usage: gemma4a_ref mmproj.gguf clip   (after: vision_testz model.gguf mmproj.gguf clip)
+// f32 CPU reference of Gemma 4's audio encoders (AVX2 + OpenMP), written from the mmproj and llama.cpp's tools/mtmd
+// (gemma4a.cpp, gemma4ua.cpp, mtmd-audio.cpp):
+//   gemma4a (E2B, E4B): 30-second clips; the log-mel in double (semicausal padding, a 320-sample periodic Hann window
+//   in a 512-point DFT, hop 160, magnitude, 128 HTK bins, ln(max(mel, 0.001))); two 3x3 stride-2 convolutions with a
+//   LayerNorm over channels and ReLU; the input projection; conformer blocks (half-step SiLU FFN; causal attention over
+//   12 keys with sinusoidal relative positions through attn_k_rel, q / sqrt(D) / ln 2 * per_dim_scale,
+//   k * ln(1 + e) / ln 2, soft cap 50; a convolution module: GLU, causal depthwise conv of width 5, RMS norm, SiLU; a
+//   second half-step FFN; the block's RMS norm), every matrix with the file's input / output clamps; the output
+//   projection with its bias, an RMS norm without weight and the projection into the model.
+//   gemma4ua (12B): 640 samples, RMS normed, and the projection.
+// Compares with the GPU encoder's rows that bin/vision_testz writes (<clip>.g4a.bin); REF_VOUT=file writes its own rows
+// with the same header, for vision_testz ARC_VIS_ROWS (how far the GPU's are) and ARC_VIS_EMB (the model on them).
+// usage: gemma4a_ref mmproj.gguf clip
 #include "../src/audio.h"
-#include "../src/gguf.h"
-#include "../src/quants.h"
-#include <immintrin.h>
-#include <omp.h>
-#include <algorithm>
-#include <cfloat>
-#include <chrono>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include <vector>
+#include "ref_vit.h"
 
-using Vec = std::vector<float>;
-static const GgufFile* G = nullptr;
-static bool w16 = false;
-
-static float f16_round(float x) { return fp16_to_f32(f32_to_fp16(x)); }
-static Vec tensor(const std::string& name) {
-  const GgufTensor& t = G->get(name);
-  Vec v(t.nelements());
-  dequant_row(t.type, t.data, (int)v.size(), v.data());
-  return v;
-}
-static bool has(const std::string& name) { return G->find(name) != nullptr; }
-
-static inline float hsum(__m256 v) {
-  const __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
-  const __m128 t = _mm_add_ps(s, _mm_movehl_ps(s, s));
-  return _mm_cvtss_f32(_mm_add_ss(t, _mm_shuffle_ps(t, t, 1)));
-}
-// C[M][N] = A[M][K] W[N][K]^T (K a multiple of 8)
-static void gemm(const float* A, int M, int K, const float* W, int N, float* C) {
-#pragma omp parallel for schedule(dynamic, 4)
-  for (int n = 0; n < N; n += 2) {
-    const int nr = std::min(2, N - n);
-    for (int m = 0; m < M; ++m) {
-      const float* a = A + (size_t)m * K;
-      for (int j = 0; j < nr; ++j) {
-        const float* w = W + (size_t)(n + j) * K;
-        __m256 acc = _mm256_setzero_ps();
-        for (int k = 0; k < K; k += 8) acc = _mm256_fmadd_ps(_mm256_loadu_ps(a + k), _mm256_loadu_ps(w + k), acc);
-        C[(size_t)m * N + n + j] = hsum(acc);
-      }
-    }
-  }
-}
-
-struct Lin {
-  Vec w;
-  int in = 0, out = 0;
-  float in_lo = -FLT_MAX, in_hi = FLT_MAX, out_lo = -FLT_MAX, out_hi = FLT_MAX;
-};
-static Lin load_lin(const std::string& name) {
-  Lin l;
-  const GgufTensor& t = G->get(name + ".weight");
-  l.in = (int)t.dims[0];
-  l.out = (int)(t.nelements() / l.in);
-  l.w = tensor(name + ".weight");
-  if (w16)
-    for (float& v : l.w) v = f16_round(v);
-  if (has(name + ".input_min")) { l.in_lo = tensor(name + ".input_min")[0]; l.in_hi = tensor(name + ".input_max")[0]; }
-  if (has(name + ".output_min")) { l.out_lo = tensor(name + ".output_min")[0]; l.out_hi = tensor(name + ".output_max")[0]; }
-  return l;
-}
-static Vec apply(const Lin& l, const Vec& a, int M) {
-  Vec x = a;
-  for (float& v : x) v = std::clamp(v, l.in_lo, l.in_hi);
-  Vec y((size_t)M * l.out);
-  gemm(x.data(), M, l.in, l.w.data(), l.out, y.data());
-  for (float& v : y) v = std::clamp(v, l.out_lo, l.out_hi);
-  return y;
-}
-static void rms(float* x, size_t rows, int n, const float* w, float eps) {
-#pragma omp parallel for schedule(static)
-  for (long long r = 0; r < (long long)rows; ++r) {
-    float* v = x + r * n;
-    double ss = 0;
-    for (int i = 0; i < n; ++i) ss += (double)v[i] * v[i];
-    const double s = 1.0 / std::sqrt(ss / n + eps);
-    for (int i = 0; i < n; ++i) v[i] = (float)(v[i] * s * (w ? w[i] : 1.0f));
-  }
-}
 static float silu(float v) { return (float)(v / (1.0 + std::exp(-(double)v))); }
 
 struct Block {
@@ -176,9 +93,20 @@ static Vec conv(const Vec& in, int Ci, int T, int F, const Vec& w, const Vec& nw
       mean /= Co;
       for (double x : v) var += (x - mean) * (x - mean);
       const double r = 1.0 / std::sqrt(var / Co + 1e-6);
-      for (int co = 0; co < Co; ++co) out[((size_t)co * To + t) * Fo + f] = (float)std::max(0.0, (v[co] - mean) * r * nw[co]);
+      for (int co = 0; co < Co; ++co)
+        out[((size_t)co * To + t) * Fo + f] = (float)std::max(0.0, (v[co] - mean) * r * nw[co]);
     }
   return out;
+}
+
+// the 12B's: no layers
+static void unified(const std::string& clip, const Vec& s) {
+  const Lin p = load_lin("mm.a.input_projection");
+  const int K = p.in, N = (int)((s.size() + K - 1) / K);
+  Vec x((size_t)N * K, 0.0f);
+  std::copy(s.begin(), s.end(), x.begin());
+  rms(x.data(), N, K, nullptr, 1e-6f);
+  compare(clip, apply(p, x, N), N, p.out, ".g4a.bin");
 }
 
 int main(int argc, char** argv) {
@@ -186,17 +114,20 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   GgufFile f(argv[1]);
   G = &f;
-  w16 = getenv("REF_AW") && std::string(getenv("REF_AW")) == "f16";
   const std::string clip = argv[2];
-  if (f.get_str("clip.audio.projector_type") != "gemma4a") { zlog::eprintf("not a gemma4a mmproj\n"); return 1; }
+  const std::vector<float> s16 = audio::decode_16k_file(clip);
+  if (f.get_str("clip.audio.projector_type") == "gemma4ua") return unified(clip, s16), 0;
+  if (f.get_str("clip.audio.projector_type") != "gemma4a") { zlog::eprintf("not a Gemma 4 audio mmproj\n"); return 1; }
   const int E = (int)f.get_int("clip.audio.embedding_length", 0), L = (int)f.get_int("clip.audio.block_count", 0);
-  const int nh = (int)f.get_int("clip.audio.attention.head_count", 8), n_mel = (int)f.get_int("clip.audio.num_mel_bins", 128);
+  const int nh = (int)f.get_int("clip.audio.attention.head_count", 8);
+  const int n_mel = (int)f.get_int("clip.audio.num_mel_bins", 128);
   const int D = E / nh, R = 13, CTX = 12;
   const float eps = 1e-6f;
   const Vec c0w = tensor("a.conv1d.0.weight"), c0n = tensor("a.conv1d.0.norm.weight");
   const Vec c1w = tensor("a.conv1d.1.weight"), c1n = tensor("a.conv1d.1.norm.weight");
   const int C0 = (int)f.get("a.conv1d.0.weight").dims[3], C1 = (int)f.get("a.conv1d.1.weight").dims[3];
-  const Lin inp = load_lin("a.input_projection"), outp = load_lin("a.pre_encode.out"), mmp = load_lin("mm.a.input_projection");
+  const Lin inp = load_lin("a.input_projection"), outp = load_lin("a.pre_encode.out");
+  const Lin mmp = load_lin("mm.a.input_projection");
   const Vec outb = tensor("a.pre_encode.out.bias");
   // sinusoidal relative positions 12 .. 0 (rows 0 .. 12), as llama.cpp's pos_emb
   Vec pe((size_t)R * E);
@@ -238,7 +169,6 @@ int main(int argc, char** argv) {
     const Lin kr = load_lin(p + "attn_k_rel");  // the projected positions [13][E]
     b.kr = apply(kr, pe, R);
   }
-  const std::vector<float> s16 = audio::decode_16k_file(clip);
   Vec ref;
   int n_tok = 0;
   const size_t chunk = 30 * 16000;
@@ -268,7 +198,8 @@ int main(int argc, char** argv) {
         Vec h = x;
         rms(h.data(), N, E, b.attn_pre.data(), eps);
         const Vec q = apply(b.q, h, N), k = apply(b.k, h, N), v = apply(b.v, h, N);
-        const float qs = (1.0f / std::sqrt((float)D)) / std::log(2.0f), ks = std::log(1.0f + std::exp(1.0f)) / std::log(2.0f);
+        const float qs = (1.0f / std::sqrt((float)D)) / std::log(2.0f);
+        const float ks = std::log(1.0f + std::exp(1.0f)) / std::log(2.0f);
         Vec o((size_t)N * E);
 #pragma omp parallel for
         for (int t = 0; t < N; ++t)
@@ -332,40 +263,8 @@ int main(int argc, char** argv) {
     ref.insert(ref.end(), z.begin(), z.end());
     n_tok += N;
   }
-  const int n_out = mmp.out;
-  zlog::eprintf("f32 reference: %.1f s audio -> %d tokens in %.1f s (%d threads)%s\n", s16.size() / 16000.0, n_tok,
-          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), omp_get_max_threads(),
-          w16 ? ", weights rounded to f16" : "");
-  FILE* fg = fopen((clip + ".g4a.bin").c_str(), "rb");
-  int hg[3] = {0, 0, 0};
-  if (!fg || fread(hg, 4, 3, fg) != 3 || hg[0] != n_tok || hg[1] != n_out) {
-    zlog::eprintf("no matching %s.g4a.bin (run vision_testz first)\n", clip.c_str());
-    return 1;
-  }
-  Vec gpu(ref.size());
-  if (fread(gpu.data(), 4, gpu.size(), fg) != gpu.size()) return 1;
-  fclose(fg);
-  FILE* fo = fopen((clip + (getenv("REF_AOUT") ? getenv("REF_AOUT") : ".g4a.ref.bin")).c_str(), "wb");
-  fwrite(hg, 4, 3, fo);
-  fwrite(ref.data(), 4, ref.size(), fo);
-  fclose(fo);
-  double cmin = 1, csum = 0, rsum = 0, rmax = 0;
-  for (int m = 0; m < n_tok; ++m) {
-    double dot = 0, na = 0, nb = 0, dd = 0;
-    for (int e = 0; e < n_out; ++e) {
-      const double a = ref[(size_t)m * n_out + e], g = gpu[(size_t)m * n_out + e];
-      dot += a * g;
-      na += a * a;
-      nb += g * g;
-      dd += (a - g) * (a - g);
-    }
-    const double c = dot / std::sqrt(na * nb), r = std::sqrt(dd / na);
-    cmin = std::min(cmin, c);
-    csum += c;
-    rsum += r;
-    rmax = std::max(rmax, r);
-  }
-  printf("%d tokens vs GPU: cosine min %.6f mean %.6f; relative error mean %.3f %% max %.3f %%\n", n_tok, cmin,
-         csum / n_tok, rsum / n_tok * 100, rmax * 100);
+  printf("f32 reference: %.1f s of audio, %d tokens in %.1f s\n", s16.size() / 16000.0, n_tok,
+         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  compare(clip, ref, n_tok, mmp.out, ".g4a.bin");
   return 0;
 }

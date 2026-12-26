@@ -58,29 +58,38 @@ __kernel void vit_ln(__global const float* x, int E, __global const float* w, __
 // ---- a layer with RMS norms before and after each block (zero/encoder.h Desc::sandwich: Gemma 4's encoders), whose
 // products clamp their input and output to ranges of the file's (+-FLT_MAX: none)
 
-// A block's end and the next one's start: x[m] += rms(clamp(y[m], lo, hi)) * post (-DRMS_RES), then
-// out[m] = clamp(rms(x[m]) * w, nlo, nhi) (-DRMS_NEXT). A work-group a row, each item every 256th value. -DVE: the
-// width. grid (256, M_valid), local (256, 1).
-#if defined(RMS_RES) || defined(RMS_NEXT)
+// A block's end and the next one's start: x[m] += rms(clamp(y[m], lo, hi)) * post (-DRMS_RES; -DRMS_PLAIN: x[m] +=
+// clamp(y[m], lo, hi)), x[m] = rms(x[m]) * end (-DRMS_END), then out[m] = clamp(rms(x[m]) * w, nlo, nhi) (-DRMS_NEXT).
+// A work-group a row, each item every 256th value. -DVE: the width. grid (256, M_valid), local (256, 1).
+#if defined(RMS_RES) || defined(RMS_NEXT) || defined(AUD_CONV)
 inline float vit_rms(const float* v, int n, float eps) {
   float s = 0.0f;
   for (int j = 0; j < n; ++j) s += v[j] * v[j];
   return rsqrt(work_group_reduce_add(s) / VE + eps);
 }
 __kernel void vit_rms_step(__global float* x, __global const float* y, __global const float* post, float lo, float hi,
-                           __global const float* w, float nlo, float nhi, float eps, __global float* out) {
+                           __global const float* w, float nlo, float nhi, float eps, __global float* out,
+                           __global const float* end) {
   const int l = get_local_id(0), nv = (VE - l + 255) / 256;  // (nv: this item's values)
   const size_t o = (size_t)get_group_id(1) * VE + l;
   float v[(VE + 255) / 256];
 #ifdef RMS_RES
   for (int j = 0; j < nv; ++j) v[j] = clamp(y[o + 256 * j], lo, hi);
+#ifdef RMS_PLAIN
+  for (int j = 0; j < nv; ++j) v[j] += x[o + 256 * j];
+#else
   const float r = vit_rms(v, nv, eps);
-  for (int j = 0; j < nv; ++j) {
-    v[j] = x[o + 256 * j] + v[j] * r * post[l + 256 * j];
-    x[o + 256 * j] = v[j];
-  }
+  for (int j = 0; j < nv; ++j) v[j] = x[o + 256 * j] + v[j] * r * post[l + 256 * j];
+#endif
 #else
   for (int j = 0; j < nv; ++j) v[j] = x[o + 256 * j];
+#endif
+#ifdef RMS_END
+  const float re = vit_rms(v, nv, eps);
+  for (int j = 0; j < nv; ++j) v[j] *= re * end[l + 256 * j];
+#endif
+#if defined(RMS_RES) || defined(RMS_END)
+  for (int j = 0; j < nv; ++j) x[o + 256 * j] = v[j];
 #endif
 #ifdef RMS_NEXT
   const float rn = vit_rms(v, nv, eps);
@@ -141,6 +150,70 @@ __kernel void vit_geglu(__global const float* h, int F, float8 cl, __global floa
   const float a = 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g)));
   out[(size_t)m * F + n] = clamp(a * u, cl.s4, cl.s5);
 }
+
+// ---- the conformer of Gemma 4's audio encoder (zero/audio_gemma4.h)
+
+// x[m][n] = clamp(silu(clamp(x[m][n], lo, hi)), nlo, nhi): the up product's output range, the down one's input range.
+// grid (F, M_valid).
+__kernel void aud_silu(__global float* x, float lo, float hi, float nlo, float nhi) {
+  const size_t i = get_global_id(1) * get_global_size(0) + get_global_id(0);
+  const float v = clamp(x[i], lo, hi);
+  x[i] = clamp(v / (1.0f + exp(-v)), nlo, nhi);
+}
+
+// Causal attention over the last AW rows with relative positions: query t and key t - w score
+// q . (k * ks + rel[AW - w]) with q scaled by qs * pds (a scale a dim), soft-capped (cap * tanh(s / cap)), softmax.
+// h[m] = [q | k | v] (3E, E = nh * AD), each clamped to its product's output range (cl: q lo, hi, k lo, hi, v lo, hi),
+// the output to the next product's input range (cl.s6, s7). rel [AW + 1][E]. A sub-group a (head, query): lane l holds
+// the dims l + 16 j. grid (nh * 16, M_valid), local (16, 1).
+#ifdef AW
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void aud_attn(__global const float* qkv, int nh, __global const float* rel, __global const float* pds,
+                       float qs, float ks, float cap, float8 cl, __global float* out) {
+  const int l = get_sub_group_local_id(), h = get_global_id(0) / 16, t = get_global_id(1), E = nh * AD;
+  const int o = h * AD + l, nw = min(AW, t + 1);
+  __global const float* row = qkv + (size_t)t * 3 * E + o;
+  float q[AD / 16], sc[AW], mx = -INFINITY, den = 0.0f;
+  for (int j = 0; j < AD / 16; ++j) q[j] = clamp(row[16 * j], cl.s0, cl.s1) * qs * pds[l + 16 * j];
+  for (int w = 0; w < nw; ++w) {
+    __global const float *k = row - (size_t)w * 3 * E + E, *r = rel + (AW - w) * E + o;
+    float s = 0.0f;
+    for (int j = 0; j < AD / 16; ++j) s += q[j] * (clamp(k[16 * j], cl.s2, cl.s3) * ks + r[16 * j]);
+    sc[w] = cap * tanh(sub_group_reduce_add(s) / cap);
+    mx = fmax(mx, sc[w]);
+  }
+  for (int w = 0; w < nw; ++w) den += sc[w] = exp(sc[w] - mx);
+  for (int j = 0; j < AD / 16; ++j) {
+    float a = 0.0f;
+    for (int w = 0; w < nw; ++w) a += sc[w] * clamp((row - (size_t)w * 3 * E + 2 * E)[16 * j], cl.s4, cl.s5);
+    out[(size_t)t * E + o + 16 * j] = clamp(a / den, cl.s6, cl.s7);
+  }
+}
+#endif
+
+// The convolution module between its two products: GLU a * sigmoid(b) of h[m] = [a | b] (2 VE, clamped to lo, hi), a
+// causal depthwise convolution over the last AUD_CONV rows (dw [VE][AUD_CONV], the last weight for the row itself), an
+// RMS norm times w, SiLU, clamped to the next product's range. grid (256, M_valid), local (256, 1).
+#ifdef AUD_CONV
+__kernel void aud_conv(__global const float* h, __global const float* dw, float lo, float hi, __global const float* w,
+                       float nlo, float nhi, float eps, __global float* out) {
+  const int l = get_local_id(0), t = get_group_id(1), nv = (VE - l + 255) / 256;
+  float v[(VE + 255) / 256];
+  for (int j = 0; j < nv; ++j) {
+    const int c = l + 256 * j;
+    v[j] = 0.0f;
+    for (int i = max(0, AUD_CONV - 1 - t); i < AUD_CONV; ++i) {
+      __global const float* r = h + (size_t)(t - (AUD_CONV - 1) + i) * 2 * VE + c;
+      v[j] += dw[c * AUD_CONV + i] * (clamp(r[0], lo, hi) / (1.0f + exp(-clamp(r[VE], lo, hi))));
+    }
+  }
+  const float s = vit_rms(v, nv, eps);
+  for (int j = 0; j < nv; ++j) {
+    const float a = v[j] * s * w[l + 256 * j];
+    out[(size_t)t * VE + l + 256 * j] = clamp(a / (1.0f + exp(-a)), nlo, nhi);
+  }
+}
+#endif
 
 // A token's row from the K x K patches it covers (row-major patches, px a row): their mean times scale, then
 // (v - bias) * std (-DPOOL_STD), then the RMS norm without weights. -DVE: the width. grid (256, n_tok), local (256, 1).

@@ -24,10 +24,12 @@
 //        vision_testz model.gguf mmproj.gguf clip.(wav|mp3|...)
 // An Inkling 2 mmproj: the encoder, its files for tools/inkling2v_ref; ARC_VIS_LM with Inkling 2 itself: inkling_main.
 // A Muse Glimmer mmproj: the encoder, its files for tools/glimmer_vit_ref (glimmer_main).
-// A Gemma 4 mmproj: the encoder, its files for tools/gemma4v_ref; ARC_VIS_LM the model too (gemma4_main).
+// A Gemma 4 mmproj: the encoder, its files for tools/gemma4v_ref; ARC_VIS_LM the model too (gemma4_main). A clip: the
+// same for its audio encoder and tools/gemma4a_ref, <clip>.g4a.bin (gemma4_audio_main).
 #include "engine.h"
 #include "mgpu/engine_pp.h"
 #include "mgpu/engine_tp.h"
+#include "audio_gemma4.h"
 #include "audio_qwen3a.h"
 #include "vision_gemma4.h"
 #include "vision_glimmer.h"
@@ -50,8 +52,8 @@ static std::chrono::steady_clock::time_point g_prompt_t0 = std::chrono::steady_c
 static double ms_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
-// The encoder's rows as one hash: a split, another build or a switch with equal rows prints the same. ARC_VIS_ROWS=file:
-// how far they are from that file's (an f32 reference's REF_VOUT, or another run's .g4v.bin)
+// The encoder's rows as one hash: a split, another build or a switch with equal rows prints the same.
+// ARC_VIS_ROWS=file: how far they are from that file's (an f32 reference's REF_VOUT, or another run's .g4v.bin)
 static void print_rows_hash(const std::vector<float>& emb) {
   uint64_t fnv = 1469598103934665603ull;
   for (size_t i = 0; i < emb.size() * 4; ++i) fnv = (fnv ^ ((const uint8_t*)emb.data())[i]) * 1099511628211ull;
@@ -619,6 +621,18 @@ static int inkling_main(Engine& eng, const char* mmproj, const ImageRGB& im, con
   return 0;
 }
 
+// ARC_VIS_EMB=file: the model reads that file's rows (a reference's REF_VOUT) in place of the encoder's
+static void other_rows(std::vector<float>& rows, int n_tok, int n_out) {
+  const char* ef = getenv("ARC_VIS_EMB");
+  if (!ef) return;
+  FILE* f = fopen(ef, "rb");
+  int hd[3] = {0, 0, 0};
+  const bool ok = f && fread(hd, 4, 3, f) == 3 && hd[0] == n_tok && hd[1] == n_out &&
+                  fread(rows.data(), 4, rows.size(), f) == rows.size();
+  if (f) fclose(f);
+  if (!ok) throw std::runtime_error("ARC_VIS_EMB: not this picture's or clip's embeddings");
+}
+
 // A Gemma 4 mmproj (gemma4v, gemma4uv): the encoder, timed, its files for tools/gemma4v_ref (any model that loads will
 // do); with ARC_VIS_LM or --compare and its model the answer too, the rows as the server feeds them: joined, or in
 // pieces of a chunk for E2B / E4B. ARC_VIS_EMB=file: gemma4v_ref's REF_VOUT rows in place of the encoder's
@@ -646,14 +660,7 @@ static int gemma4_main(Engine& eng, const char* mmproj, const ImageRGB& im, cons
   if (eng.media_joined() && n_tok > eng.max_chunk)
     throw std::runtime_error("the picture's " + std::to_string(n_tok) + " tokens do not fit one prompt chunk of " +
                              std::to_string(eng.max_chunk));
-  if (const char* ef = getenv("ARC_VIS_EMB")) {
-    FILE* f = fopen(ef, "rb");
-    int hd[3] = {0, 0, 0};
-    const bool ok = f && fread(hd, 4, 3, f) == 3 && hd[0] == n_tok && hd[1] == vis.n_out &&
-                    fread(rows.data(), 4, rows.size(), f) == rows.size();
-    if (f) fclose(f);
-    if (!ok) throw std::runtime_error("ARC_VIS_EMB: not this image's embeddings");
-  }
+  other_rows(rows, n_tok, vis.n_out);
   const Tokenizer tok(eng.gguf());
   const std::vector<int> pre = tok.encode("<bos><|turn>user\n<|image>", true);
   const std::vector<int> post = tok.encode("<image|>" + g_ask + ".<turn|>\n<|turn>model\n", true);
@@ -678,7 +685,46 @@ static int gemma4_main(Engine& eng, const char* mmproj, const ImageRGB& im, cons
   return 0;
 }
 
+static int gemma4_audio_main(Engine& eng, const char* mmproj, const std::string& clip) {
+  std::unique_ptr<Gemma4AudioEncoder> enc;
+  if (AudioGemma4U::usable(GgufFile(mmproj))) enc = std::make_unique<AudioGemma4U>(mmproj, eng);
+  else enc = std::make_unique<AudioGemma4>(mmproj, eng);
+  const std::vector<float> s16 = audio::decode_16k_file(clip);
+  int n_tok = 0;
+  std::vector<float> rows = enc->encode(s16, n_tok);
+  eng.profile = getenv("ARC_PROF") != nullptr;
+  rows = enc->encode(s16, n_tok);  // (the second run: kernels built)
+  if ((size_t)n_tok != enc->token_count(s16.size())) throw std::runtime_error("token_count is not the rows' count");
+  printf("audio %.1f s -> %d tokens, GPU encoder %.1f ms\n", s16.size() / 16000.0, n_tok, enc->encode_ms);
+  print_rows_hash(rows);
+  if (eng.profile) print_profile(eng);
+  eng.profile = false;
+  const int n_out = enc->out_dim(), hd[3] = {n_tok, n_out, 0};
+  FILE* fo = fopen((clip + ".g4a.bin").c_str(), "wb");
+  if (!fo) throw std::runtime_error("cannot write " + clip + ".g4a.bin");
+  fwrite(hd, 4, 3, fo);
+  fwrite(rows.data(), 4, rows.size(), fo);
+  fclose(fo);
+  const char* lm = getenv("ARC_VIS_LM");
+  if (!lm) return 0;
+  if (eng.hp.arch != "gemma4" || n_out != eng.hp.n_embd)
+    throw std::runtime_error("ARC_VIS_LM: not this projector's model");
+  other_rows(rows, n_tok, n_out);
+  const Tokenizer tok(eng.gguf());
+  const std::vector<int> pre = tok.encode("<bos><|turn>user\n<|audio>", true);
+  const std::vector<int> post = tok.encode("<audio|>" + g_ask + ".<turn|>\n<|turn>model\n", true);
+  g_prompt_t0 = std::chrono::steady_clock::now();
+  eng.forward(pre.data(), (int)pre.size());
+  for (int o = 0; o < n_tok; o += eng.max_chunk)  // (a clip's rows are read in order, as text: no joined span)
+    eng.forward_embd(&rows[(size_t)o * n_out], std::min(eng.max_chunk, n_tok - o), false);
+  const std::vector<float> l = eng.forward(post.data(), (int)post.size());
+  lm_steps(eng, tok, l, lm);
+  return 0;
+}
+
 static int audio_main(Engine& eng, const char* mmproj, const std::string& clip) {
+  if (AudioGemma4::usable(GgufFile(mmproj)) || AudioGemma4U::usable(GgufFile(mmproj)))
+    return gemma4_audio_main(eng, mmproj, clip);
   AudioQwen3A enc(mmproj, eng);
   const std::vector<float> s16 = audio::decode_16k_file(clip);
   int n_tok = 0;
@@ -699,7 +745,7 @@ static void check_pair(const GgufFile& model, const GgufFile& proj, bool audio) 
   const std::string image = proj.get_str("clip.vision.projector_type", proj.get_str("clip.projector_type", ""));
   const std::string sound = proj.get_str("clip.audio.projector_type", proj.get_str("clip.projector_type", ""));
   const bool qwen = arch.rfind("qwen", 0) == 0;
-  if (audio ? qwen && sound == "qwen3a"
+  if (audio ? (qwen && sound == "qwen3a") || AudioGemma4::usable(proj) || AudioGemma4U::usable(proj)
             : (qwen && VisionQwen3VL::usable(proj)) ||
                   VisionInkling2::usable(proj) ||  // (Inkling's and Glimmer's encoders with any model that loads)
                   VisionGlimmer::usable(proj) || VisionGemma4::usable(proj) || VisionGemma4U::usable(proj))
@@ -710,7 +756,7 @@ static void check_pair(const GgufFile& model, const GgufFile& proj, bool audio) 
                            "\". It takes, for images: Qwen3.5, 3.6, 3.8, Qwen4 and "
                            "Flash Next with their qwen3vl_merger one; an inkling2v, gemma4v or gemma4uv one with any "
                            "model; for audio: "
-                           "Qwen3-ASR with qwen3a");
+                           "Qwen3-ASR with qwen3a; a gemma4a or gemma4ua one with any model");
 }
 
 int main(int argc, char** argv) {

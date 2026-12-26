@@ -287,8 +287,8 @@ inline std::vector<uint8_t> read_rgb(const std::string& img, int& W, int& H) {
   W = d[0], H = d[1];
   return px;
 }
-// the reference's embeddings [M][n_out]: written to REF_VOUT, and compared with <image>.g4v.bin
-inline void compare(const std::string& img, const Vec& ref, int M, int n_out) {
+// the reference's embeddings [M][n_out]: written to REF_VOUT, and compared with <image>.g4v.bin (a clip's: .g4a.bin)
+inline void compare(const std::string& img, const Vec& ref, int M, int n_out, const char* ext = ".g4v.bin") {
   if (const char* vo = getenv("REF_VOUT")) {
     FILE* fo = fopen(vo, "wb");
     if (!fo) throw std::runtime_error("cannot write REF_VOUT");
@@ -298,10 +298,10 @@ inline void compare(const std::string& img, const Vec& ref, int M, int n_out) {
     fclose(fo);
   }
   // against the GPU encoder's output
-  FILE* fg = fopen((img + ".g4v.bin").c_str(), "rb");
+  FILE* fg = fopen((img + ext).c_str(), "rb");
   int hg[3] = {0, 0, 0};
   if (!fg || fread(hg, 4, 3, fg) != 3 || hg[0] != M || hg[1] != n_out) {
-    zlog::eprintf("no matching %s.g4v.bin to compare with\n", img.c_str());
+    zlog::eprintf("no matching %s%s to compare with\n", img.c_str(), ext);
     return;
   }
   Vec gpu(ref.size());

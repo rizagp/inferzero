@@ -119,9 +119,19 @@ and a one-row product waits for memory, not for arithmetic. The file is found ne
 (`Encoder::Desc::sandwich`: a norm on both sides of each block, a gated FFN, the small models' clamp ranges): q, k and v
 one product, gate and up one, and a block's output norm in one launch with the next block's input norm. That is 9
 launches a layer (10 with clamp ranges; a product on XMX or in H8 adds one that packs its rows), against 15 to 17 in
-the old code. The 12B's has no layers and now runs on the GPU too, 8 launches a picture; it was on the CPU. In the text model an image's rows see each other in the
-sliding-window layers (not on E2B and E4B), so such a picture goes in as one pass (`forward_embd`, `joined`) through
-`attn_q8`, or the shared float attention in precise mode. `tools/gemma4v_ref.cpp` is the f32 reference of both.
+the old code. The 12B's has no layers and now runs on the GPU too, 8 launches a picture; it was on the CPU. In the
+text model an image's rows see each other in the sliding-window layers (not on E2B and E4B), so such a picture goes in
+as one pass (`forward_embd`, `joined`) through `attn_q8`, or the shared float attention in precise mode.
+`tools/gemma4v_ref.cpp` is the f32 reference of both.
+
+**Audio** (step 11's second part, branch `feat/gemma4-audio`, untested on a GPU): `zero/audio_gemma4.h`, the conformer
+of E2B and E4B and the 12B's single product, both on the GPU (the 12B's was on the CPU). The matrix products, their
+clamp ranges and the norm steps are the shared encoder's, so f16 DPAS and H8 wide (`ARC_VIT_H8`) reach them as they
+reach the pictures. Three kernels are its own: the SiLU with its ranges, the attention over 12 keys and the convolution
+module between its two products. A layer is 16 launches (one more a product on XMX, for its packed rows), against about
+31 in the old code; the products alone are 8. The attention is not on DPAS: 12 keys a row are about 1 % of the layer's
+multiplications. The log-mel and the two first convolutions stay on the CPU, their loops now in AVX2's reach. A clip's
+rows are read in order, as text. `tools/gemma4a_ref.cpp` is the f32 reference of both.
 
 **The encoders' products in H8 wide** (`ARC_VIT_H8`, `zero/gemm/strategies/enc_h8.h`): a third form beside the f16 one
 and its DPAS form, for the layers of every image encoder, not Gemma's alone. The weights are rotated and rounded to int8

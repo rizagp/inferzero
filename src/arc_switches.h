@@ -459,6 +459,7 @@ inline constexpr std::string_view kArcSwitches[] = {
     "ARC_VIS_LM_FORCE",
     "ARC_VIS_LM_REF",
     "ARC_VIS_LOGITS",
+    "ARC_VIS_ROWS",
     "ARC_VIS_STATE",
     "ARC_VIS_STEPS",
     "ARC_VIS_TEXT",

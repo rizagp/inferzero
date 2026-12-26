@@ -149,11 +149,21 @@ class Encoder {
       rms_step(t_, l.post2, l.down.out[0], next ? next->ln1w : nullptr, next ? next->qkv.in : Clip(), N);
     }
   }
-  // x_ += rms(y in c) * post, then hn_ = rms(x_) * w in nc; y or w nullptr: without that half
-  void rms_step(cl_mem y, cl_mem post, const Clip& c, cl_mem w, const Clip& nc, int n) {
+  // x_ += rms(y in c) * post (post nullptr: x_ += y in c), x_ = rms(x_) * end, then hn_ = rms(x_) * w in nc; y, end or
+  // w nullptr: without that part
+  void rms_step(cl_mem y, cl_mem post, const Clip& c, cl_mem w, const Clip& nc, int n, cl_mem end = nullptr) {
     cl_kernel k = kern("vit_rms_step", "-DVE=" + std::to_string(n_embd) + (y ? " -DRMS_RES" : "") +
+                                           (y && !post ? " -DRMS_PLAIN" : "") + (end ? " -DRMS_END" : "") +
                                            (w ? " -DRMS_NEXT" : ""));
-    set_args(k, 0, x_, y ? y : x_, y ? post : x_, c.lo, c.hi, w ? w : x_, nc.lo, nc.hi, eps, hn_);
+    set_args(k, 0, x_, y ? y : x_, post ? post : x_, c.lo, c.hi, w ? w : x_, nc.lo, nc.hi, eps, hn_, end ? end : x_);
+    size_t g[2] = {256, (size_t)n}, lw[2] = {256, 1};
+    e_.run(d_.ln, k, 2, g, lw);
+  }
+  // out = rms(x) * w, rows of E values
+  void rms_rows(cl_mem x, cl_mem w, int E, cl_mem out, int n) {
+    cl_kernel k = kern("vit_rms_step", "-DVE=" + std::to_string(E) + " -DRMS_NEXT");
+    const Clip c;
+    set_args(k, 0, x, x, x, c.lo, c.hi, w, c.lo, c.hi, eps, out, x);
     size_t g[2] = {256, (size_t)n}, lw[2] = {256, 1};
     e_.run(d_.ln, k, 2, g, lw);
   }
@@ -330,42 +340,51 @@ class Encoder {
                                "'s matrices do not have the shapes its header gives");
   }
 
-  // the same for Desc::sandwich
+  // a product's range in the file ("<n>.input_min" ...), none given: none
+  Clip range(const std::string& n, const std::string& which) const {
+    Clip c;
+    if (f_.find(n + "." + which + "_min")) c.lo = host(n + "." + which + "_min")[0];
+    if (f_.find(n + "." + which + "_max")) c.hi = host(n + "." + which + "_max")[0];
+    return c;
+  }
+  // the matrices <p><n>.weight of ns (at most 3), N x K each in the file, one under the other as one product: rows of
+  // Kp values, Np rows each
+  FW stacked(const std::string& p, std::initializer_list<const char*> ns, int N, int K, int Np, int Kp) {
+    std::vector<float> all;
+    Clip in, out[3];
+    int i = 0;
+    for (const char* n : ns) {
+      const std::vector<float> v = host(p + n + ".weight");
+      if (v.size() != (size_t)N * K)
+        throw std::runtime_error("mmproj: " + p + n + " is not " + std::to_string(N) + " x " + std::to_string(K));
+      const Clip c = range(p + n, "input");
+      if (i && (c.lo != in.lo || c.hi != in.hi))
+        throw std::runtime_error("mmproj: " + p + n + "'s input range is not the one before it");
+      in = c, out[i++] = range(p + n, "output");
+      const std::vector<float> q = padded(v, N, K, Np, Kp);
+      all.insert(all.end(), q.begin(), q.end());
+    }
+    FW w = layer_fw(all, i * Np, Kp, false);
+    w.in = in;
+    std::copy_n(out, 3, w.out);
+    return w;
+  }
+  // a tensor of w values, times s
+  cl_mem vec(const std::string& n, int w, float s = 1.0f) {
+    std::vector<float> v = host(n);
+    if ((int)v.size() != w) throw std::runtime_error("mmproj: " + n + " is not " + std::to_string(w) + " long");
+    if (s != 1.0f)
+      for (float& a : v) a *= s;
+    return f32(v);
+  }
+  // load_layer for Desc::sandwich
   void load_sandwich(const std::string& root, int il) {
     pad_ffn();
-    const std::string p = root + ".blk." + std::to_string(il) + ".", err = "mmproj: " + std::string(d_.who) +
-                          ": layer " + std::to_string(il);
+    const std::string p = root + ".blk." + std::to_string(il) + ".";
     Layer& l = L_.emplace_back();  // (in the list at once: a load that fails here drops it too)
-    auto range = [&](const std::string& n, const char* which) {
-      Clip c;
-      if (f_.find(p + n + "." + which + "_min")) c.lo = host(p + n + "." + which + "_min")[0];
-      if (f_.find(p + n + "." + which + "_max")) c.hi = host(p + n + "." + which + "_max")[0];
-      return c;
-    };
-    // the matrices of ns, N x K each in the file, one under the other in rows of Kp values, Np rows each
+    auto norm = [&](const char* n, int w) { return vec(p + n + ".weight", w); };
     auto stack = [&](std::initializer_list<const char*> ns, int N, int K, int Np, int Kp) {
-      std::vector<float> all;
-      Clip in, out[3];
-      int i = 0;
-      for (const char* n : ns) {
-        const std::vector<float> v = host(p + n + ".weight");
-        if (v.size() != (size_t)N * K) throw std::runtime_error(err + "'s " + n + " is not " + std::to_string(N) +
-                                                                " x " + std::to_string(K));
-        const Clip c = range(n, "input");
-        if (i && (c.lo != in.lo || c.hi != in.hi)) throw std::runtime_error(err + " has differing input ranges");
-        in = c, out[i++] = range(n, "output");
-        const std::vector<float> q = padded(v, N, K, Np, Kp);
-        all.insert(all.end(), q.begin(), q.end());
-      }
-      FW w = layer_fw(all, i * Np, Kp, false);
-      w.in = in;
-      std::copy_n(out, 3, w.out);
-      return w;
-    };
-    auto norm = [&](const char* n, int w) {
-      const std::vector<float> v = host(p + n + ".weight");
-      if ((int)v.size() != w) throw std::runtime_error(err + "'s " + n + " is not " + std::to_string(w) + " wide");
-      return f32(v);
+      return stacked(p, ns, N, K, Np, Kp);
     };
     const int E = n_embd, hd = E / n_head;
     l.ln1w = norm("ln1", E);
@@ -428,7 +447,7 @@ class Encoder {
                                               e_.gemm_path_name(w.q8.gemm_qtype) + ")"
                                         : e_.f16_path_name(kind_xmx());
       zlog::eprintf("inferzero: %s: %s%s\n", d_.who, path.c_str(),
-                    !L_.empty() && L_[0].down.h8 ? ", the layers' products in H8 wide (ARC_VIT_H8)" : "");
+                    h8_wide() ? ", the layers' products in H8 wide (ARC_VIT_H8)" : "");
     }
     if (w.q8.raw) return gemm_int8(A, lda, w, C, ldc, c_off, acc, M, n);
     gemm::F16In a;
