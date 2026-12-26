@@ -59,12 +59,12 @@ B580 and an A770, prose and code: mode 0 KL 0.021-0.028 and 94.8-95.5 %; mode 1 
 | Inkling 2 | today's form (97.8-98.5 %) | new: the one-scale tile for its experts | today's form where it reads 98 %, else no H8 |
 | Qwen3 dense (text) | measure: one int8 pass (72 tokens: KL 0.0064 prompt, 0.0093 decode; a 2K prompt 901 -> 1,376 tok/s) | the same | today's form (two passes) |
 | Spark-X | with its merge, from its own measurements | the same | the same |
-| Glimmer, Gemma 4, DeepSeek | today's form | after the ones above | today's form |
+| Glimmer, DeepSeek | today's form | after the ones above | today's form |
 
 What is known of the rows:
 - **One scale a column and a token** (`ARC_MOE_ONE`) runs in Qwen4 only. There, with its large dense products in two
   planes, a B580's 4K prompt went 1,650 -> 2,860 tok/s in the default mode. The kernels take any model's experts of 512
-  rows; Inkling 2, Gemma 4 and Flash Next's 768 rows are refused today.
+  rows; Inkling 2 and Flash Next's 768 rows are refused today.
 - **Nemotron-H on a single int8 pass** reads KL 0.0405 and 92.2 % on 480 tokens of code: dropped then, mode 0's
   candidate now. For mode 2 its two passes have to get cheaper, not fewer. int8 attention
   alone gave 0.0056-0.0099 and 96.9-98.9 %, for 1-3 % more prompt speed.
@@ -108,6 +108,20 @@ Qwen4 UD-IQ4_XS at 2,048 positions; the speeds are 4K code prompts of 2026-12-24
 | f16 cache, the same | 0.0069, 98.1 % | 0.0119, 97.1 % | B580 | 2,714-2,723 (the default 2,862-2,864) | the same |
 | fast | 0.0215, 94.8 % | 0.0278, 95.2 % | A770 | - | 0 |
 | fast, q and K rotated | 0.0228, 93.6 % | - | A770 | - | none: less exact, no faster there |
+
+The Arc 140T / 130T and the 80 Q4_K up projections of Qwen4 UD-IQ2_XXS's mixers (2026-12-26), which load there as Q8_0
+since f32 rows lost that GPU (#127). Precise mode with the 140T's defaults, run on an A770. "Forced": against the f32
+reference made to take that run's own expert choices, which leaves the values' error alone:
+
+| The 80 matrices | Code, 2,048 | Code, 480 | Expert choices that differ, 480 | Forced, 480 |
+|---|---|---|---|---|
+| the file's exact steps (Q4S rows; what other cards load) | 0.00503, 98.2 % | 0.00438, 98.9 % | 36 of 19,200 | 0.00000, 100 % |
+| Q8_0, the scale from a block's largest value (the 140T's form) | 0.00933, 97.7 % | 0.01356, 96.2 % | 1,150 | 0.00015, 100 % |
+| Q8_0, the scale fitted to the block's steps | 0.00933, 97.2 % | 0.01301, 94.4 % | 766 | 0.00008, 100 % |
+
+The fitted scales were dropped: the matrices' rounding error falls from 0.67 to 0.30 % (rms) and the plain KL stays. What
+the rounding costs comes through the experts it changes, most of them close calls (the router's gap 0.003 at the median,
+0.15 at most). They count under the 98 % rule like any other difference: the reader gets another text.
 
 Flash Next GSQ-RCO IQ3_S, the real model on an A770 (lact-lab, #308, 2026.12.25.01): prose only, the 256 positions
 3,328-3,583 against the f32 reference, KL and the same top token without near-ties, over the prompt and token by token.
