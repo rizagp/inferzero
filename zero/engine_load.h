@@ -47,6 +47,10 @@
                 "kv head)\n", t.k4 ? 4 : 8, t.v4 ? 4 : 8, t.rot ? ", rotated per head" : "",
                 (size_t)kv_pos_bytes(hp.head_dim));
     }
+    if (kv_v4r_env() && kv_v4r_refused() && first_for_device("kv_v4r_no"))
+      LOG_WRN("inferzero: ARC_KV_V4R ignored: %s\n", kv_v4r_refused());
+    if (const char* w = getenv("ARC_KV_V4R_WIN"); w && atoi(w) > 0 && kv_v4w_refused() && first_for_device("kv_v4w_no"))
+      LOG_WRN("inferzero: ARC_KV_V4R_WIN ignored: %s\n", kv_v4w_refused());
     const int rot = kv_try().set ? 0 : kv8r();
     if (rot && first_for_device("kv8r"))
       LOG_INF("inferzero: the int8 KV cache with %s rotated per head (ARC_KV_V8R=0: off)\n",
@@ -133,8 +137,6 @@
                                "int8 only");
     const bool ring = std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(),
                                   [](const gemm::AttnLayer& a) { return a.ring; });
-    if (ring && kv_v4r())  // (attn_prep: V4R's window copy follows the position, not a ring)
-      throw std::runtime_error("ARC_KV_V4R: not built for a model whose layers keep K / V in a ring");
     // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v)
     const std::string gate_sep = sized && hp.attn_gate_sep ? " -DGATE_SEP" : "";
     const std::string prep_defs = sized ? " -DPREP_HD=" + std::to_string(hp.head_dim) +

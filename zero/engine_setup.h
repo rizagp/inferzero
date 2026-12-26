@@ -380,11 +380,21 @@
   // dense, Gemma 4, DeepSeek-V4.1 or Inkling 2, whose caches are their own. Every program builds the same choice (the
   // switch read once, the rest from the model), the shards of a split model included. With it unset every build option
   // and buffer is as before
-  bool kv_v4r() const {
+  static bool kv_v4r_env() {
     static const bool on = getenv("ARC_KV_V4R") && atoi(getenv("ARC_KV_V4R")) != 0;
-    return on && !kv_try().set && opt.attn_int8 && !hp.gemma && !hp.swa_rings && !hp.qwen3 && !hp.ds41 && !hp.inkling &&
-           hp.head_dim == 256 && !kv8_precise_on();
+    return on;
   }
+  // (why this model or mode does not take it, said at the start; null: it does)
+  const char* kv_v4r_refused() const {
+    if (kv_try().set) return "ARC_KV_FORM is set";
+    if (!opt.attn_int8 || hp.gemma || hp.swa_rings || hp.qwen3 || hp.ds41 || hp.inkling)
+      return "this model's attention is not the shared int8 one";
+    if (hp.head_dim != 256) return "for heads of 256 dims (ARC_KV_FORM=k8v4r takes others)";
+    if (kv8_precise_on()) return "not in this mode, whose int8 cache is a form of its own (ARC_KV_FORM=k8v4r is)";
+    if (att_rings()) return "this model's layers keep K / V in rings (ARC_KV_FORM=k8v4r takes them)";
+    return nullptr;
+  }
+  bool kv_v4r() const { return kv_v4r_env() && !kv_v4r_refused(); }
   // ARC_KV_FORM=k8v8 | k8v4 | k4v8 | k4v4, with r at the end for rotated rows (opt-in, KL-checked; gemm::KvTry): the
   // cache to try in any mode of a model of the shared int8 attention, before ARC_KV_V4R and ARC_KV_V8R. 4 bits: 15
   // levels, half the bytes of int8 (tile.h.cl K4P, V4P), at every head size, in rings and with several scales a row.
@@ -452,10 +462,14 @@
   // Not saved with a state: the saved layout is the 4-bit one (state_flags' bit 128)
   int kv_v4w() const {
     static const int keys = getenv("ARC_KV_V4R_WIN") ? std::max(0, atoi(getenv("ARC_KV_V4R_WIN"))) : 0;
-    const bool ring = std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(),
-                                  [](const gemm::AttnLayer& a) { return a.ring; });
-    const bool try_ok = kv_try().set && kv_v4() && hp.head_dim == 256 && kv8_sb(256) == 1 && !ring;
-    return (kv_v4r() || try_ok) && keys > 0 ? (keys + 63) / 64 * 4 : 0;
+    return keys > 0 && !kv_v4w_refused() ? (keys + 63) / 64 * 4 : 0;
+  }
+  const char* kv_v4w_refused() const {
+    if (!kv_v4()) return "the cache's V is not in 4 bits";
+    if (hp.head_dim != 256) return "for heads of 256 dims";
+    if (kv8_sb(256) != 1) return "the cache keeps several scales a row (ARC_KV_FORM's rotated forms keep one)";
+    if (att_rings()) return "this model's layers keep K / V in rings";
+    return nullptr;
   }
   std::string v4w_opt() const { return kv_v4w() ? " -DV4W=" + std::to_string(kv_v4w()) : ""; }
   // bytes of a layer's window (kernels/ops_attn.cl V4W_CH a kv head: the int8 blocks, their scales, the tags)
