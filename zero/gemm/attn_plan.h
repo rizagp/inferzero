@@ -273,9 +273,44 @@ inline constexpr int kAttnWg256 = 512;
 // The local memory of a work-group, bytes, as the kernels declare it (2026-12-23: neither was checked, and a hand-set
 // shape past the GPU's limit failed at the build or the launch). attn_ps: K's and V's 16-key tile, and the partial
 // scores sp[row groups][pns][rows a sub-group][16] of 4 bytes, which is 64 x q heads x tokens x pns whatever phg and
-// ptt. attn_fx16: q in f16, short8 qsl[nt x nh][hd / 16][16]. The variant runner (bench) prunes by the same two
+// ptt. attn_fx16: q in f16, 8 rows of hd values a token group and head, and with op > 1 (sub-groups sharing a token
+// group) two steps of op blocks' scores. The variant runner (bench) prunes by the same two
 inline long attn_ps_slm(int hd, int hpg, int pns, int ptpw) { return 32L * hd + 64L * hpg * ptpw * pns; }
-inline long attn_fx16_slm(int hd, int nt, int nh) { return 16L * 16 * (hd / 16) * nt * nh; }
+inline long attn_fx16_slm(int hd, int nt, int nh, int op = 1) {
+  return (16L * 16 * (hd / 16) + (op > 1 ? 2L * op * 16 * 32 : 0)) * nt * nh;
+}
+// attn_fx16's shape: the lanes of the GPU's DPAS (16, 8; 0: not this kernel), token groups of 8 rows and q heads a
+// work-group, sub-groups that share a token group (each sums hd / op output dims), groups of `lanes` dims a V read
+struct AttnFx16 {
+  int lanes = 0, nt = 4, nh = 1, op = 1, vw = 4;
+  size_t local() const { return (size_t)lanes * nt * nh * op; }
+  std::string defs(int hd, int hpg) const {
+    auto o = [](const char* k, int v) { return " -D" + std::string(k) + "=" + std::to_string(v); };
+    return "-cl-intel-256-GRF-per-thread" + o("HD", hd) + o("HPG", hpg) + o("LN", lanes) + o("NT", nt) + o("NH", nh) +
+           o("OP", op) + o("VW", vw);
+  }
+};
+// ... for heads of hd dims, hpg q heads a kv head: the sums in at most half the registers (256 a thread, 64 bytes each
+// at 16 lanes, 32 at 8). by_hand: "NT,NH,OP,VW" (ARC_FA_XMX_WG, ARC_QSA_FX16_WG), any of them left out as here; a shape
+// the kernel cannot take, or past slm bytes of local memory (0: not known) or 32 sub-groups, is left out whole
+inline AttnFx16 attn_fx16_shape(int hd, int hpg, int lanes, const char* by_hand = nullptr, long slm = 0) {
+  AttnFx16 f;
+  f.lanes = lanes;
+  if (!lanes) return f;
+  f.op = std::max(1, hd / (lanes * 16));
+  f.nt = f.op > 2 ? 2 : 4;
+  const auto ok = [&](const AttnFx16& a) {
+    if (a.nt < 1 || a.nh < 1 || a.op < 1 || hpg % a.nh || hd % (a.op * 16)) return false;
+    const int dg = hd / a.op / lanes;
+    return (a.vw == 1 || a.vw == 2 || a.vw == 4 || a.vw == 8) && dg > 0 && dg % a.vw == 0 &&
+           a.nt * a.nh * a.op <= 32 && (!slm || attn_fx16_slm(hd, a.nt, a.nh, a.op) <= slm);
+  };
+  AttnFx16 h = f;
+  if (by_hand && sscanf(by_hand, "%d,%d,%d,%d", &h.nt, &h.nh, &h.op, &h.vw) > 0 && ok(h)) return h;
+  if (!ok(f)) f.nt = 1;
+  if (!ok(f)) f.lanes = 0;
+  return f;
+}
 
 // The plan for one engine. notes: what was set by hand and what was left out (said once by the engine)
 inline AttnPlan plan_attention(const AttnIn& in, const AttnEnv& env, std::string* notes = nullptr) {

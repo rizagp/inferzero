@@ -588,34 +588,22 @@
     block_out("gemm_o", L.wo, Mp, a_out, L.attn_out_norm, T);
   }
 
-  // precise QSA's prompt attention in f16 on XMX (kernels/attn_fx16.cl, 2026-12-08, opt-in while the B-series measure
-  // it): ARC_QSA_FX16=1 on GPUs with 16-lane XMX, =2 with the DPAS emulated on any GPU (the laptop's check, slow);
-  // ARC_QSA_FX16_WG="NT,NH" token groups of 8 x q heads a work-group (default 4 x 1). Chunks of more than 8 tokens only,
-  // heads of 256 dims only (the kernel's HD; attn_fa's too). Checked once per device and form at first use against
-  // attn_fa -DFA_QSA on random data (qsa_fx16_check); more than 2e-2 of the output range apart, or not built: attn_fa
-  cl_kernel qsa_fx16_kernel(int& nt, int& nhw) {
+  // precise QSA's prompt attention in f16 on XMX (kernels/attn_fx16.cl, 2026-12-08, opt-in while the XMX kinds measure
+  // it): ARC_QSA_FX16=1 on GPUs with XMX (16 lanes, or 8), =2 with the DPAS emulated on any GPU (the laptop's check,
+  // slow); ARC_QSA_FX16_WG="NT,NH,OP,VW" its shape (gemm::attn_fx16_shape). Chunks of more than 8 tokens only, heads of
+  // 256 dims only (attn_fa's too). Checked once per device and form at first use against attn_fa -DFA_QSA on random
+  // data (qsa_fx16_check); more than 2e-2 of the output range apart, or not built: attn_fa
+  cl_kernel qsa_fx16_kernel(gemm::AttnFx16& f) {
     static const int mode = getenv("ARC_QSA_FX16") ? atoi(getenv("ARC_QSA_FX16")) : 0;
     if (mode != 1 && mode != 2) return nullptr;
-    if (mode == 1 && (!cl_.xmx || cl_.sg8)) return nullptr;
+    if (mode == 1 && !cl_.xmx) return nullptr;
     if (hp.head_dim != 256 || hp.n_head % hp.n_head_kv) return nullptr;
+    static const char* wg = getenv("ARC_QSA_FX16_WG");
     const int hpg = hp.n_head / hp.n_head_kv;
-    nt = 4, nhw = 1;
-    if (const char* w = getenv("ARC_QSA_FX16_WG")) sscanf(w, "%d,%d", &nt, &nhw);
-    if (nt < 1 || nhw < 1 || hpg % nhw || nt * nhw > 32) nt = 4, nhw = 1;
-    // (its q rows in local memory, 4 KB a sub-group: a shape past the GPU's goes back to 4 x 1, and to attn_fa where
-    //  even that does not fit; 2026-12-23, the shape was not checked)
-    if (const long slm = plan_dev_ ? (long)zrt::slm_bytes(plan_dev_->dev) : 0) {
-      if (gemm::attn_fx16_slm(256, nt, nhw) > slm) {
-        static std::atomic<bool> said{false};
-        if (!said.exchange(true))
-          zlog::eprintf("inferzero: ARC_QSA_FX16_WG=%d,%d left out: its local memory %ld bytes is past the GPU's %ld\n",
-                        nt, nhw, gemm::attn_fx16_slm(256, nt, nhw), slm);
-        nt = 4, nhw = 1;
-      }
-      if (gemm::attn_fx16_slm(256, nt, nhw) > slm) return nullptr;
-    }
-    const std::string defs = "-cl-intel-256-GRF-per-thread -DHD=256 -DHPG=" + std::to_string(hpg) + " -DNT=" +
-                             std::to_string(nt) + " -DNH=" + std::to_string(nhw) + (mode == 2 ? " -DATTN_XMX_EMU" : "");
+    const long slm = plan_dev_ ? (long)zrt::slm_bytes(plan_dev_->dev) : 0;
+    f = gemm::attn_fx16_shape(256, hpg, mode == 1 && cl_.sg8 ? 8 : 16, wg, slm);
+    if (!f.lanes) return nullptr;
+    const std::string defs = f.defs(256, hpg) + (mode == 2 ? " -DATTN_XMX_EMU" : "");
     static std::mutex mu;
     static std::map<std::string, bool> known;
     const std::string key = cl_.device_id + "|" + defs;
@@ -623,12 +611,12 @@
       std::lock_guard<std::mutex> g(mu);
       auto it = known.find(key);
       if (it == known.end()) {
-        const double d = qsa_fx16_check(defs, nt, nhw);
+        const double d = qsa_fx16_check(defs, f);
         it = known.emplace(key, d >= 0).first;
         if (d >= 0)
-          zlog::eprintf("inferzero: precise mode's prompt attention in f16 on XMX (attn_fx16%s, %d x 8 tokens x %d heads a "
-                        "work-group; against attn_fa: max difference %.1e of the output range)\n",
-                        mode == 2 ? ", DPAS emulated: tests" : "", nt, nhw, d);
+          zlog::eprintf("inferzero: precise mode's prompt attention in f16 on XMX (attn_fx16%s, %d lanes, %d x 8 "
+                        "tokens x %d heads a work-group; against attn_fa: max difference %.1e of the output range)\n",
+                        mode == 2 ? ", DPAS emulated: tests" : "", f.lanes, f.nt, f.nh, d);
       }
       if (!it->second) return nullptr;
     }
@@ -639,7 +627,7 @@
   // partial 8-row group, earlier keys, unselected blocks), 70 tokens at 0 without a mask, 37 tokens at 40 with 32-key
   // blocks. Returns the largest difference over the largest output value, or -1 (more than 2e-2: f16's q and P
   // roundings give ~1e-3)
-  double qsa_fx16_check(const std::string& defs, int nt, int nhw) {
+  double qsa_fx16_check(const std::string& defs, const gemm::AttnFx16& f) {
     zrt::LaunchReal real_;  // (run for real under runz --spill-dry)
     const int hpg = hp.n_head / hp.n_head_kv, nh = hpg, hd = 256;
     const double tol = 2e-2;
@@ -680,8 +668,8 @@
           } else {
             cl_kernel k = kernel("attnfx16", defs, "attn_fx16");
             set_args(k, 0, bq, bk, bv, cx, nn, p0, mm, bo, bm, w, r);
-            const int tq = 8 * nt, lsz = 16 * nt * nhw;
-            size_t gws[2] = {(size_t)(c.M + tq - 1) / tq * lsz, (size_t)(hpg / nhw)}, lws[2] = {(size_t)lsz, 1};
+            const size_t tq = 8 * f.nt, lsz = f.local();
+            size_t gws[2] = {(c.M + tq - 1) / tq * lsz, (size_t)(hpg / f.nh)}, lws[2] = {lsz, 1};
             run("qsa_fx16_check", k, 2, gws, lws);
           }
           res[x].resize(out.size());
@@ -743,13 +731,13 @@
   //  attn_gate_quant would, rows Mp, act32 a_out; true when it did, so layer_attn skips attn_gate_quant)
   bool qsa_float_attention(Layer& L, int T, int pos0, bool sparse, int Mp = 0, int a_out = -1) {
     if (T > 8) {
-      int nt = 0, nhw = 0;
-      if (cl_kernel k = qsa_fx16_kernel(nt, nhw)) {
+      gemm::AttnFx16 f;
+      if (cl_kernel k = qsa_fx16_kernel(f)) {
         int cap = ctx, nh = hp.n_head, pp = pos0, tt = T;
         int qmw = sparse ? qsa_mask_words(ctx) : 0, qr = std::max(1, L.qr);
         set_args(k, 0, qrope_, L.kc, L.vc, cap, nh, pp, tt, o_, qsa_mask_, qmw, qr);
-        const int hpg = hp.n_head / hp.n_head_kv, tq = 8 * nt, lsz = 16 * nt * nhw;
-        size_t gws[2] = {(size_t)(T + tq - 1) / tq * lsz, (size_t)hp.n_head_kv * (hpg / nhw)}, lws[2] = {(size_t)lsz, 1};
+        const size_t hpg = hp.n_head / hp.n_head_kv, tq = 8 * f.nt, lsz = f.local();
+        size_t gws[2] = {(T + tq - 1) / tq * lsz, (size_t)hp.n_head_kv * (hpg / f.nh)}, lws[2] = {lsz, 1};
         // (--prof: f16 products on XMX; the sparse masks keep each row's top qsa_topk keys)
         launch_flops(attn_f_bytes(hp.n_head_kv, hp.head_dim, pos0 + T, T, nh), attn_ops(nh, hp.head_dim, pos0, T, sparse ? hp.qsa_topk : 0), true);
         run("attention", k, 2, gws, lws);

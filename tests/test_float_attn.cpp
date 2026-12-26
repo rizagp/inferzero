@@ -141,6 +141,32 @@ int main() {
           same("Qwen3", a, n, p0, qwen3(a, n, p0), gemm::plan_float_attn(a, n, p0, {}));
         }
   }
+  // the XMX form (ARC_FA_XMX): its shape on both lane counts, prompt chunks with f16 K rows only, a grid that covers
+  // every row and q head once in whole work-groups
+  auto want = [&](bool ok, const char* what) {
+    ++cases;
+    if (!ok) ++fails, printf("FAIL xmx: %s\n", what);
+  };
+  for (int lanes : {16, 8})
+    for (const Shape& q : shapes) {
+      const gemm::FloatAttn a{q.nh, q.nkv, q.hd, 262144, q.window, true};
+      const gemm::AttnFx16 x = gemm::attn_fx16_shape(q.hd, a.hpg(), lanes, nullptr, 65536);
+      want(x.lanes == lanes && q.hd / x.op <= lanes * 16 && x.nt * x.nh * x.op <= 32, "shape");
+      want(gemm::attn_fx16_slm(q.hd, x.nt, x.nh, x.op) <= 65536, "local memory");
+      for (int n : rows) {
+        const gemm::FloatLaunch l = gemm::plan_float_attn(a, n, 100, {}, x);
+        want((l.form == gemm::FloatForm::Xmx) == (n > 8), "form");
+        if (n <= 8) continue;
+        want(l.gws[0] % l.lws[0] == 0 && l.gws[0] / l.lws[0] * x.nt * 8 >= (size_t)n &&
+             (l.gws[0] / l.lws[0] - 1) * x.nt * 8 < (size_t)n && (int)l.gws[1] * x.nh == q.nh, "grid");
+      }
+      gemm::FloatAttn f32 = a;
+      f32.kf16 = false;
+      want(gemm::plan_float_attn(f32, 512, 0, {}, x).form != gemm::FloatForm::Xmx, "f32 K rows");
+    }
+  want(gemm::attn_fx16_shape(256, 2, 16, "2,2,1,8").nh == 2 && gemm::attn_fx16_shape(256, 2, 16, "2,3").nh == 1 &&
+       gemm::attn_fx16_shape(256, 2, 16, "4,1,2,8").op == 2 && gemm::attn_fx16_shape(128, 4, 8, "4,1,2,16").vw == 4 &&
+       !gemm::attn_fx16_shape(256, 2, 16, nullptr, 1024).lanes, "by hand");
   printf("%d cases, %d failed: %s\n", cases, fails, fails ? "FAILED" : "ALL OK");
   return fails ? 1 : 0;
 }

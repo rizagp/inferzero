@@ -2,8 +2,9 @@
 // and the number of query rows (Engine side: zero/gemm/strategies/attn_float.h). f32 queries against the float K / V
 // rows attn_prep_g writes (kernels/ops_attn_g.cl). Qwen3 dense and Nemotron-H run it: models whose KL needs more than
 // the int8 attention's one rounding. A plain header without the runtime, so tests/test_float_attn.cpp checks its
-// choices on any PC. Every form gives the same bits.
+// choices on any PC. Every form gives the same bits but FloatForm::Xmx (ARC_FA_XMX), which rounds q and P to f16.
 #pragma once
+#include "attn_plan.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
@@ -48,13 +49,18 @@ inline FloatAttnEnv float_attn_env_read() {
 enum class FloatForm : int {
   Split,   // up to 8 rows: flash-decoding, the keys in splits over many sub-groups (attn_fa_g), then attn_fa_gc
   Shared,  // prompt chunks: each key row read once for the q heads of its kv head (attn_fa_gh)
-  Plain    // attn_fa_g, a sub-group for each row and group of q heads over every key
+  Plain,   // attn_fa_g, a sub-group for each row and group of q heads over every key
+  Xmx      // prompt chunks on XMX: 8 rows a sub-group, the products as f16 DPAS (attn_fx16.cl -DF16_WIN)
 };
 struct FloatLaunch {
   FloatForm form = FloatForm::Plain;
   std::string defs;  // (the kernel's build options)
   int splits = 0;    // (Split only)
   size_t gws[3] = {}, lws[3] = {};
+  const char* program() const { return form == FloatForm::Xmx ? "attnfx16" : "ops"; }
+  const char* kernel() const {
+    return form == FloatForm::Xmx ? "attn_fx16" : form == FloatForm::Shared ? "attn_fa_gh" : "attn_fa_g";
+  }
 };
 
 // The first position the rows from p0 on read
@@ -67,7 +73,13 @@ inline int float_gq(int hpg, int most) {
   return 1;
 }
 
-inline FloatLaunch plan_float_attn(const FloatAttn& a, int n, int p0, const FloatAttnEnv& env) {
+// a layer the XMX form takes: f16 K rows, heads of 64 to 512 dims
+inline bool float_x_takes(const FloatAttn& a) {
+  return a.kf16 && a.hd >= 64 && a.hd <= 512 && a.hd % 64 == 0 && a.nkv > 0 && a.nh % a.nkv == 0 && a.cap % 16 == 0;
+}
+
+// x: the XMX form's shape for this layer (attn_fx16_shape), lanes 0 where it is off
+inline FloatLaunch plan_float_attn(const FloatAttn& a, int n, int p0, const FloatAttnEnv& env, const AttnFx16& x = {}) {
   auto opt = [](const char* k, int v) { return " -D" + std::string(k) + "=" + std::to_string(v); };
   const std::string big = "-cl-intel-256-GRF-per-thread", kdef = a.kf16 ? " -DK_F16" : "";
   const int hd = a.hd, hpg = a.hpg();
@@ -82,6 +94,14 @@ inline FloatLaunch plan_float_attn(const FloatAttn& a, int n, int p0, const Floa
     l.defs = big + " -DFA_G -DFA_SPLIT" + opt("HD", hd) + opt("GQ", gq) + kdef;
     l.gws[0] = 16, l.gws[1] = (size_t)(a.nh / gq), l.gws[2] = (size_t)n * l.splits;
     l.lws[0] = 16, l.lws[1] = l.lws[2] = 1;
+    return l;
+  }
+  if (x.lanes && n > 8 && float_x_takes(a)) {
+    const size_t rows = (size_t)8 * x.nt;
+    l.form = FloatForm::Xmx;
+    l.defs = x.defs(hd, hpg) + " -DF16_WIN";
+    l.lws[0] = x.local(), l.lws[1] = l.lws[2] = 1;
+    l.gws[0] = (n + rows - 1) / rows * l.lws[0], l.gws[1] = (size_t)a.nkv * (hpg / x.nh), l.gws[2] = 1;
     return l;
   }
   // Prompt chunks: FS sub-groups a work-group, each lane holding `dims` output dims of every q head, at most 64
