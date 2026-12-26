@@ -51,7 +51,8 @@ void float_prep(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0) 
 // rows in the layer's cache, laid out as attn_prep_g's
 void sized_float_scores(const Layer& L, int n, int p0) {
   FloatAttnLayer d;
-  d.a = {hp.n_head, hp.n_head_kv, hp.head_dim, att_cap(L.att, ctx), L.att.window, true};
+  d.a = {hp.n_head, hp.n_head_kv, hp.head_dim, att_cap(L.att, ctx), L.att.window ? L.att.window - L.att.lag : 0,
+         true};
   float_scores(L, d, 0, n, p0, qrope_);
 }
 

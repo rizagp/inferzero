@@ -1533,6 +1533,8 @@
       clFinish(cl_.queue);
     }
     bind_qsa_tails();
+    // (a drafter of the model's own that reads its K / V: zero/engine_draft_kv.h)
+    if (opt.mtp && opt.mtp_block && pp_last() && kvd_model() && opt.dflash.empty()) kvd_load();
     // DFlash2 (with or without the MTP block: with both, mtp_draft picks one per step; Flash Next: the features are the
     // means of the residual streams, the PLE / QSA state rolled back in verify_done)
     // (a drafter that cannot be read (a tensor or key missing, a shape, the GPU's memory): one line, and the model runs
@@ -1564,6 +1566,10 @@
         if (f_.find(mp + "nextn.eh_proj.weight")) {  // (has_nextn: a block this engine does not run)
           LOG_WRN("--mtp: MTP is not supported for this model (%s), its MTP block is not loaded: plain decoding\n",
                   hp.arch.c_str());
+          return;
+        }
+        if (kvd_model()) {
+          LOG_WRN("--mtp: no drafter of this model next to it (mtp-*.gguf) or in --mtp-model: plain decoding\n");
           return;
         }
         LOG_WRN("--mtp: this model file has no MTP block (no blk.N.nextn tensors) and no drafter: plain decoding. A "

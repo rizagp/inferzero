@@ -105,6 +105,15 @@ take it too. Fast mode has it by the switch: `ARC_H8_DENSE=1` with one plane, `A
 activations in two, both made from the rows before their first rounding. `ARC_H8_ROLES` and `ARC_H8_LAYERS` keep H8 to
 some matrices and layers. `make_tiny_gemma4 --embd 1536` writes a small model whose products are large enough for it.
 
+**The drafter** (step 9's first part, branch `feat/gemma4-drafter`, untested on a GPU): Google's `mtp-*.gguf`, four
+layers that read the K / V of the model's last sliding and last global layer (`zero/engine_draft_kv.h`). It has no
+kernel and no layer code of its own: the shared attention, feed-forward and GEMVs at its own width and head count, in
+every mode's K / V form. The one new property is `AttnLayer::lag`, a query one position past the last key it reads.
+Each draft is one row, so none of its products is a prompt tile: DPAS, DPASW and H8 wide need several rows at a time,
+and a one-row product waits for memory, not for arithmetic. The file is found next to the model or given with
+`--mtp-model`; one that does not fit is said in one line and the model runs without it. Counted from the code: 53 to
+61 launches a draft. Two drafts a step (three on the 26B), as before; to be measured again.
+
 On Alchemist every XMX product takes the split form (DPASW, only on cards with fused EU pairs), the B-series the
 16-lane wide tile: the dense products through `gemm_xw8.cl`, the experts and the attention through the shared kernels as
 those get it, never through a kernel of Gemma's own. DPASW gave wrong results on an A770 in two kernels in November

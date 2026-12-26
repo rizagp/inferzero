@@ -1304,6 +1304,7 @@
   // (Qwen3.8 Flash Next's MTP head, QUEUE F34, laptop, 128 code tokens: plain 6.65, 1 / 2 / 3 / 5 drafts 7.02 / 7.57 /
   //  7.84 / 7.06 tok/s; a verification pass reads every row's experts, from the SSD here: 3)
   int mtp_block_drafts() const {
+    if (kvd_model()) return hp.moe ? 3 : 2;  // (Gemma 4's, as its old code measured them)
     return hp.hc ? 3 : hp.moe ? 5 : hp.n_embd >= 5120 ? 7 : hp.n_embd <= 2560 ? 3 : 2;
   }
   int max_drafts() const { return std::clamp(opt.mtp_drafts, 2, kMaxDrafts); }
@@ -1392,6 +1393,7 @@
       tp_bcast0(&u, 1);
       dfl_used_ = u != 0.0f;
     }
+    if (kvd_) return kvd_draft(tok, max_drafts);  // (a drafter on the model's K / V, zero/engine_draft_kv.h)
     if (dfl_used_) {
       if (mtp_block_) mtp_sync_rows(tok);
       max_drafts = std::clamp(max_drafts, 1, std::clamp(opt.mtp_drafts, 1, std::min(kMaxDrafts, dfl_B_ - 1)));
@@ -1548,6 +1550,10 @@
       return;
     }
     CL_CHECK(clEnqueueCopyBuffer(cl_.queue, hver_, hlast_, accepted * E4, 0, E4, 0, nullptr, nullptr));
+    if (kvd_) {  // (it reads the model's K / V and hlast_: no rows of its own to bring up)
+      last_drafts_.clear();
+      return;
+    }
     if (dfl_) {  // DFlash: the context of the token and the accepted drafts (rows 0 .. accepted of the pass)
       dfl_commit(0, 0, accepted + 1, pos - accepted - 1, dfl_src);
       if (dfl_used_) dfl_ema_ = 0.75 * dfl_ema_ + 0.25 * accepted;

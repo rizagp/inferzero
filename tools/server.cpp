@@ -525,7 +525,11 @@ class Server {
       r.set("speech_reserve_bytes", (double)speech_reserve_);
       r.set("gpus", gpus_);
       r.set("mtp", eng_.has_mtp);  // (any drafter, as before; drafter says which)
-      r.set("drafter", !eng_.has_mtp ? "none" : eng_.dfl_ ? "dflash2" : eng_.dsp_on() ? "dspark" : "mtp");
+      r.set("drafter", !eng_.has_mtp          ? "none"
+                       : eng_.dfl_            ? "dflash2"
+                       : eng_.dsp_on()        ? "dspark"
+                       : eng_.kv_drafter_on() ? "assistant"
+                                              : "mtp");
       r.set("mtp_drafts", eng_.opt.mtp_drafts);
       {  // (the web UI's controls follow the model: its thinking switch, Qwen3.8's effort levels, the GGUF's sampling)
         const std::string& tpl = eng_.gguf().get_str("tokenizer.chat_template");

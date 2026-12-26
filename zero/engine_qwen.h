@@ -822,7 +822,9 @@
     //  a layer's window, ring and RoPE from Layer::att: lwin keys a query sees (0: all), K / V in lcap rows (a ring,
     //  att_cap, or the context's), n_rot 0 without RoPE. Every model but Muse Glimmer: 0, ctx and its n_rot, as before)
     const bool sized = attn_plan().prep == gemm::AttnPrep::Sized;
-    const int lwin = L.att.window, lcap = att_cap(L.att, ctx), lrot = L.att.rope ? hp.n_rot : 0;
+    //  A query whose keys end before it (AttnLayer::lag): its scores as of position pos - lag, a window as much shorter
+    const int lag = L.att.lag, lwin = L.att.window ? L.att.window - lag : 0;
+    const int lcap = att_cap(L.att, ctx), lrot = L.att.rope ? hp.n_rot : 0;
     // (the keys a chunk's rows read in all: from the first row's window on)
     const auto keys = [&](int p0, int T) { return lwin ? std::min(p0 + T, lwin + T - 1) : p0 + T; };
     const int E = hp.n_embd, nh = hp.n_head, nkv = hp.n_head_kv, hd = hp.head_dim;
@@ -905,7 +907,7 @@
       size_t gws[2] = {prep_g, (size_t)T}, lws[2] = {16, 1};
       v4w_arg(kp, L);
       run("attn_prep", kp, 2, gws, lws);
-      if (L.att.ring) att_wrote(pos + T);  // (a ring's slots taken: engine_rings.h; a batch's, at its commit)
+      if (L.att.ring && own) att_wrote(pos + T);  // (a ring's slots taken: engine_rings.h; a batch's, at its commit)
     }
     const bool qsa = batch_.empty() && L.qr > 0 && qsa_prepare(L, T, Mp, a_in);
     // (the route and its values: the attention plan, zero/gemm/strategies/attn.h; the same order as before: the float
@@ -937,7 +939,7 @@
       // flash-decoding, token by token (single tokens and speculative verification): split the keys over many
       // sub-groups, then merge
       attn_note(ar, T, "up to 8 rows");
-      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos, T, lwin);
+      attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, pos - lag, T, lwin);
     } else if (ar == gemm::AttnRoute::Ps) {
       // long prompts: head dims split over sub-groups (attn_ps; one scale per row: bit-identical to attn_q8)
       attn_note(ar, T, "past its start");
@@ -973,7 +975,7 @@
       run("attention", kq8, 2, gws, lws);
     } else if (srows_) {
       attn_note(ar, T, "float, the sized prep's rows");
-      sized_float_scores(L, T, pos);
+      sized_float_scores(L, T, pos - lag);
     } else {
       attn_note(ar, T, "float");
       int p0 = pos, cx = ctx;

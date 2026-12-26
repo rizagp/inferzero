@@ -1664,7 +1664,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     for (char** e = env; e && *e; ++e)
       if (std::strncmp(*e, "ARC_", 4) == 0) arc.emplace_back(*e);
     std::sort(arc.begin(), arc.end());
-    std::string s = "|head=" + (mtp_file_ ? mtp_file_->path : opt.mtp_model);
+    std::string s = "|head=" + (mtp_file_ ? mtp_file_->path : kvd_ ? kvd_d_.file->path : opt.mtp_model);
     for (const auto& kv : arc) s += "|" + kv;
     return s;
   }
@@ -2901,6 +2901,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   void head(int T) { head_rows(T - 1, 1, out_norm_, has_mtp ? hlast_ : nullptr); }
 
 #include "engine_drafters.h"  // (Speculative decoding)
+#include "engine_draft_kv.h"  // (a drafter that reads the model's own K / V: Gemma 4's)
 #include "mgpu/engine_tp_draft.h"  // (tensor split's MTP draft step, moved from engine_drafters.h)
 #include "gemm_check.h"  // (tools/gemm_check.cpp: today's GEMM forms against CPU references at random sizes)
 #include "engine_compact.h"  // (a generated token's logits compacted on the GPU: docs/design-step-waits.md step 5)

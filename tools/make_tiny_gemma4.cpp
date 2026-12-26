@@ -21,8 +21,12 @@
 // --embd N (a multiple of 256): wider rows, with an FFN of 4 N from 1,024 on: 1,536 is E2B's shape, and from there the
 // prompt's dense products take the wide H8 tile (ARC_140T_MIN=128 with a short prompt).
 //
+// --drafter FILE: also a drafter of that model (gemma4-assistant, Google's mtp-*.gguf: 4 layers of 256 that read the
+// model's K / V, zero/engine_draft_kv.h), its matrices Q4_0 / Q8_0 / F16 by --kind as the 12B's, 26B's and E4B's are.
+// Its drafts are mostly wrong (random weights), so a run with it checks the steps and that the text stays the same.
+//
 // usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--embd N] [--mats-type T]
-//        [--tensor-type SUBSTR=T] [--scale S]
+//        [--tensor-type SUBSTR=T] [--scale S] [--drafter FILE]
 #include "tiny_gguf.h"  // (Rng, the encoders, MatTypes, Model: the GGUF writer)
 #include <cstdio>
 #include <cstdlib>
@@ -39,7 +43,7 @@ const int NL = 6, HD = 512, HD_SWA = 256, SWA = 16, NV = 512, NPL = 256;
 const int NE = 32, NE_USED = 8, FF_EXP = 448;
 const std::vector<int64_t> SWA_PATTERN = {1, 1, 0, 1, 1, 0};
 const char* USAGE = "usage: make_tiny_gemma4 OUT.gguf [--kind dense|moe|ple] [--seed N] [--embd N] "
-                    "[--mats-type T] [--tensor-type SUBSTR=T] [--scale S]\n";
+                    "[--mats-type T] [--tensor-type SUBSTR=T] [--scale S] [--drafter FILE]\n";
 
 // what differs between the family's branches
 struct Kind {
@@ -64,7 +68,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string out = argv[1];
-  std::string kind = "dense";
+  std::string kind = "dense", drafter;
   Kind k;
   kind_of(kind, k);
   uint64_t seed = 1;
@@ -76,6 +80,7 @@ int main(int argc, char** argv) {
     std::string err;
     if (a == "--seed" && i + 1 < argc) seed = strtoull(argv[++i], nullptr, 10);
     else if (a == "--scale" && i + 1 < argc) init = std::max(0.01, atof(argv[++i]));
+    else if (a == "--drafter" && i + 1 < argc) drafter = argv[++i];
     else if (a == "--embd" && i + 1 < argc) {
       E = atoi(argv[++i]);
       if (E < 256 || E > 8192 || E % 256) err = "--embd: a multiple of 256, 256 to 8192";
@@ -228,6 +233,56 @@ int main(int argc, char** argv) {
       }
     }
     w.write(out);
+    if (!drafter.empty()) {
+      const int DE = 256, DF = 2048, DL = 4, dh = k.ple ? 4 : k.heads;
+      const uint64_t uD = DE, uG = DF;
+      const uint32_t mt = k.ple ? F16 : k.moe ? GGML_Q8_0 : Q40;
+      const std::string q = "gemma4-assistant.";
+      const std::vector<int64_t> pat = {1, 1, 1, 0};
+      std::vector<int64_t> kv;
+      for (int64_t s : pat) kv.push_back(s ? k.kv_swa : k.kv_full);
+      Model d;
+      d.str("general.architecture", "gemma4-assistant");
+      d.str("general.name", "Gemma 4 tiny " + kind + " drafter (random weights, inferzero test)");
+      d.u32("general.alignment", 32);
+      d.u32(q + "block_count", DL);
+      d.u32(q + "context_length", 4096);
+      d.u32(q + "embedding_length", DE);
+      d.u32(q + "embedding_length_out", E);
+      d.u32(q + "feed_forward_length", DF);
+      d.u32(q + "attention.head_count", dh);
+      d.arr(q + "attention.head_count_kv", 5, kv);
+      d.f32(q + "rope.freq_base", 1000000.0);
+      d.f32(q + "rope.freq_base_swa", 10000.0);
+      d.f32(q + "attention.layer_norm_rms_epsilon", 1e-6);
+      d.u32(q + "attention.key_length", HD);
+      d.u32(q + "attention.key_length_swa", HD_SWA);
+      d.u32(q + "attention.sliding_window", SWA);
+      d.u32(q + "attention.shared_kv_layers", DL);
+      d.arr(q + "attention.sliding_window_pattern", 7, pat);
+      d.tensor("token_embd.weight", mat(NV, DE, 0.3), mt, S{uV, uD});
+      d.tensor("output_norm.weight", normw(DE, 10.0, 1.0), F32, S{uD});
+      d.tensor("rope_freqs.weight", freqs, F32, S{HD / 2});
+      d.tensor("nextn.pre_projection.weight", mat(DE, 2 * E), mt, S{uD, 2 * uE});
+      d.tensor("nextn.post_projection.weight", mat(E, DE), mt, S{uE, uD});
+      for (int il = 0; il < DL; ++il) {
+        const std::string b = "blk." + std::to_string(il) + ".";
+        const int hd = pat[il] ? HD_SWA : HD, nq = dh * hd;
+        const uint64_t uH = hd, uQ = nq;
+        for (const char* n : {"attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm"})
+          d.tensor(b + n + ".weight", normw(DE), F32, S{uD});
+        d.tensor(b + "attn_q.weight", mat(nq, DE), mt, S{uQ, uD});
+        d.tensor(b + "attn_q_norm.weight", F(hd, 1.0f), F32, S{uH});
+        d.tensor(b + "attn_output.weight", mat(DE, nq), mt, S{uD, uQ});
+        d.tensor(b + "ffn_gate.weight", mat(DF, DE), mt, S{uG, uD});
+        d.tensor(b + "ffn_up.weight", mat(DF, DE), mt, S{uG, uD});
+        d.tensor(b + "ffn_down.weight", mat(DE, DF), mt, S{uD, uG});
+        d.tensor(b + "layer_output_scale.weight", normw(1, 0.9, 0.05), F32, S{1});
+      }
+      d.write(drafter);
+      printf("%s: its drafter, %d layers of %d, %d q heads, matrices %s\n", drafter.c_str(), DL, DE, dh,
+             ggml_type_name(mt));
+    }
     printf("%s: %s, %d layers, n_embd %d, %d q / %d and %d kv heads of %d and %d, FFN %d, vocabulary %d%s%s\n",
            out.c_str(), kind.c_str(), NL, E, k.heads, k.kv_swa, k.kv_full, HD_SWA, HD, k.ff, NV,
            types.all != kNoType ? ", matrices " : "", types.all != kNoType ? ggml_type_name(types.all) : "");

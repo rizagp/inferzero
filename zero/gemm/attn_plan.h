@@ -78,6 +78,8 @@ struct AttnLayer {
   float rope_base = 0.0f;
   bool rope_ff = false, v_is_k = false;
   int kv_from = -1;  // (the earlier layer whose K / V this one reads, writing none: Gemma 4 E2B / E4B; -1: its own)
+  int lag = 0;       // (a query's last key lies this many positions before it: 1 in a drafter on the model's cache,
+                     //  zero/engine_draft_kv.h; its window then starts where a query of the model's would)
 };
 inline const char* attn_prep_name(AttnPrep p) { return p == AttnPrep::Sized ? "sized" : "fixed"; }
 inline const char* attn_route_name(AttnRoute r) {
