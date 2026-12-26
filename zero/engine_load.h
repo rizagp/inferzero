@@ -883,15 +883,15 @@
   // at 139 tok/s (the int8 inputs dominate). What is left is mostly the int8 attention (q / K / V per row: simulated
   // in the f32 reference, +0.11 % at layer 3 as in the engine; per-32 scales +0.06 %): float attention with the QSA
   // masks is the next step.
-  // (Flash Next's default since 2026-11-22, the user's choice once its PLE block and Q4_K prompt rows were made exact:
+  // (Flash Next's default from 2026-11-22 to 2026-12-27, the user's choice once its PLE block and Q4_K prompt rows were made exact:
   //  KL on 480 tokens of markdown 0.0415 (the fast mode) -> 0.0033, prose 0.0109 -> 0.0073, at about 60 % of the fast
   //  mode's prompt speed. ARC_FN_PRECISE=0 / --mode fast)
   // The modes, ARC_FN_PRECISE (the user, 2026-12-22: "make faster precise as default"): 0 the fast mode; 1 precise
   // with the f16 K/V cache (Qwen4's default until 2026-12-22; --mode precise); 2 precise with the int8 K/V
   // cache, four 64-dim scale blocks a row and a f16 window of the last 128 tokens (the faster precise mode of #233;
   // --mode balanced). The same on Qwen4 and Flash Next (since 2026-12-24; before, 2 ran as 1 on Flash Next).
-  // Unset, or "on": the model's own, 2 on Qwen4, 1 on Flash Next, whose KL with the int8 cache has
-  // not been measured (2 with ARC_FN_QWEN4=1). ARC_KV8_PRECISE, the switch of before, where ARC_FN_PRECISE is unset:
+  // Unset, or "on": 2 on every model, Flash Next too since 2026-12-27 (its KL with the int8 cache on prose
+  // and code: #308, docs/design-three-modes.md). ARC_KV8_PRECISE, the switch of before, where ARC_FN_PRECISE is unset:
   // =1 as 2, =0 as 1 (a line at load)
   // (fn_mode_env: the switches' value, in engine_slots.h with the other public ones the server reads)
   // (Nemotron-H has the precise mode only: one int8 pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top
@@ -905,7 +905,7 @@
   }
   gemm::ModeForm mode_form() const {
     const int m = mode_asked();
-    return gemm::mode_form(mode_kind(), m >= 0 ? m : gemm::mode_default(mode_kind(), fn_qwen4_env()));
+    return gemm::mode_form(mode_kind(), m >= 0 ? m : gemm::kModeDefault);
   }
   bool fn_precise() const { return mode_form().two_pass; }
   // (each of precise mode's parts alone, for measuring which one carries the default mode's error (the plan's F1,

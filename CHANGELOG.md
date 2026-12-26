@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Flash Next starts in Balanced.** It is about 5 % faster on long prompts than Precise, its default before, takes about
+  half the memory for keys and values, and saves conversations and system prompts. On an A770 it stays close to full
+  precision: KL 0.0005 on code and 0.0049 on prose, against 0.0004 and 0.0030 (#308, thanks to lact-lab). A mode you
+  chose in the launcher or the web UI is kept; `--mode precise` brings the other back.
 - **The launch budget covers a model's features too** (for contributors): a picture, 30 s of audio, Whisper's encoder
   and decoder, a draft and a check of 2, 4 and 8 rows with each drafter, a card's token in both splits, 2 and 4 chats in
   one step, a prompt chunk that reads experts, and the fast and precise modes. `tests/launch_budget.txt` names each

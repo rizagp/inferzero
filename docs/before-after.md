@@ -81,6 +81,19 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-27, Flash Next starts in Balanced, no longer in Precise** (`gemm::kModeDefault`, `zero/gemm/modes.h`): two
+  int8 passes as before, keys and values in int8 instead of f16. Not bit for bit. lact-lab's measurements on A770s with
+  the real model, GSQ-RCO IQ3_S (#308); the speed on two A770s split by layers, 3,584 tokens, one pass each:
+
+  | | Precise, the default before | Balanced, the default now |
+  |---|---|---|
+  | KL, code it wrote, 512 positions | 0.00036, same top token 100 % | 0.00049, 100 % |
+  | KL, prose, 256 positions | 0.0030, 100 % | 0.0049, 98.7 % |
+  | Prompt tok/s | 93.0-93.2 | 98.0-98.2 |
+
+  Keys and values take about half the memory, and conversations and system prompts are saved as with the other models.
+  `--mode precise` is the mode of before.
+
 - **2026-12-26, the split DPAS works in the 8-lane expert kernels, still opt-in** (`ARC_MOE_DPASW=1` with
   `ARC_MOE_X8=1` or `ARC_MOE_RG_XMX=1`). The tile loop of `gemm_x8.cl` and of `moe_rg` was bounded by the work-group's
   own id, so the compiler turned the fused pair off (`require_disable_eufusion`) and each sub-group got its own four
