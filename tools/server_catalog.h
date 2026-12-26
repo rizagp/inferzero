@@ -927,7 +927,8 @@ static std::string hc_rows_tag(const std::string& model) {
   }
   // (and the Q8_0-exact rows, 2026-12-07: Qwen4's mixers 0.5 GiB smaller than the f32 of before; "8" when on, "8f"
   //  since a Q8_0 file's own blocks are used, 2026-12-11: 1 GiB less on the GSQ-RCO files)
-  return std::string(Engine::hc_bf16_env() ? "|hcb" : "|hcq") + (Engine::hc_q8exact_env() ? "8f" : "");
+  return std::string(Engine::hc_bf16_env() ? "|hcb" : "|hcq") + (Engine::hc_q8exact_env() ? "8f" : "") +
+         (Engine::hc_exact_env() ? "x" : "");
 }
 // (precise mode with the int8 KV cache, Qwen4's default since 2026-12-22, Flash Next's with ARC_FN_PRECISE=2
 //  (Engine::fn_mode): in the context key and the saved states' folder, as ARC_KV8_PRECISE was, so a size
