@@ -1,5 +1,8 @@
 # Gemma 4 on the shared design
 
+Replaced on 2026-12-26 by [design-gemma4-new.md](design-gemma4-new.md): Gemma 4 is built again from nothing. Kept for the
+KL findings and the open bugs of the code it describes.
+
 What is left to move, and the open bugs. The project does this itself since 2026-12-24; most of what is done so far is
 catduckgnaf's work (#274-#277, #285, #286). Tested on a B580 (16-lane XMX) and an A770 (8-lane).
 

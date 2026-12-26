@@ -1,0 +1,85 @@
+# Gemma 4, built again on the shared design
+
+The user, 2026-12-26: Gemma 4 leaves the engine whole, its parts in the shared layers and its old paths, and is built
+again from nothing on the shared design's fast path, with the three modes, DPAS / DPASW, the wide H8, and every feature
+on every card. The files are Google's QAT ones (Q4_0). This page replaces `docs/gemma4-shared-design.md`.
+
+Branch `feat/gemma4-new`. `main` and the releases keep today's Gemma 4 until the new one has everything in "Done when".
+
+## The models
+
+| | layers | width | FFN | q heads | kv heads, sliding / global | window | more |
+|---|---:|---:|---:|---:|---|---:|---|
+| E4B | 42 | 2,560 | 10,240 | 8 | 2 / 2 | 512 | per-layer embeddings; the last 18 layers read another layer's K / V |
+| 12B | 48 | 3,840 | 15,360 | 16 | 8 / 1 | 1,024 | |
+| 26B-A4B | 30 | 2,816 | 2,112 | 16 | 8 / 2 | 1,024 | 128 experts, 8 a token, 704 wide |
+| 31B | 60 | 5,376 | 21,504 | 32 | 16 / 4 | 1,024 | |
+
+Every sixth layer is global with 512-dim heads, the others slide with 256-dim heads. The matrices are Q4_0; the
+embedding, which is the output head too, is Q6_K; the 26B's router is F32, and the E4B's `per_layer_model_proj` F16.
+(E2B is built as E4B is; no QAT file of it is on the test machine yet.)
+
+## How it is described
+
+As Muse Glimmer: a header that fills `Hparams` (`zero/engine_gemma4.h`), run by `layer_attn`, `layer_ffn` and
+`layer_moe`. No branch on the model's name in a shared file: a shared file reads a property.
+
+| What Gemma 4 needs | Today | The property |
+|---|---|---|
+| head size, kv heads, RoPE base and frequency factors by layer | one of each a model | `gemm::AttnLayer`: `hd`, `nkv`, `rope_base`, `rope_ff` |
+| K / V of another layer (E2B, E4B) | Gemma's loader | `AttnLayer::kv_from` |
+| V RMS-normed without weights | Gemma's prep | a prep option (`-DV_NORM`) |
+| 512-dim heads in the int8 attention and the decode split | 128 and 256 checked | `-DPREP_HD=512`, four scales a row |
+| a window and a ring in the XMX prompt attention | `attn_fx` has neither | a window and a ring in `attn_fx`, for Glimmer too |
+| an image's rows that see each other | Gemma's `win` / `nlo` / `nhi` | the same arguments in every route |
+| GELU in the FFN and the experts | Gemma's branches | `Hparams::ffn_gelu` |
+| a norm after attention and FFN, a scale a layer | `post_norms`, `L.out_scale` | as they are |
+| embeddings times sqrt(width), the softcap at the head | Gemma's branches; Glimmer's | `Hparams::embd_scale`, `softcap` |
+| the experts beside the dense FFN, each with its norm | `gemma_experts` | `Hparams::moe_beside_ffn` |
+| per-layer embeddings | Gemma's | the shared f32 strategy, `Hparams::n_ple` |
+
+## The three modes
+
+| | K / V | products | limit |
+|---|---|---|---|
+| 0 fast | K8V8 | one pass: H8 wide (B-series), its 8-lane tile with DPASW (Alchemist), DP4a elsewhere | KL ~0.05 |
+| 2 balanced, the default | K8V8 or K8V8R | the fastest that holds | 0.015, ~97 % the same top token |
+| 1 precise | f16; K8V8 or K8V8R where they hold | the fastest that holds | 0.015, 98 % |
+
+Known before the first run, on the old code: one int8 pass gives the 12B 0.064 and H8 0.155; 8-bit K and V in every
+layer 0.073 to 0.089; small errors that enter the 12B before layer 18 grow. So fast in its plain form is expected to
+fail on the 12B. The repairs are tried one at a time, each with its KL and its cost, the cheapest that holds is taken:
+rotation (q, K, V, the token rows), a scale a block, a second or third pass, any of them in some layers or matrices
+only, f16 K / V in the layers that need it. Every form measured gets a mode or a row in `docs/design-three-modes.md`.
+No fix may cost KV memory.
+
+**The 26B needs a second number.** Its router has near-ties: the 8th and 9th expert of a token can lie 0.001 apart, so
+any rounding moves some tokens to another expert, and later layers go apart from there. `ref_forward` with
+`REF_ROUTES_IN` takes the engine's choices (`ARC_DUMP_ROUTES`) and gives the KL without that. Both are reported; the
+limit is on the plain one.
+
+## The order
+
+Each step ends with its check. DP4a first in each step, then XMX: DP4a runs on every card and is the reference for bits.
+
+1. The old code out: loader, layers, drafter, encoders' Gemma parts, the branches in shared files, switches, tests. A
+   Gemma 4 file is refused with one line. Every other model bit for bit as before.
+2. `AttnLayer` by layer, with Glimmer unchanged bit for bit; the 12B's layers with f16 K / V: KL.
+3. K8V8 and K8V8R at 256 and 512 dims: KL by layer range, on the 12B, 31B, E4B.
+4. The dense products (the Optimizer): H8 wide, DPASW.
+5. The 26B: experts beside the FFN, the expert cache, the RAM tier, the CPU's experts.
+6. E4B / E2B: shared K / V, per-layer embeddings.
+7. XMX prompt attention over the rings, 16 and 8 lanes.
+8. The modes' rows, from the KLs of 3 to 7.
+9. Slots, snapshots, rewinds, saved chats, checkpoints; the assistant drafter, the copy drafter, DFlash2.
+10. The layer split and the tensor split, 2, 3 and 4 GPUs, with the drafter.
+11. Images and audio on the shared encoder.
+12. The server and web UI: chat format, thinking, tool calls, `--ctx auto`, `--plan-for`, the catalog, the launchers.
+13. Other weight types than Q4_0 on small synthetic files (`tools/make_tiny_gemma4`), a type without a fast form on
+    the slower one with a line in the log.
+
+## Done when
+
+Every mode of E4B, 12B, 26B and 31B is within its limit on a B580 and an A770, or the ledger says which is not and why;
+the steps above are checked on the B580, the A770 and the 245K's iGPU; nothing is slower than today's Gemma 4 on those
+three; and `docs/design-model-parity.md` has no "no" in Gemma 4's row. Other cards are for their owners to measure.
