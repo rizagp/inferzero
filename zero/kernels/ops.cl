@@ -673,7 +673,7 @@ __kernel void quant_groups(__global const float* gu, int F, int M, int M_valid, 
   const int m = get_group_id(1);
   const size_t at = (size_t)get_group_id(2) * M * F;
   for (int s = get_sub_group_id(); s < F / 256; s += get_num_sub_groups())
-    swiglu_sb(gu + at + (size_t)m * F, F, s, m, M, m < M_valid, 1, 0, aq + at, asc + at / 32, absum + at / 16, 1);
+    swiglu_sb(gu + at + (size_t)m * F, F, s, m, M, m < M_valid, 1, aq + at, asc + at / 32, absum + at / 16, 1);
 }
 
 // ---- Whisper (zero/whisper_engine.h): its LayerNorms and the GELU of its FFN together with the next GEMM's
