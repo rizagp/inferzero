@@ -123,6 +123,28 @@ The fitted scales were dropped: the matrices' rounding error falls from 0.67 to 
 the rounding costs comes through the experts it changes, most of them close calls (the router's gap 0.003 at the median,
 0.15 at most). They count under the 98 % rule like any other difference: the reader gets another text.
 
+The defaults of the Arc 140V / 130V, on a B580 taken as a 140V, not a 140V (2026-12-26): Qwen4 UD-IQ4_XS, 512 positions
+of the model's own answers to two long code prompts, token by token:
+
+| Mode | Python answer | C++ answer |
+|---|---|---|
+| precise | 0.00032, 100 % | 0.00249, 99.4 % |
+| balanced | 0.00071, 100 % | 0.00537, 97.8 % |
+| fast | 0.00080, 99.8 % | 0.00982, 97.2 % |
+
+Qwen3.6 35B UD-IQ4_XS at 2,048 positions on a 245K's iGPU (DP4a, 2026-12-26), the speeds a 4,096-token prompt's, tok/s:
+
+| Form | Prose | Code | Prompt | Mode |
+|---|---|---|---|---|
+| its own (the default) | 0.00703, 97.3 % | 0.01349, 97.2 % | 571 / 587 | 2 |
+| the experts with one scale a column (`ARC_MOE_ONE=1`) | 0.01038, 97.5 % | 0.01576, 96.5 % | 643 / 637 | 0's candidate: over the limit of 1 and 2 on code |
+
+Switches tried on the 245K's iGPU with Qwen4 UD-IQ2_XXS in fast mode (2026-12-26), all off there. No gain seen:
+`ARC_GEMV_ROWS=2` and `ARC_GV_SGNPOP` (on Qwen3.5 9B, disturbed runs), `ARC_ROPE_TAB`, `ARC_W8_FAST=3`,
+`ARC_GDN_SPEC_FUSE`, `ARC_HC_DEC=2` / `3`, `ARC_HC_CNORM_ILP` (the prompt 366 -> 367 tok/s, generation 18.0-18.4 ->
+19.0-19.1). Slower: `ARC_MT_STACK` (generation 27.2-27.5 -> 25.8-26.6 tok/s), `ARC_MOE_RL_GU_S=2` with
+`ARC_MOE_RL_DN_S=2` (26.1-27.0 -> 10.6-15.1 tok/s).
+
 Flash Next GSQ-RCO IQ3_S, the real model on an A770 (lact-lab, #308, 2026.12.25.01): prose only, the 256 positions
 3,328-3,583 against the f32 reference, KL and the same top token without near-ties, over the prompt and token by token.
 The prompt speeds are 3,584 tokens on two A770s split by layers, tok/s, one pass a form (its second and third reading):
