@@ -20,6 +20,12 @@
 // -DXW_EMU (ARC_XMX_TRY=2): the DPAS as the DP4a dot products the extension's text gives; with -DDBG_NOBCAST
 // (ARC_XMX_TRY=3) a wrong one, which the check must refuse.
 // Grid: (8 * N / (16 * XW_NC), tile groups), local (8 * XW_WGX, WY).
+// the gate's activation of the experts' gate x up: SiLU; -DFFN_GELU (Hparams::ffn_gelu, Gemma 4) GELU's tanh form
+#ifdef FFN_GELU
+#define GU_ACT(g) (0.5f * (g) * (1.0f + tanh(0.7978845608f * ((g) + 0.044715f * (g) * (g) * (g)))))
+#else
+#define GU_ACT(g) ((g) / (1.0f + exp(-(g))))
+#endif
 #define SG 8
 #define LS 16  // lanes of the weight layout (gemm.cl's)
 #define TM 16
@@ -233,7 +239,7 @@ __kernel void moe_xw8(__global const uint* restrict wq, __global const uint* res
           v += as_float(intel_sub_group_block_read(cp));
         } else if (accumulate == 2) {  // fused SwiGLU: C holds the gate projection, v the up projection
           const float gt = as_float(intel_sub_group_block_read(cp));
-          v *= gt / (1.0f + exp(-gt));
+          v *= GU_ACT(gt);
         }
         intel_sub_group_block_write(cp, as_uint(v));
       }

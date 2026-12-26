@@ -135,6 +135,10 @@ struct Hparams {
   bool ffn_relu2 = false, relu2_plain = false;
   int n_embd_exp = 0;
   float expert_scale = 1.0f;
+  // (Gemma 4's 26B: experts beside each layer's own dense FFN, on the same rows with a norm of their own; the two
+  //  outputs normed and joined before the FFN's output norm, Engine::post_norm_join. Their router: a softmax over the
+  //  experts, no gate column, the chosen weights times a scale an expert, Layer::escale. n_embd_exp is n_embd there)
+  bool moe_beside_ffn = false;
   int exp_embd() const { return n_embd_exp > 0 ? n_embd_exp : n_embd; }  // (the experts' input and output width)
   bool expert_gate() const { return !ffn_relu2; }
   // (each layer's FFN where they differ: 0 none, 1 dense, 2 experts. Empty: every layer the model's one kind)
@@ -2559,7 +2563,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     else if (tp_att_idle_) tp_attn_idle(L.attn_out_norm);  // (ARC_TP_ATT_KVSPLIT: no attention here, its weights, KV)
     else layer_attn(L, T, Mp);
     if (dbg_rows) dbg_row(T - 1);
-    if (hp.moe_layer(L.il)) layer_moe(L, T, Mp);
+    if (hp.moe_beside_ffn) experts_beside(L, T, Mp);  // (into lat_; layer_ffn joins them)
+    if (hp.moe_layer(L.il) && !hp.moe_beside_ffn) layer_moe(L, T, Mp);
     else layer_ffn(L, T, Mp);
     if (dbg_rows) dbg_row(T - 1);
     if (dfl_) dfl_capture(L.il, T, Mp);

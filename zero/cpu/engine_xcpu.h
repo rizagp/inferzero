@@ -89,17 +89,16 @@ void xcpu_report() {
             "not cover yet (they stay on the GPU)\n");
     return;
   }
-  const char* nm[3] = {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"};
   int moe = 0, off = 0;
   std::vector<uint32_t> miss;
   for (int il = 0; il < hp.n_layer; ++il) {
     const std::string p = "blk." + std::to_string(il) + ".";
-    if (!f_.find(p + nm[0])) continue;
+    if (!ExpertStore::has_experts(f_, p)) continue;
     ++moe;
     bool lack = false;
     for (int i = 0; i < 3; ++i) {
-      const GgufTensor* t = f_.find(p + nm[i]);
-      if (!t || (cpux::kern(t->type, false).dot && cpux::kern(t->type, true).dot)) continue;
+      const GgufTensor* t = ExpertStore::src(f_, p, i).t;
+      if ((cpux::kern(t->type, false).dot && cpux::kern(t->type, true).dot)) continue;
       lack = true;
       if (std::find(miss.begin(), miss.end(), t->type) == miss.end()) miss.push_back(t->type);
     }
@@ -129,19 +128,19 @@ bool xcpu_layer_ok(const Layer& L) {
   XcpuLayer& X = xcpu_l_[L.il];
   if (X.ok || X.w[0]) return X.ok;
   const std::string p = "blk." + std::to_string(L.il) + ".";
-  const char* nm[3] = {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"};
   X.w[0] = (const uint8_t*)1;  // (looked at: not again)
   // (a package's GGUF has the experts as virtual tensors, no data: the CPU then reads only the RAM tier's records,
   //  which is all it computes anyway (engine_moe.h sends it a miss only when its record is there, and a published
   //  record stays). Before 2026-11-20 such layers were refused: ARC_XCPU did nothing on a packaged model)
   X.gguf = true;
   for (int i = 0; i < 3; ++i) {
-    const GgufTensor* t = f_.find(p + nm[i]);
-    if (!t || t->dims.size() != 3) return false;
+    const ExpertStore::Src m = ExpertStore::src(f_, p, i);  // (gate and up may be one tensor, gate rows first)
+    const GgufTensor* t = m.t;
+    if (t->dims.size() != 3) return false;
     if (!t->data) X.gguf = false;
     X.k[i] = cpux::kern(t->type, false);
     X.kg[i] = cpux::kern(t->type, true);
-    const uint64_t K = t->dims[0], N = t->dims[1], NE = t->dims[2];
+    const uint64_t K = t->dims[0], N = m.rows, NE = t->dims[2];
     if (!X.k[i].dot || !X.kg[i].dot || K % X.k[i].blk || (int)NE != hp.n_expert) return false;
     // (the record's matrix: N rows of padded_k(K) values in superblocks of the GPU raw form, expert_store.h build)
     const ExpertStore::LayerInfo& LI = xc_->st.layers[L.il];
@@ -151,9 +150,9 @@ bool xcpu_layer_ok(const Layer& L) {
     if ((i < 2 && (K != (uint64_t)hp.n_embd || N != (uint64_t)hp.n_ff_exp)) ||
         (i == 2 && (K != (uint64_t)hp.n_ff_exp || N != (uint64_t)hp.n_embd)))
       return false;
-    X.rb[i] = t->nbytes / (N * NE);
-    X.eb[i] = X.rb[i] * N;
-    X.w[i] = t->data;
+    X.rb[i] = t->nbytes / (m.per * NE);
+    X.eb[i] = X.rb[i] * m.per;
+    X.w[i] = t->data ? t->data + m.row0 * X.rb[i] : nullptr;
   }
   X.ok = true;
   return true;
@@ -264,6 +263,11 @@ void xcpu_run(const Layer& L, const std::vector<std::pair<int, int>>& miss, int 
         for (int j = 0; j < F; ++j) {
           const float gc = std::min(gu[j], L_clamp), uc = std::clamp(gu[F + j], -L_clamp, L_clamp);
           h[j] = gc / (1.0f + std::exp(-gc)) * uc;
+        }
+      } else if (hp.ffn_gelu) {  // (GELU's tanh form, the kernels' GU_ACT)
+        for (int j = 0; j < F; ++j) {
+          const float g = gu[j];
+          h[j] = 0.5f * g * (1.0f + std::tanh(0.7978845608f * (g + 0.044715f * g * g * g))) * gu[F + j];
         }
       } else {
         for (int j = 0; j < F; ++j) h[j] = gu[j] / (1.0f + std::exp(-gu[j])) * gu[F + j];

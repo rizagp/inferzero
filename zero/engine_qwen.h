@@ -1039,6 +1039,16 @@
     size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
     run("post_norm_add", k, 2, gws, lws);
   }
+  // the same with the experts' sum in lat_ beside the dense FFN's output in big_ (Hparams::moe_beside_ffn): x_ = (x_ +
+  // rmsnorm(rmsnorm(big_) * w1 + rmsnorm(lat_) * w2) * w) * scale
+  void post_norm_join(const Layer& L, int T) {
+    if (!k_post_join_) k_post_join_ = kernel("ops", "-DPNA_SCALE -DPNA_BESIDE", "post_norm_add");
+    int E = hp.n_embd;
+    float eps = hp.post_eps, scale = L.out_scale;
+    set_args(k_post_join_, 0, x_, big_, L.ffn_out_norm, E, eps, scale, lat_, L.beside_ffn_norm, L.beside_exp_norm);
+    size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
+    run("post_norm_add", k_post_join_, 2, gws, lws);
+  }
   void layer_ffn(Layer& L, int T, int Mp) {
     h8_il_ = L.il;
     // (ARC_NPU=1: a share of gate / up on the NPU, zero/npu/engine_npu.h; its output added as tp_out's, so not with
@@ -1084,6 +1094,7 @@
     }
     if (!hp.post_norms) return tp_out("gemm_down", L.down, Mp, a_dn);
     tp_out_to("gemm_down", L.down, Mp, a_dn, big_, false);
+    if (hp.moe_beside_ffn) return post_norm_join(L, T);
     post_norm_add(L.ffn_out_norm, T, hp.n_ple ? 1.0f : L.out_scale);
     if (hp.n_ple) ple_layer(L, T, Mp);
   }

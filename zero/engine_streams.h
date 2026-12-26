@@ -92,14 +92,18 @@
   }
   cl_kernel k_relu2_ = nullptr;
   // their weights: the router's f32 rows (fast mode: BF16) and its bias, the shared expert, the latent matrices
-  void load_router_f32(Layer& L, const std::string& p) {
+  // (mul: the router's columns times these, its rows then f32 in every mode, and no bias: load_experts_beside)
+  void load_router_f32(Layer& L, const std::string& p, const std::vector<float>* mul = nullptr) {
     const int E = hp.n_embd, Ef = hp.n_embd_file ? hp.n_embd_file : E, NE = hp.n_expert;
     const GgufTensor& r = f_.get(p + "ffn_gate_inp.weight");
     if (r.nelements() != (uint64_t)NE * Ef) throw std::runtime_error("unexpected MoE router shape");
     std::vector<float> v(opt.dry ? 0 : (size_t)NE * E);
     if (!opt.dry)
       for (int e = 0; e < NE; ++e) dequant_row(r.type, r.data + (size_t)e * (r.nbytes / NE), Ef, &v[(size_t)e * E]);
-    L.router_w32 = fn_precise();
+    if (mul && !opt.dry)
+      for (int e = 0; e < NE; ++e)
+        for (int i = 0; i < E; ++i) v[(size_t)e * E + i] *= (*mul)[i];
+    L.router_w32 = mul || fn_precise();
     if (L.router_w32) {
       L.router_bf16 = buf((size_t)NE * E * 4, v.data());
     } else {
@@ -107,7 +111,7 @@
       for (size_t i = 0; i < v.size(); ++i) bf[i] = bf16_round(v[i]);
       L.router_bf16 = buf((size_t)NE * E * 2, bf.data());
     }
-    L.ebias = load_vec(p + "exp_probs_b.bias", NE);
+    if (!mul) L.ebias = load_vec(p + "exp_probs_b.bias", NE);
   }
   void load_moe_latent(Layer& L, const std::string& p) {
     const int E = hp.n_embd, EL = hp.n_embd_exp, Fs = hp.n_ff_shexp;
@@ -130,7 +134,11 @@
   }
   // the router's logits of the rows in hcm_, f32, into rl_
   // (the sigmoid router with a bias and a scale: the options of moe.cl's routing kernels for latent experts)
-  std::string lat_route_defs() const { return " -DROUTE_SIG -DRSCALE=" + flt_def(hp.expert_scale); }
+  // (Hparams::moe_beside_ffn: the softmax, with a scale an expert)
+  std::string lat_route_defs() const {
+    return hp.moe_beside_ffn ? " -DESCALE -DNO_SHGATE" : " -DROUTE_SIG -DRSCALE=" + flt_def(hp.expert_scale);
+  }
+  cl_mem lat_route_arg(const Layer& L) const { return hp.moe_beside_ffn ? L.escale : L.ebias; }
   void router_f32(const Layer& L, int T, int Mp) {
     const int E = hp.n_embd, NE = hp.n_expert;
     gemm::F32In a;
@@ -139,7 +147,7 @@
     // (ARC_MOE_ROUTE_EPI: one token's routing in this launch; layer_moe then skips moe_route)
     if (T == 1 && !gc_rl_) {
       mroute_arm(L, lat_route_defs());
-      mroute_.bias = L.ebias;
+      mroute_.bias = lat_route_arg(L);
     }
     linear_f32("gemm_router", a);
     mroute_.armed = false;
@@ -166,6 +174,43 @@
     aq_ = va, asc_ = vs, absum_ = vb;
     relu2_down(L.down_sh, (int)F, T, Mp, "gemm_down_sh");
     return true;
+  }
+  // x's rows normed with w: quantized in aq_ and in f32 in hcm_, for experts whose router reads f32
+  void norm_quant_f32(cl_mem w, int T, int Mp) {
+    int r0 = 0, E = hp.n_embd, wh = 1, a32 = 1;
+    float eps = hp.eps;
+    set_args(k_rmsnorm_, 0, x_, r0, w, E, Mp, T, eps, aq_, asc_, absum_, hcm_, wh, a32);
+    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
+    h8_last_K_ = -1;
+  }
+  // The experts beside a layer's dense FFN (Hparams::moe_beside_ffn, Gemma 4's 26B): their weights. The router reads
+  // the same normed rows as the experts, so their norm's weights are taken back out of its columns: rmsnorm(x) * s /
+  // sqrt(n_embd) (ffn_gate_inp.scale) is rmsnorm(x) * n2 (pre_ffw_norm_2) times s / sqrt(n_embd) / n2
+  void load_experts_beside(Layer& L, const std::string& p) {
+    const int E = hp.n_embd;
+    const std::string nn = p + "pre_ffw_norm_2.weight";
+    std::vector<float> mul(E, 1.0f);
+    if (!opt.dry) {
+      mul = small_f32(p + "ffn_gate_inp.scale", E);
+      const std::vector<float> n2 = small_f32(nn, E);
+      for (int i = 0; i < E; ++i) {
+        if (!(std::fabs(n2[i]) > 1e-12f)) throw std::runtime_error("unsupported tensor: " + nn + " has a zero weight");
+        mul[i] = mul[i] / std::sqrt((float)E) / n2[i];
+      }
+    }
+    load_router_f32(L, p, &mul);
+    L.moe_norm = load_vec(nn, E);
+    L.escale = load_vec(p + "ffn_down_exps.scale", hp.n_expert);
+    L.beside_ffn_norm = load_vec(p + "post_ffw_norm_1.weight", E);
+    L.beside_exp_norm = load_vec(p + "post_ffw_norm_2.weight", E);
+    load_experts(L, p);
+  }
+  // their step, before layer_ffn, which reads x_ too: the experts' sum into lat_
+  void experts_beside(Layer& L, int T, int Mp) {
+    norm_quant_f32(L.moe_norm, T, Mp);
+    router_f32(L, T, Mp);
+    layer_moe(L, T, Mp);
   }
   // The experts in their latent space beside the shared expert: hco_ = shared(h) + up(rmsnorm(sum)). In: h quantized in
   // aq_, the experts' input rows in hcm_. layer_moe runs the experts on the latent rows, as it does Inkling 2's: their

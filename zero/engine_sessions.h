@@ -188,6 +188,8 @@
     // MoE FFN: router (+ shared-expert gate row), shared expert, routed experts (gate/up/down codes and scales)
     GpuWeight router, gate_sh, up_sh, down_sh;
     cl_mem ebias = nullptr;  // (a sigmoid router: added to an expert's weight for the choice)
+    // (Hparams::moe_beside_ffn: a scale an expert, the FFN's and the experts' output norms before they are joined)
+    cl_mem escale = nullptr, beside_ffn_norm = nullptr, beside_exp_norm = nullptr;
     // single tokens: router rows (padded to rgu_rows()) + shared-expert gate + up rows, one Q8_0 GEMV (they read
     // the same input; three small GEMVs each paid a launch's fixed cost)
     GpuWeight rgu;
@@ -593,6 +595,7 @@
   }
   std::vector<Layer> layers_;
   cl_kernel k_rope_tab_ = nullptr;
+  cl_kernel k_post_join_ = nullptr;  // (post_norm_add -DPNA_BESIDE: Hparams::moe_beside_ffn)
   cl_kernel k_post_norm_ = nullptr;  // (ops.cl post_norm_add: Hparams::post_norms' output norms, block_out)
   // the Qwen hybrids' RoPE table (ARC_ROPE_TAB) and the rows it holds: rotary positions from qrt_pos_, qrt_T_ of them
   cl_kernel k_attn_prep_t_ = nullptr, k_rope_tab_q_ = nullptr;

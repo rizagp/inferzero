@@ -134,7 +134,11 @@ inline float sig_p(float g) { return 1.0f / (1.0f + exp(-g)); }
 #define ROUTE_V(g, e) (g)
 #define ROUTE_PK(gv, mx, lg, gi) ROUTE_P(gv, mx)
 #define ROUTE_W(pk, sum) ((pk) / (sum))
+#ifdef NO_SHGATE  // (no shared expert, no gate column in the logits: Gemma 4, whose dense FFN is the layer's own)
+#define SGATE(lg) 0.0f
+#else
 #define SGATE(lg) (1.0f / (1.0f + exp(-(lg)[NE])))
+#endif
 #endif
 #define ROUTE_P(g, mx) exp((g) - (mx))
 // Router logits per lane: NEV = ceil(NE / 16) per lane. An expert count that is not a multiple of 16 (a pruned
@@ -226,6 +230,12 @@ inline void moe_route1_sg(MR_LOGITS logits, __global float* sgate, __global int*
 #undef NU
 #endif
 // ---- mroute end
+// the gate's activation of the experts' gate x up: SiLU; -DFFN_GELU (Hparams::ffn_gelu, Gemma 4) GELU's tanh form
+#ifdef FFN_GELU
+#define GU_ACT(g) (0.5f * (g) * (1.0f + tanh(0.7978845608f * ((g) + 0.044715f * (g) * (g) * (g)))))
+#else
+#define GU_ACT(g) ((g) / (1.0f + exp(-(g))))
+#endif
 // (-DMOE_RELU2: experts without a gate matrix, h the up projection alone and their activation, ops.cl's
 //  relu2, taken where moe_quant reads it)
 #ifdef MOE_RELU2
@@ -498,7 +508,7 @@ __kernel void moe_gateup(__global const uint* wg, __global const ushort* sg, __g
   for (int m = 0; m < TM; ++m)
     if (m < nr) {
       const float x = rg[m];
-      h[(size_t)(r0 + m) * F + g * SG + l] = x / (1.0f + exp(-x)) * ru[m];
+      h[(size_t)(r0 + m) * F + g * SG + l] = GU_ACT(x) * ru[m];
     }
 }
 
@@ -572,7 +582,7 @@ __kernel void moe_silu_mul(__global float* h, __global const float* u, int F, in
   if (c >= fv) return;
   const size_t i = (size_t)r * F + c;
   const float g = h[i];
-  h[i] = g / (1.0f + exp(-g)) * u[i];
+  h[i] = GU_ACT(g) * u[i];
 }
 
 // y[slot][N] = weight(slot) * (h[slot] W_down^T) for one tile and 16 columns. grid (N, max_tiles), local (16, 1)

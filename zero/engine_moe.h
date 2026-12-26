@@ -137,7 +137,7 @@
       set_args(k, 0, rl, sgate_, mtiles_, stok_, swt_, minv_);
       if (hp.ds41) set_args(k, 6, dsl_[L.il].ebias);
       if (ink) set_args(k, 6, ink_esc_dn(L.il), ink_ebias(L.il));  // (-DESCALE then -DROUTE_SIG's bias)
-      if (lat) set_args(k, 6, L.ebias);
+      if (lat) set_args(k, 6, lat_route_arg(L));
       size_t g1 = 16, l1 = 16;
       run("moe_route", k, 1, &g1, &l1);
       if (tp_moe()) tp_moe_tiles1();  // (multi-GPU: this GPU's experts' tiles only, zero/mgpu/engine_tp_shard.h)
@@ -146,7 +146,7 @@
       set_args(k, 0, ink ? ink_rl_ : rl_, ldl, mids_, mwts_, sgate_, mtiles_, stok_, swt_, minv_);
       if (hp.ds41) set_args(k, 9, dsl_[L.il].ebias);
       if (ink) set_args(k, 9, ink_esc_dn(L.il), ink_ebias(L.il));
-      if (lat) set_args(k, 9, L.ebias);
+      if (lat) set_args(k, 9, lat_route_arg(L));
       size_t g1 = (size_t)16 * T, l1 = g1;
       run("moe_route", k, 1, &g1, &l1);
     } else {
@@ -155,7 +155,7 @@
         set_args(k, 0, ink ? ink_rl_ : rl_, ldl, T, mids_, mwts_, sgate_, mcount_);
         if (hp.ds41) set_args(k, 7, dsl_[L.il].ebias);
         if (ink) set_args(k, 7, ink_esc_dn(L.il), ink_ebias(L.il));
-        if (lat) set_args(k, 7, L.ebias);
+        if (lat) set_args(k, 7, lat_route_arg(L));
         size_t gws[2] = {16, (size_t)T}, lws[2] = {16, 1};
         run("moe_route", k, 2, gws, lws);
       }

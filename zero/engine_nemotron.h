@@ -253,16 +253,11 @@
     } else if (L.ffn == 2) {
       // (the normed rows in f32 too, for the router, and quantized again for the experts: the shared expert's
       //  activations take their place in aq_)
-      int r0 = 0, E = hp.n_embd, wh = 1, a32 = 1;
-      float eps = hp.eps;
-      set_args(k_rmsnorm_, 0, x_, r0, L.attn_norm, E, Mp, T, eps, aq_, asc_, absum_, hcm_, wh, a32);
-      size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
-      run("rmsnorm_quant", k_rmsnorm_, 2, gws, lws);
-      h8_last_K_ = -1;
+      norm_quant_f32(L.attn_norm, T, Mp);
       router_f32(L, T, Mp);
       if (!shexp_beside(L, T, Mp)) {
         ffn_relu2(L.up_sh, L.down_sh, T, Mp, "gemm_up_sh", "gemm_down_sh");
-        quant_rows(hcm_, E, Mp, T, 1);
+        quant_rows(hcm_, hp.n_embd, Mp, T, 1);
       }
       layer_moe(L, T, Mp);  // (x_ += the experts' sum)
     } else {

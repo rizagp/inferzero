@@ -852,7 +852,7 @@
   // get their int8 input and the router's rows from the model's own step, not from layer_moe: called alone it read
   // whatever aq_ held, so the paths were compared on leftovers (until 2026-12-24)
   cl_mem gc_moe_step(Layer& L, const std::vector<float>& xs, int T, int Mp) {
-    const bool streams = hp.n_embd_exp > 0 && !hp.one_mixer;
+    const bool streams = hp.n_embd_exp > 0 && !hp.one_mixer && !hp.moe_beside_ffn;
     const cl_mem in = streams ? hcm_ : x_;
     const size_t bytes = (size_t)T * hp.n_embd * 4;
     CL_CHECK(clEnqueueWriteBuffer(cl_.queue, in, CL_TRUE, 0, bytes, xs.data(), 0, nullptr, nullptr));
@@ -861,6 +861,10 @@
       quant_rows(hcm_, hp.n_embd, Mp, T, 1);
       layer_moe_latent(L, T, Mp);
       return hco_;
+    }
+    if (hp.moe_beside_ffn) {
+      experts_beside(L, T, Mp);
+      return lat_;
     }
     if (hp.one_mixer) layer_one_mixer(L, T, Mp);
     else layer_moe(L, T, Mp);

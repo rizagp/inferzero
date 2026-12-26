@@ -1,5 +1,5 @@
 // Gemma 4 (GGUF architecture gemma4), part of the Engine class: the model described in Hparams, run by the shared
-// layers (layer_attn, layer_ffn) with no code of its own. The 12B, 31B, E4B and E2B so far (docs/design-gemma4-new.md):
+// layers (layer_attn, layer_ffn) with no code of its own. docs/design-gemma4-new.md:
 //  - a token's embedding times sqrt(n_embd) (embd_scale), an image's rows as they are;
 //  - attention: q and k RMS-normed per head with weights, v without (v_norm), no output gate (attn_no_gate), the
 //    scores not divided by sqrt(head) (attn_scale 1); RoPE over the whole head on NeoX's halves (rope_halves);
@@ -10,6 +10,7 @@
 //    a number of the layer's (Layer::out_scale); gelu(gate) * up in the FFN (ffn_gelu);
 //  - E2B and E4B: values of each layer's own for every token (n_ple, zero/engine_ple.h), and the last layers read the
 //    K / V of the last sliding or global layer that has its own (AttnLayer::kv_from);
+//  - the 26B: experts beside each layer's dense FFN (moe_beside_ffn, zero/engine_streams.h experts_beside);
 //  - the head: output_norm, the embeddings as the output matrix, a tanh softcap.
 // llama.cpp's graph is the reference; tools/ref_forward.cpp's gemma4_layers follows it in f32 for the KL.
 
@@ -26,9 +27,6 @@
           return "Gemma 4 runs from Google's QAT Q4_0 files only (huggingface.co/google, the "
                  "gemma-4-*-it-qat-q4_0-gguf repositories); " + name + " in this file is " + ggml_type_name(t->type);
       }
-    if (f.get_int(a + "expert_count", 0) > 0)
-      return "Gemma 4's 26B does not run in this version: its code is being written anew (the releases up to "
-             "2026.12.25.01 run it)";
     return "";
   }
 
@@ -45,7 +43,7 @@
     hp.n_layer = I("block_count");
     if (hp.n_layer <= 0 || hp.n_layer > 4096) throw std::runtime_error("invalid block_count in the GGUF");
     hp.n_embd = I("embedding_length");
-    hp.n_ff = I("feed_forward_length");
+    hp.n_ff = padded_k(I("feed_forward_length"));  // (the 26B's 2,112 as 2,304, zeros past it)
     hp.n_head = I("attention.head_count");
     hp.full_attn_interval = 1;  // (recurrent() is false for every layer)
     hp.eps = (float)f_.get_float(a + ".attention.layer_norm_rms_epsilon", 1e-6);
@@ -75,6 +73,18 @@
       throw std::runtime_error("unsupported Gemma 4 per-layer embedding size or shared layers");
     if (hp.n_ple && (opt.pp_begin > 0 || opt.pp_end >= 0))
       throw std::runtime_error("Gemma 4's E2B and E4B run on one GPU: their layer split is not written yet");
+    if (hp.n_expert = (int)f_.get_int(a + ".expert_count", 0); hp.n_expert > 0) {
+      hp.moe = hp.moe_std = hp.moe_beside_ffn = true;
+      hp.n_embd_exp = hp.n_embd;  // (by the latent experts' path, on the residual's own width)
+      hp.n_expert_used = I("expert_used_count");
+      hp.n_ff_exp = I("expert_feed_forward_length");
+      hp.n_ff_exp_pad = padded_k(hp.n_ff_exp);
+      if (hp.n_expert % 16 || hp.n_expert > 4096 || hp.n_expert_used < 1 ||
+          hp.n_expert_used > std::min(16, hp.n_expert) || hp.n_ff_exp <= 0 || hp.n_ff_exp % 32 || hp.n_ple)
+        throw std::runtime_error("unsupported Gemma 4 expert shape");
+    } else if (I("feed_forward_length") % 256) {
+      throw std::runtime_error("unsupported Gemma 4 FFN width");
+    }
     const GgufTensor* ff = f_.find("rope_freqs.weight");
     hp.attn_layers.assign(hp.n_layer, gemm::AttnLayer{});
     bool ok = win > 0 && hds == 256 && (hdg == 512 || hdg == 256) && I("rope.dimension_count", hdg) == hdg &&

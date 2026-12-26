@@ -298,26 +298,42 @@ __kernel void stream_write(__global float* x, __global const float* u, float16 m
 // (Hparams::post_norms, Muse Glimmer: at its own eps, 1e-8, not the pre-norms'; zero/engine_qwen.h block_out).
 // t holds the output product, a split's sum whole there. Work-group: 256 items per row; grid (256, M).
 // -DPNA_SCALE: the sum times s, a layer's output scale (Layer::out_scale)
+// -DPNA_BESIDE: two outputs joined, the dense FFN's t and the experts' y beside it, each with a norm of its own
+// (Hparams::moe_beside_ffn, Gemma 4's 26B): rmsnorm(t) * w1 + rmsnorm(y) * w2 in t's place
 #ifdef PNA_SCALE
 #define PNA_ARG , float s
+#define PNA_MUL * s
 #else
 #define PNA_ARG
+#define PNA_MUL
+#endif
+#ifdef PNA_BESIDE
+#define PNA_ARG2 , __global const float* y, __global const float* w1, __global const float* w2
+#define PNA_T(i) (tr[i] * rt * w1[i] + yr[i] * ry * w2[i])
+#else
+#define PNA_ARG2
+#define PNA_T(i) tr[i]
 #endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void post_norm_add(__global float* x, __global const float* t, __global const float* w, int K,
-                            float eps PNA_ARG) {
+                            float eps PNA_ARG PNA_ARG2) {
   const int m = get_group_id(1);
   __global const float* tr = t + (size_t)m * K;
   __global float* xr = x + (size_t)m * K;
+#ifdef PNA_BESIDE
+  __global const float* yr = y + (size_t)m * K;
+  float st = 0.0f, sy = 0.0f;
+  for (int i = get_local_id(0); i < K; i += get_local_size(0)) st += tr[i] * tr[i], sy += yr[i] * yr[i];
+  const float rt = rsqrt(work_group_reduce_add(st) / K + eps), ry = rsqrt(work_group_reduce_add(sy) / K + eps);
+#endif
   float ss = 0.0f;
-  for (int i = get_local_id(0); i < K; i += get_local_size(0)) ss += tr[i] * tr[i];
+  for (int i = get_local_id(0); i < K; i += get_local_size(0)) {
+    const float v = PNA_T(i);
+    ss += v * v;
+  }
   ss = work_group_reduce_add(ss);
   const float r = rsqrt(ss / K + eps);
-#ifdef PNA_SCALE
-  for (int i = get_local_id(0); i < K; i += get_local_size(0)) xr[i] = (xr[i] + tr[i] * r * w[i]) * s;
-#else
-  for (int i = get_local_id(0); i < K; i += get_local_size(0)) xr[i] += tr[i] * r * w[i];
-#endif
+  for (int i = get_local_id(0); i < K; i += get_local_size(0)) xr[i] = (xr[i] + PNA_T(i) * r * w[i]) PNA_MUL;
 }
 // (zero/engine_outch.h: a product's missing part, row m's kept value times the weight's column)
 __kernel void outch_add(__global float* C, int ldc, int c_off, __global const float* col, __global const float* kept,

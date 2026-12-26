@@ -383,10 +383,6 @@
       //  MoE models with streamed experts on one GPU, the experts smaller than its memory. Elsewhere as without it)
       // (ARC_H8_DENSE too, Inkling 2 included: H8 reads weights decoded just in time, engine_xe2.h h8p_gpu)
       const bool h8d = !wr && h8p_gpu();
-      if (h8d && hp.gemma4) {  // (a dense model: just in time as in the preset, no expert cache to give room to)
-        w8_resident = false;
-        return;
-      }
       if ((wr && atoi(wr) == 0) || h8d) {
         const bool one_gpu = !tp_on() && opt.pp_size <= 1;
         if (hp.moe_std && opt.stream_experts && one_gpu && zrt::D().global_mem && !hp.ds41 &&
@@ -404,6 +400,10 @@
       static const bool keep = wr && atoi(wr) != 0;
       const uint64_t mem = split_min_mem();
       if (hp.moe_std && opt.stream_experts && !keep && mem && ex > mem) w8_resident = false;
+      return;
+    }
+    if (hp.gemma4 && !getenv("ARC_W8_RESIDENT") && h8p_gpu()) {  // (just in time as in the preset, no expert cache to
+      w8_resident = false;                                       //  give room to)
       return;
     }
     size_t raw = 0, w8 = 0;

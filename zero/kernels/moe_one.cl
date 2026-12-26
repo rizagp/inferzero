@@ -10,6 +10,12 @@
 // -DSG8: 8-lane XMX (Alchemist, the 140T): a sub-group of 8 lanes, its weights in groups of 8 columns (decode_w8_one
 // -DONE_GL=8)
 // -DDP4A: GPUs without XMX, the same integer sums from the dot products of 4, 16 lanes, the weights as for 16-lane XMX
+// the gate's activation of the experts' gate x up: SiLU; -DFFN_GELU (Hparams::ffn_gelu, Gemma 4) GELU's tanh form
+#ifdef FFN_GELU
+#define GU_ACT(g) (0.5f * (g) * (1.0f + tanh(0.7978845608f * ((g) + 0.044715f * (g) * (g) * (g)))))
+#else
+#define GU_ACT(g) ((g) / (1.0f + exp(-(g))))
+#endif
 #ifdef SG8
 #define SG 8
 typedef int8 AROWS;  // (8 rows of 32 values: 4 bytes a lane)
@@ -226,7 +232,7 @@ __kernel void moe_one(__global const uint* restrict wq, __global const uint* res
         __global uint* cp = (__global uint*)(C + (size_t)(r0 + m) * ldc + (gc + n) * SG);
         if (accumulate == 2) {
           const float gate = as_float(intel_sub_group_block_read(cp));
-          r *= gate / (1.0f + exp(-gate));
+          r *= GU_ACT(gate);
         }
         intel_sub_group_block_write(cp, as_uint(r));
       }

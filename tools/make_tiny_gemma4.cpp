@@ -15,7 +15,7 @@
 // 30; the head tied to the embeddings. Types: matrices Q4_0, embeddings Q6_K, per_layer_model_proj F16, the rest F32.
 // The vocabulary (512): the real specials, the 256 byte tokens <0xXX> (any text encodes), then plain tokens.
 //
-// The engine runs --kind dense so far, with its own types (zero/engine_gemma4.h gemma4_refusal); the reference all.
+// The engine runs every kind, with its own types (zero/engine_gemma4.h gemma4_refusal); the reference all.
 //
 // --mats-type T, --tensor-type SUBSTR=T, --scale S: as make_tiny_glimmer's; the experts' matrices too.
 //

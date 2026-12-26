@@ -1420,7 +1420,8 @@
       //  neither the layer's attention weights nor its KV cache; ctx_bytes counts none, and the expert cache and
       //  --ctx auto get the room. hp.n_head_kv stays 1 there, so no kernel changes. The KV walkers (kv_layers,
       //  zero_context, the slots' roles) skip the layers without buffers, as every shard still takes part. #202)
-      if (hp.moe_layer(il)) {
+      if (hp.moe_beside_ffn) load_experts_beside(L, p);  // (zero/engine_streams.h; the dense FFN below)
+      if (hp.moe_layer(il) && !hp.moe_beside_ffn) {
         if (hp.one_mixer) load_moe_plain(L, p);
         else if (hp.n_embd_exp > 0) load_moe_latent(L, p);  // (zero/engine_streams.h)
         else load_moe(L, p);
@@ -1437,13 +1438,17 @@
         L.down = load_w(p + "ffn_down.weight");
         expect(L.gate, 2 * hp.n_ff, hp.n_embd, p + "ffn_gate.weight + ffn_up.weight");
       } else {
-        L.gate = load_w(p + "ffn_gate.weight");
-        L.up = load_w(p + "ffn_up.weight");
-        L.down = load_w(p + "ffn_down.weight");
+        // (moe_beside_ffn: n_ff is the file's width padded to whole superblocks, zero rows and columns)
+        const auto ffn_w = [&](const char* n, int rows) {
+          return hp.moe_beside_ffn ? load_w_pad(p + n, rows) : load_w(p + n);
+        };
+        L.gate = ffn_w("ffn_gate.weight", hp.n_ff);
+        L.up = ffn_w("ffn_up.weight", hp.n_ff);
+        L.down = ffn_w("ffn_down.weight", hp.n_embd);
         expect(L.gate, hp.n_ff, hp.n_embd, p + "ffn_gate.weight");
         expect(L.up, hp.n_ff, hp.n_embd, p + "ffn_up.weight");
       }
-      if (!hp.moe && !hp.ffn_relu2) expect(L.down, hp.n_embd, hp.n_ff, p + "ffn_down.weight");
+      if ((!hp.moe || hp.moe_beside_ffn) && !hp.ffn_relu2) expect(L.down, hp.n_embd, hp.n_ff, p + "ffn_down.weight");
       clFinish(cl_.queue);
     }
     // MTP (nextn) block: eh_proj + one gated-attention layer + FFN, sharing the output head

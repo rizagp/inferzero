@@ -88,9 +88,18 @@ Step 6 is written too, the same way untested on a GPU: the layers that read anot
 no cache of their own, their `attn_prep` launched for q alone) and the per-layer embeddings (`zero/engine_ple.h`). On
 one GPU; a prompt longer than a chunk runs chunk by chunk, not layer by layer.
 
-The H8 products are off for Gemma 4 until they are measured on this code (`h8_model_ok`), which is not a decision
-against them: one H8 pass gave KL 0.155 on the 12B in the old code. Next to measure: H8 with the activations or the
-weights in two planes, and H8 in part of the matrices or layers.
+Step 5 is written, untested on a GPU as well: the 26B's experts run before the layer's dense FFN on the path NemoChonk's
+and Nemotron-H's take (`Hparams::moe_beside_ffn`, `Engine::experts_beside`), with a softmax router and a scale an
+expert (moe.cl `-DESCALE -DNO_SHGATE`), GELU in every expert kernel and in the CPU's experts, and one kernel that norms
+both outputs, joins them and adds them to the row (`post_norm_add -DPNA_BESIDE`). The router reads the experts' own
+normed rows: their norm's weights are taken out of its columns at load, so no second norm runs. The expert cache, the
+RAM tier and the CPU's experts are the shared ones. Its gate and up take decode + GEMM only on 16-lane XMX
+(`moe_gemm_pad_on`: 704 rows padded to 768); the A770's wide expert tile for it is the Optimizer's to measure.
+
+The H8 products are off for Gemma 4 by default until they are measured on this code, which is not a decision against
+them: one H8 pass gave KL 0.155 on the 12B in the old code. `ARC_H8=1` runs them in the one-pass mode, and
+`ARC_H8_DENSE=1` in the two-pass modes with the activations or the weights in two planes (`ARC_H8_W2`);
+`ARC_H8_ROLES` and `ARC_H8_LAYERS` keep them to some matrices and layers.
 
 On Alchemist every XMX product takes the split form (DPASW, only on cards with fused EU pairs), the B-series the
 16-lane wide tile: the dense products through `gemm_xw8.cl`, the experts and the attention through the shared kernels as

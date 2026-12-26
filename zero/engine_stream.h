@@ -235,7 +235,7 @@
   //  a package of theirs alike, zero/gguf_pack.h)
   // (the experts' down rows where the file has fewer: ExpertStore::down_rows)
   uint32_t down_pad() const { return hp.n_embd_file ? (uint32_t)hp.n_embd : 0; }
-  bool float_experts_q8() const { return hp.inkling || hp.n_embd_exp > 0; }
+  bool float_experts_q8() const { return hp.inkling || (hp.n_embd_exp > 0 && !hp.moe_beside_ffn); }
   void open_experts() {
     xc_ = std::make_unique<XCache>();
     const std::vector<std::string> pre = expert_prefixes();
@@ -984,7 +984,7 @@
   //  B60 / B580's Qwen4, its blocking reads of the prediction)
   bool xpredict_ok() const {
     const int m = xpredict_mode();
-    if (!m || !xc_ || !hp.moe_std || hp.inkling || hp.ds41 || tp_moe()) return false;
+    if (!m || !xc_ || !hp.moe_std || hp.inkling || hp.ds41 || hp.moe_beside_ffn || tp_moe()) return false;
     if (m == 1 && !xpredict_fam()) {
       static bool said = false;
       if (!said) {
@@ -1421,19 +1421,35 @@
     size_t gws[2] = {(size_t)NN, (size_t)nsb}, lws[2] = {lx, 1};
     run(nm.c_str(), k, 2, gws, lws);
   }
+  // every expert's rows of one matrix, one expert after the other, taken out of a tensor that holds gate and up
+  // together, or padded with zero blocks to whole superblocks (experts not streamed)
+  cl_mem upload_experts(const ExpertStore::Src& m, int K) {
+    const GgufTensor& t = *m.t;
+    const size_t prow = (size_t)padded_k(K) / 256 * gguf_sb_bytes(t.type), rows = (size_t)hp.n_expert * m.rows;
+    if (opt.dry || leave_out_) return upload_padded(t.type, nullptr, rows * prow);
+    const size_t row = t.nbytes / ((size_t)hp.n_expert * m.per);  // (a row's bytes in the file)
+    std::vector<uint8_t> all(rows * prow);
+#pragma omp parallel for
+    for (int e = 0; e < hp.n_expert; ++e) {
+      const uint8_t* s = t.data + ((size_t)e * m.per + m.row0) * row;
+      uint8_t* d = all.data() + (size_t)e * m.rows * prow;
+      if (K % 256) pad_small_block_rows(t.type, s, (int)m.rows, K, d);
+      else memcpy(d, s, m.rows * row);
+    }
+    return upload_padded(t.type, all.data(), all.size());
+  }
   // layer L's standard experts (hp.moe_std): their types, and their rows on the GPU unless they are streamed
   void load_experts(Layer& L, const std::string& p) {
-    const char* names[3] = {"gate", "up", "down"};
     const int E = hp.exp_embd();
     const uint64_t Ef = hp.n_embd_file ? (uint64_t)hp.n_embd_file : (uint64_t)E;  // (the file's width)
-    const uint64_t per_expert = (uint64_t)hp.n_ff_exp * Ef;  // weights of one expert matrix
     for (int i = hp.expert_gate() ? 0 : 1; i < 3; ++i) {
-      const GgufTensor& t = f_.get(p + "ffn_" + names[i] + "_exps.weight");
+      const ExpertStore::Src m = ExpertStore::src(f_, p, i);  // (gate and up may be one tensor, gate rows first)
+      const GgufTensor& t = *m.t;
       const uint32_t type = float_experts_q8() && stream_ && ExpertStore::is_float_type(t.type) ? (uint32_t)GGML_Q8_0
                                                                                                 : t.type;
       const uint64_t K = t.dims.empty() ? 0 : t.dims[0];  // (the shape tested below before anything else of it)
-      if (t.dims.size() != 3 || t.dims[2] != (uint64_t)hp.n_expert || t.nelements() != per_expert * hp.n_expert ||
-          K != (i == 2 ? (uint64_t)hp.n_ff_exp : Ef) ||
+      if (t.dims.size() != 3 || t.dims[2] != (uint64_t)hp.n_expert || t.nelements() != m.per * K * hp.n_expert ||
+          K != (i == 2 ? (uint64_t)hp.n_ff_exp : Ef) || m.rows != (i == 2 ? Ef : (uint64_t)hp.n_ff_exp) ||
           // (every 32-value block type: rows padded with zero blocks (pad_small_block_rows, the
           //  expert file and pin_mtp_experts alike). Flash Next's MTP head files have Q4_0 or Q8_0 experts; Q8_0 was
           //  refused here, "unexpected expert tensor blk.48.ffn_down_exps.weight" (gee456, issue #31, 2026-11-17))
@@ -1441,10 +1457,10 @@
         throw std::runtime_error("unexpected expert tensor " + t.name);
       if (!is_w8_type(type))
         throw std::runtime_error("unsupported expert tensor " + t.name + " (" + ggml_type_name(t.type) + ")");
-      if (K % 256 && !stream_) throw std::runtime_error("this model runs with expert streaming only");
-      if (!stream_) L.ex_q[i] = upload_padded(t.type, t.data, t.nbytes);
+      if (!stream_ && (K % 256 || m.per != m.rows)) L.ex_q[i] = upload_experts(m, (int)K);
+      else if (!stream_) L.ex_q[i] = upload_padded(t.type, t.data, t.nbytes);
       else
-        stream_bytes_ += ExpertStore::rec_rows(t.dims[1], i, down_pad()) * t.dims[2] * (padded_k((int)K) / 256) *
+        stream_bytes_ += ExpertStore::rec_rows(m.rows, i, down_pad()) * t.dims[2] * (padded_k((int)K) / 256) *
                          raw_padded_sb_bytes(type);
       L.ex_type[i] = type;
     }

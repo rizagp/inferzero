@@ -15,7 +15,7 @@
     x16_reserve(M, maxK);  // (the f16 XMX GEMM's activations, when it is on: zero/xe2/engine_xe2.h)
     h8_reserve(M, maxK);   // (the H8 GEMM's rotated activations and staged scales, ARC_H8=1: zero/engine_h8.h)
     if (hp.hc_lin) hco_ = buf(M * hp.n_embd * 4);
-    if ((hp.hc_lin || hp.one_mixer) && hp.moe) {
+    if ((hp.hc_lin || hp.one_mixer || hp.moe_beside_ffn) && hp.moe) {
       hcm_ = buf(M * hp.n_embd * 4);
     }
     if (hp.hc) {

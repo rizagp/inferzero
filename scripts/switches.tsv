@@ -193,13 +193,13 @@ ARC_H8_FUSE	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind	catalog + tuner
 ARC_H8_GRF	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind	catalog + tuner
 ARC_H8_HB	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
 ARC_H8_INT	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
-ARC_H8_LAYERS	H8 (rotated int8 prompt GEMMs)	yes	none	stays hidden: test / log / profile
+ARC_H8_LAYERS	H8 (rotated int8 prompt GEMMs)	yes	docs	stays hidden: test / log / profile
 ARC_H8_MIN	H8 (rotated int8 prompt GEMMs)	yes	user,sweep	stays: a user option
 ARC_H8_NORM	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
 ARC_H8_OUT	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
 ARC_H8_Q2	H8 (rotated int8 prompt GEMMs)	yes	user,kind,test	stays: a user option
 ARC_H8_REUSE	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
-ARC_H8_ROLES	H8 (rotated int8 prompt GEMMs)	yes	none	stays hidden: test / log / profile
+ARC_H8_ROLES	H8 (rotated int8 prompt GEMMs)	yes	docs	stays hidden: test / log / profile
 ARC_H8_SB	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner
 ARC_H8_SWI	H8 (rotated int8 prompt GEMMs)	yes	sweep,kind,test	catalog + tuner
 ARC_H8_W2	H8 (rotated int8 prompt GEMMs)	yes	kind	catalog + tuner

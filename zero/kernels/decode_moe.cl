@@ -21,6 +21,12 @@ inline float situ_act(float g, float u) {
 #else
 #define SITU_ARG
 #endif
+// the gate's activation of the experts' gate x up: SiLU; -DFFN_GELU (Hparams::ffn_gelu, Gemma 4) GELU's tanh form
+#ifdef FFN_GELU
+#define GU_ACT(g) (0.5f * (g) * (1.0f + tanh(0.7978845608f * ((g) + 0.044715f * (g) * (g) * (g)))))
+#else
+#define GU_ACT(g) ((g) / (1.0f + exp(-(g))))
+#endif
 // (-DGU_SWQ: the shared expert's swiglu_quant in the launch's last row of work-groups, its own outputs)
 #ifdef GU_SWQ
 #define SWQ_ARGS , __global const float* swq_gu, int swq_F, int swq_M, int swq_Mv, __global char* swq_aq, \
@@ -361,7 +367,7 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
             h[(size_t)(r0 + m) * HLD + n] = gc / (1.0f + exp(-gc)) * uc;
           }
 #else
-          if (lane == 0 && n < F && m < nr) h[(size_t)(r0 + m) * HLD + n] = g / (1.0f + exp(-g)) * u;
+          if (lane == 0 && n < F && m < nr) h[(size_t)(r0 + m) * HLD + n] = GU_ACT(g) * u;
 #endif
         }
       }
@@ -451,7 +457,7 @@ __kernel void moe_gateup_q(__global const uchar* rg, __global const uchar* ru, i
         h[(size_t)(r0 + m) * HLD + n] = gc / (1.0f + exp(-gc)) * uc;
       }
 #else
-      if (lane == 0 && n < F && m < nr) h[(size_t)(r0 + m) * HLD + n] = g / (1.0f + exp(-g)) * u;
+      if (lane == 0 && n < F && m < nr) h[(size_t)(r0 + m) * HLD + n] = GU_ACT(g) * u;
 #endif
     }
 #endif
@@ -1096,7 +1102,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
         const float es = esc_gu[e];
         v = situ_act(g * es, v * es);
 #else
-        v *= g / (1.0f + exp(-g));
+        v *= GU_ACT(g);
 #endif
       }
       intel_sub_group_block_write(cp, as_uint(v));
@@ -1381,7 +1387,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
         const float es = esc_gu[e];
         v = situ_act(g * es, v * es);
 #else
-        v *= g / (1.0f + exp(-g));
+        v *= GU_ACT(g);
 #endif
       }
       intel_sub_group_block_write(cp, as_uint(v));
