@@ -283,7 +283,11 @@ __kernel void h8r_act(__global const uint* restrict aq, __global const float* re
   const uint l = get_sub_group_local_id();
   float v[ROT_NV];
 #ifdef H8F
+#ifdef H8A_LD  // (the encoders' rows, strategies/enc_h8.h: H8A_LD floats apart, H8A_KV values, zeros up to K)
+  __global const float* fr = (__global const float*)aq + (size_t)m * H8A_LD + bk * HB + 4 * l;
+#else
   __global const float* fr = (__global const float*)((__global const char*)aq + H8F) + (size_t)m * K + bk * HB + 4 * l;
+#endif
 #else
   __global const uint* qr = aq + (size_t)m * (K / 4) + bk * (HB / 4);
   // (the scales of value e of the row at asc[(e / 32) * M + m] with act32, else [(e / 256) * M + m])
@@ -297,7 +301,11 @@ __kernel void h8r_act(__global const uint* restrict aq, __global const float* re
   for (int r = 0; r < ROT_NV / 4; ++r) {
     const uint i0 = 64 * r + 4 * l;  // (the lane's 4 values of this 64, in the block)
 #ifdef H8F
+#ifdef H8A_LD
+    const float4 fv = bk * HB + i0 < H8A_KV ? vload4(0, fr + 64 * r) : (float4)(0.0f);
+#else
     const float4 fv = vload4(0, fr + 64 * r);
+#endif
     v[4 * r + 0] = rot_sign(fv.s0, i0 + 0);
     v[4 * r + 1] = rot_sign(fv.s1, i0 + 1);
     v[4 * r + 2] = rot_sign(fv.s2, i0 + 2);

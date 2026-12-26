@@ -182,6 +182,10 @@ struct F16In {
   int lda = 0;
   cl_mem w = nullptr;  // the f16 rows [N][K]
   int K = 0, N = 0;
+  // the weights in the H8 wide tile's form in place of w (strategies/enc_h8.h enc_h8_weight): rotated int8 rows of h8K
+  // values, a scale a row; M is then a multiple of 128 and C holds all M rows
+  cl_mem h8 = nullptr, h8c = nullptr;
+  int h8K = 0;
   cl_mem C = nullptr;  // the output, its row stride and the first column written
   int ldc = 0, c_off = 0;
   bool acc = false;    // added to C
@@ -192,6 +196,7 @@ struct F16Params {
   int lanes = 0;        // 0 vit_gemm_f16; 16 / 8 vit_gemm_x with sub-groups of that many lanes
   int rows = 16;        // rows a sub-group
   int wgy = 8;          // row tiles a work-group, halved until it divides theirs
+  bool h8 = false;      // the H8 wide tile (gemm_xw / gemm_xw8) in place of both
   bool split = false;   // vit_gemm_x at 8 lanes with its DPAS split over a fused EU pair (dpasw)
 };
 
