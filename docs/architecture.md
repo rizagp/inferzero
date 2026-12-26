@@ -109,6 +109,7 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             Zero) + ze_min.h, xcache.h + expert_store.h + io_beat.h (MoE experts on the SSD, in RAM, GPU cache;
             xtrace_replay.h replays a route trace through the cache; tier_free.h and xram_plan.h: the RAM tier's free
             space and its room on Windows), hc_rows.h (how Flash Next's and Qwen4's mixers are stored),
+            kernel_ahead.h (after an update, the kernels a model used before compiled on several threads),
             kernel_kit.h (runz --kernel-kit: each kernel's forms timed alone), gemm_check.h + gemm_plan.h (the
             products' checks, the log of which kernel each takes),
             gguf_pack.h (MoE model packages), serverz.cpp / runz.cpp / transcribez.cpp,
@@ -130,12 +131,12 @@ zero/       the engine: engine.h (the forward passes, dispatch) with its parts, 
             kinds and their defaults, catalog.h, accuracy.h the int8 passes a model needs, modes.h the forms of the
             three modes, attn_plan.h / float_attn.h / moe_plan.h / expert_types.h the plans of the attention and the
             experts, layer.h the calls and the planner, strategies/ gemv.h / tile.h / f32.h / f16.h / expert.h /
-            mixer.h / attn.h / attn_float.h /
+            mixer.h / attn.h / attn_float.h / ink_attn.h /
             vit_attn.h: the GEMV, prompt tile, f32, encoder, MoE expert, mixer and attention strategies with their
             switches and route functions), xe2/ (other
             switches and defaults of GPUs with XMX: engine_xe2.h the defaults per GPU kind, the Arc
             140T preset, attention on XMX, the f16 GEMM; engine_xw.h the wide-tile H8 GEMM; engine_moe_xw.h the MoE
-            expert GEMM on XMX; engine_ink_x.h Inkling's prompt attention on XMX),
+            expert GEMM on XMX),
             mgpu/ (one model over several GPUs: engine_tp.h TpEngine and the sums,
             engine_tp_shard.h what a shard holds, tp_rules.h the split rules by block kind,
             engine_pp.h the layer split, pp_cut.h where it may not cut a model,
