@@ -5,7 +5,8 @@
 - **Gemma 4 anew: in the server.** Chats with reasoning and tool calls, pictures, sound, the three modes and the drafter,
   on one GPU or with `--split layer`, for Google's QAT Q4_0 files (E2B, E4B, 12B, 26B, 31B); another Gemma 4 file is
   listed with the reason it cannot load. A tool call follows its tool's schema token by token. Tool rounds of earlier
-  turns keep their reasoning, so a new message does not have the tools' results read again.
+  turns keep their reasoning, so a new message does not have the tools' results read again. Its E4B writes transcripts
+  again (`model: e4b`), and the launchers and `setup` download all five sizes with their drafter and projector.
 - **Gemma 4 anew: its drafter, its pictures and its audio.** Google's assistant drafter (`mtp-*.gguf`)
   runs on the shared layers and reads the model's own K / V in every mode. Both picture encoders run on the GPU: the ViT
   of the 26B, 31B, E2B and E4B with 9 launches a layer, and the 12B's embedder, which was on the CPU. So do both audio
@@ -20,11 +21,6 @@
   use on 16 lanes (`ARC_QSA_FX16=1`); it now takes heads of 64 to 512 dims, sliding windows in a ring cache and
   8 lanes, and reads the values in fewer, wider reads. Off until it is measured: it rounds the query and the
   probabilities to 16 bits, so its results are not bit for bit the plain attention's.
-- **Gemma 4's code is taken out, to be written anew.** This version does not run Gemma 4: runz, the server and the model
-  list say so for such a file, in one line, and a chat request that names a Gemma 4 model gets a 400 instead of another
-  model's answer. With it go its drafter, its image and audio encoders, its chat format, its entries in the launchers
-  and in `setup`, Gemma 4 E4B as a transcript model, and the switches `ARC_G4_*`. The releases before this one keep
-  running it. Every other model computes what it did.
 - **An MTP drafter that is loaded but not drafting costs less.** Its block was run in full for every token and every
   prompt chunk to keep its cache up to date, although only its keys and values were needed. Now it stops there: Qwen4
   35B UD-IQ2_XXS in balanced mode generates 3 % faster on an A770 and 2 % on a B580, and reads a 4K prompt 4 and 5 %

@@ -2235,6 +2235,7 @@ static int server_main(int argc, char** argv) {
 
   HttpServer http;
   std::function<void(const HttpRequest&, HttpResponse&)> dispatch;
+  if (wh) srvsp::attach_e4b(*wh, catalog, cur.get(), dispatch, so, cur_so);  // (Gemma 4 E4B as a transcript model)
   // ---- the server's state while a model is switched (2026-12-11) ----
   // A switch holds swap_mu alone through the whole load and warm-up, minutes the first time after an update (the
   // user's Qwen4 with its MTP head: 292 s), and waits before that for the running requests. Everything that asked for
@@ -2263,6 +2264,9 @@ static int server_main(int argc, char** argv) {
       s.set("whisper_can_load", wh->can_load("whisper"));
       s.set("asr", wh->asr_loaded());
       s.set("asr_can_load", wh->can_load("asr"));
+      // (Gemma 4 E4B as a transcript model: there with Whisper and Qwen3-ASR unloaded too, when /props has no
+      //  speech to text and so no chat_asr)
+      if (!wh->chat_asr_id.empty() && wh->chat_asr) s.set("chat_asr", wh->chat_asr_id);
       s.set("gpu_bytes", (double)wh->gpu_bytes());
     }
     r.set("speech", wh ? s : Json());
@@ -3452,8 +3456,9 @@ static int server_main(int argc, char** argv) {
             cur = load_model(m->path, m->alias, s2);
             cur_so = s2;
             zlog::eprintf("switched to %s in %.1f s\n", m->alias.c_str(), ms_since(t0) / 1000);
-            // (zero-pi starts with this model next time)
-            std::ofstream(app_dir() / "last-model.txt") << m->path << "\n";
+            // (zero-pi starts with this model next time; not for the transcript service's Gemma 4 E4B requests,
+            //  "x-arc-speech: 1", tools/server_speech.h attach_e4b: the user did not choose that model)
+            if (rq.header("x-arc-speech").empty()) std::ofstream(app_dir() / "last-model.txt") << m->path << "\n";
           } catch (const std::exception& e) {
             zlog::eprintf("could not load %s: %s; %s\n", m->path.c_str(), e.what(),
                     prev_path.empty() ? "no model was loaded before it" : ("loading " + prev_alias + " again").c_str());
