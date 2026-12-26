@@ -61,6 +61,7 @@
 #include "server_remote.h"
 #include "server_metrics.h"  // (GET /metrics: Prometheus, vLLM's names)
 #include "server_startup.h"  // (the log's first lines)
+#include "../src/stop_signal.h"
 #include "../src/crash_log.h"  // (a crash names its stack in the log)
 #include "../src/server_log.h"  // (the log file by default, logs/server.log)
 static const char* qwen4_note();  // (server_catalog.h: Qwen4-35B-A3B's note in the model lists)
@@ -373,6 +374,18 @@ class Server {
       }
     }
     if (tok_.eos >= 0) stop_ids_.push_back(tok_.eos);
+    // (tokenizer.ggml.suppress_tokens: tokens the file wants out of the output, banned in every request's sampling.
+    //  Gemma 4 12B QAT lists <image|> and <audio|>, and <audio|> came up inside a German word. A request's logit_bias
+    //  does not lift the ban; a forced sequence, e.g. a tool call's prefix, is not sampled and so not checked. A token
+    //  that ends the turn is never banned, whatever the list says: every answer would run to its token limit)
+    if (const std::vector<int64_t>* st = g.get_ints("tokenizer.ggml.suppress_tokens")) {
+      for (int64_t t : *st)
+        if (t >= 0 && t < (int64_t)tok_.tokens.size() &&
+            std::find(stop_ids_.begin(), stop_ids_.end(), (int)t) == stop_ids_.end())
+          defaults_.logit_bias.push_back({(int)t, -100.0f});
+      if (!defaults_.logit_bias.empty())
+        LOG_INF("%zu token(s) banned from sampling (the GGUF's suppress_tokens)\n", defaults_.logit_bias.size());
+    }
     slots_.resize(e.slot_count());
   }
 
@@ -1289,24 +1302,11 @@ int main(int argc, char** argv) {
     _Exit(1);
   }
 }
-#ifndef _WIN32
-// (serverz as a container's first process, PID 1, #102: the kernel gives PID 1 no default action for SIGTERM / SIGINT,
-//  so `podman stop` / `docker stop` waited its 15 s and killed it. As PID 1 these signals end it as they end any other
-//  process: at once, exit status 128 + the signal. Not installed otherwise, where the default action already does that)
-extern "C" inline void pid1_on_signal(int sig) { _exit(128 + sig); }
-inline void pid1_signals() {
-  if (getpid() != 1) return;
-  struct sigaction sa{};
-  sa.sa_handler = pid1_on_signal;
-  sigemptyset(&sa.sa_mask);
-  for (int s : {SIGTERM, SIGINT}) sigaction(s, &sa, nullptr);
-}
-#endif
 static int server_main(int argc, char** argv) {
 #ifndef _WIN32
   plat::ignore_sigpipe();  // (first: a log pipe whose reader is gone must give a write error, not end the server)
-  pid1_signals();
 #endif
+  stopsig::start();  // (before any thread: a stop ends it at once, while kernels compile and as PID 1 too: #102)
   crashlog::install();
   crashlog::extra = [] { zrt::print_last_launch(); };  // (a crash inside a launch: which kernel, with what)
   full_speed_process();
@@ -3485,6 +3485,22 @@ static int server_main(int argc, char** argv) {
             host.c_str());
   // (the saved transcripts' queue: started once the server answers; stopped before the locals its GPU turns use go)
   if (wh) wh->start_library(std::filesystem::path(app_dir()) / "transcripts");
+  // (a stop saves the chat the server holds first, as a model switch does; src/stop_signal.h)
+  const std::function<bool()> save_on_stop = [&] {
+    std::shared_lock<std::shared_mutex> lk(swap_mu, std::defer_lock);
+    for (const auto end = clk::now() + std::chrono::seconds(1); !lk.try_lock() && clk::now() < end;)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!lk.owns_lock()) {
+      std::lock_guard<std::mutex> g(sw.mu);
+      return !sw.loading.empty();  // (a model loads: the switch saved the chat before)
+    }
+    if (!cur || !cur->srv) return true;
+    return !split_broken() && cur->srv->save_for_stop(std::chrono::seconds(1));
+  };
+  struct StopSaves {
+    explicit StopSaves(const std::function<bool()>& f) { stopsig::last = &f; }
+    ~StopSaves() { stopsig::last = nullptr; }
+  } stop_saves{save_on_stop};
   http.run();
   if (wh) wh->stop_library();
   return 0;
