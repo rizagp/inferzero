@@ -49,24 +49,90 @@ void float_prep(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0) 
 
 // ... and their attention over the cache, to o_
 void float_scores(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0) {
+  const gemm::AttnFx16 x = n > 8 ? float_x_shape(d.a) : gemm::AttnFx16();
+  float_launch(d, x, qf_, L.kc, L.vc, o_, r0, n, p0);
+}
+void float_launch(const FloatAttnLayer& d, const gemm::AttnFx16& x, cl_mem qf, cl_mem kc, cl_mem vc, cl_mem out, int r0,
+                  int n, int p0) {
   static const gemm::FloatAttnEnv env = gemm::float_attn_env_read();
   int nn = d.a.nh, nk = d.a.nkv, cap = d.a.cap, pp = p0, MM = n, w = d.a.window;
   const int hd = d.a.hd;
   const size_t row = (size_t)r0 * nn * hd;
-  const gemm::FloatLaunch l = gemm::plan_float_attn(d.a, n, p0, env);
-  cl_kernel k = kernel("ops", l.defs, l.form == gemm::FloatForm::Shared ? "attn_fa_gh" : "attn_fa_g");
-  set_args(k, 0, from(qf_, row * 4), L.kc, L.vc, cap, nn, nk, pp, MM, from(o_, row * 4), w);
+  const gemm::FloatLaunch l = gemm::plan_float_attn(d.a, n, p0, env, x);
+  const bool xmx = l.form == gemm::FloatForm::Xmx;
+  cl_kernel k = kernel(l.program(), l.defs + (xmx && float_x_mode() > 1 ? " -DATTN_XMX_EMU" : ""), l.kernel());
+  if (xmx)
+    set_args(k, 0, from(qf, row * 4), kc, vc, cap, nn, pp, MM, from(out, row * 4), w);
+  else
+    set_args(k, 0, from(qf, row * 4), kc, vc, cap, nn, nk, pp, MM, from(out, row * 4), w);
   if (l.form == gemm::FloatForm::Split) {
     if (!fa_part_) fa_part_ = buf((size_t)8 * hp.n_head * 64 * (hp.head_dim + 2) * 4);
     int ns = l.splits;
     set_args(k, 10, ns, fa_part_);
   }
   const int keys = p0 + n - gemm::float_key_lo(d.a, p0);
-  launch_flops(attn_f_bytes(nk, hd, keys, n, nn), attn_ops(nn, hd, p0, n, w));
+  launch_flops(attn_f_bytes(nk, hd, keys, n, nn), attn_ops(nn, hd, p0, n, w), xmx);
   run(d.prof, k, 3, l.gws, l.lws);
   if (l.form != gemm::FloatForm::Split) return;
-  cl_kernel kc = kernel("ops", l.defs, "attn_fa_gc");
-  set_args(kc, 0, fa_part_, nn, pp, MM, from(o_, row * 4), w);
+  cl_kernel comb = kernel("ops", l.defs, "attn_fa_gc");
+  set_args(comb, 0, fa_part_, nn, pp, MM, from(out, row * 4), w);
   size_t g2[3] = {(size_t)hd, (size_t)nn, (size_t)n};
-  run(d.prof, kc, 3, g2, nullptr);
+  run(d.prof, comb, 3, g2, nullptr);
+}
+
+// The XMX form (gemm::FloatForm::Xmx, kernels/attn_fx16.cl). ARC_FA_XMX: 1 on, 0 off, unset the GPU kind's default
+// (GpuDefaults::fa_xmx); 2 / 3 its DPAS emulated at 16 / 8 lanes, on any GPU (tests). ARC_FA_XMX_WG="NT,NH,OP,VW" its
+// shape (gemm::attn_fx16_shape). KL-checked, not the plain forms' bits
+int float_x_mode() const {
+  static const int env = getenv("ARC_FA_XMX") ? atoi(getenv("ARC_FA_XMX")) : -1;
+  if (env == 2 || env == 3) return env;
+  return cl_.xmx && (env < 0 ? gemm_defaults().fa_xmx : env != 0) ? 1 : 0;
+}
+gemm::AttnFx16 float_x_shape(const gemm::FloatAttn& a) {
+  const int mode = float_x_mode();
+  if (!mode || !gemm::float_x_takes(a)) return {};
+  static const char* wg = getenv("ARC_FA_XMX_WG");
+  const int lanes = mode == 3 || (mode == 1 && cl_.sg8) ? 8 : 16;
+  const long slm = plan_dev_ ? (long)zrt::slm_bytes(plan_dev_->dev) : 0;
+  const gemm::AttnFx16 f = gemm::attn_fx16_shape(a.hd, a.hpg(), lanes, wg, slm);
+  return f.lanes && float_x_ok(a, f) ? f : gemm::AttnFx16();
+}
+// Its first-use check for this layer's shape passed: once a device, head shape and windowed or not
+bool float_x_ok(const gemm::FloatAttn& a, const gemm::AttnFx16& f) {
+  static std::mutex mu;
+  static std::map<std::string, bool> known;
+  std::lock_guard<std::mutex> g(mu);
+  const std::string key = cl_.device_id + "|" + f.defs(a.hd, a.hpg()) + (a.window ? "|w" : "");
+  auto it = known.find(key);
+  if (it == known.end()) it = known.emplace(key, float_x_check(a, f)).first;
+  return it->second;
+}
+// ... against the plain form on random rows: two kv heads, 77 rows from position 151. A windowed layer: a window of 70
+// in a ring of 160 rows, so the chunk's keys wrap around; else NaNs in the rows past the chunk's last
+bool float_x_check(const gemm::FloatAttn& like, const gemm::AttnFx16& f) {
+  FloatAttnLayer d;
+  d.prof = "attention_check";
+  d.a = like;
+  d.a.nkv = 2, d.a.nh = 2 * like.hpg(), d.a.window = like.window ? 70 : 0, d.a.cap = like.window ? 160 : 256;
+  const int n = 77, p0 = 151, hd = d.a.hd, nh = d.a.nh, rows = 80;
+  uint32_t seed = 40127;
+  const auto rnd = [&] {
+    seed = seed * 1664525u + 1013904223u;
+    return (float)(seed >> 8) / 8388608.0f - 1.0f;  // [-1, 1)
+  };
+  std::vector<float> q((size_t)rows * nh * hd, 0.0f), out(q.size(), 0.0f);
+  // (rows with flat, middling and sharp scores)
+  for (size_t i = 0; i < (size_t)n * nh * hd; ++i) q[i] = rnd() * 0.1f * (float)(1 << (i / (nh * hd)) % 3);
+  std::vector<uint16_t> k((size_t)d.a.nkv * d.a.cap * hd), v(k.size());
+  for (size_t i = 0; i < k.size(); ++i) {
+    const int slot = (int)(i / hd) % d.a.cap;
+    const bool written = like.window || slot < p0 + n;
+    k[i] = written ? f32_to_fp16(rnd()) : 0x7E00, v[i] = written ? f32_to_fp16(rnd()) : 0x7E00;
+  }
+  cl_mem bq = nullptr, bk = nullptr, bv = nullptr;
+  return enc_x_check("the float attention", "attn_fx16", "attn_fa_g", out, nh * hd, n, 0, 1,
+                     [&](int, bool x, cl_mem o, const auto& mk) {
+    if (!bq) bq = mk(q.data(), q.size() * 4), bk = mk(k.data(), k.size() * 2), bv = mk(v.data(), v.size() * 2);
+    float_launch(d, x ? f : gemm::AttnFx16(), bq, bk, bv, o, 0, n, p0);
+  });
 }

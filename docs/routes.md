@@ -17,7 +17,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `asr.cl` | `q3a_im2col` | Phase 3: encoders | stays Qwen3-ASR's own kernel | contributor with Qwen3-ASR | old default |
 | `asr.cl` | `q3a_pos` | Phase 3: encoders | stays Qwen3-ASR's own kernel | contributor with Qwen3-ASR | old default |
 | `attn_fx.cl` | `attn_fx` | Phase 2 (discrete) | attention on XMX, stays its own kernel | contributors, golden at depth | old default |
-| `attn_fx16.cl` | `attn_fx16` | Phase 2 (discrete) | attention on XMX, stays its own kernel | contributors, golden at depth | old default |
+| `attn_fx16.cl` | `attn_fx16` | done (zero/gemm/strategies/attn_float.h; engine_qwen.h for QSA) | f16 K / V attention of prompt chunks on XMX, 16 or 8 lanes: the float attention (`ARC_FA_XMX`) and QSA's blocks (`ARC_QSA_FX16`) | contributors, golden at depth | off |
 | `attn_fxq.cl` | `attn_fxq` | Phase 2 (discrete) | `ARC_ATTN_PLAN=qfx=1` / `0`, the default on the B-series for Qwen4: the fast mode's sparse prompt attention on XMX, stays its own kernel | contributors, KL against f32; golden Qwen4 with it off | both |
 | `decode.cl` | `amax_probe` | Phase 2 | stays: the start check of the head's argmax (engine_compact.h amax_selfcheck); the argmax itself becomes the head GEMV's epilogue | golden, runz --sample-check | old default |
 | `decode.cl` | `decode_w8_one` | Phase 2 (dense), item 7 (experts) | the weight loaders (W8 / H8 forms) | KL against f32 (prompt), the B580 | on in Qwen4's fast mode on a B580 and a B60, in its precise modes there and on an A770, else opt-in (`ARC_MOE_ONE`) |

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The float attention's prompt chunks on XMX, opt-in (`ARC_FA_XMX=1`):** Qwen3 dense, Qwen3-ASR's text model and
+  Nemotron-H, on 16-lane and 8-lane cards. The kernel is the one Qwen4's and Flash Next's precise mode could already
+  use on 16 lanes (`ARC_QSA_FX16=1`); it now takes heads of 64 to 512 dims, sliding windows in a ring cache and
+  8 lanes, and reads the values in fewer, wider reads. Off until it is measured: it rounds the query and the
+  probabilities to 16 bits, so its results are not bit for bit the plain attention's.
 - **Gemma 4's code is taken out, to be written anew.** This version does not run Gemma 4: runz, the server and the model
   list say so for such a file, in one line, and a chat request that names a Gemma 4 model gets a 400 instead of another
   model's answer. With it go its drafter, its image and audio encoders, its chat format, its entries in the launchers
