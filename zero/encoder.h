@@ -95,6 +95,7 @@ class Encoder {
   }
   void run_layers_by(int Mp, int N, const std::function<const std::vector<Span>&(int)>& spans_of, int keys) {
     const int E = n_embd;
+    res_b_ = nullptr;  // (a run that ended in an error may have left one)
     for (size_t il = 0; il < L_.size(); ++il) {
       const Layer& l = L_[il];
       const std::vector<Span>& spans = spans_of((int)il);
