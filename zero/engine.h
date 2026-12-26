@@ -215,6 +215,7 @@ struct EngineOptions {
   bool expert_list_fixed = false;  // a MoE model's saved expert list (.lru) read, never written (runz measuring)
   int ctx = 8192;
   int chunk = 0;              // prompt tokens per forward step; 0 = auto
+  int min_chunk = 0;          // the least an automatic chunk is: a picture whose rows go in as one (media_joined)
   double w8_budget_gb = 9.0;  // keep decoded W8 weights resident if raw + W8 fit in this budget
   bool w8_budget_set = false;  // (--budget given: the Alchemist cards' preset then does not override it, plan_weights)
   bool act32_all = true;      // per-32 activation scales for every GEMM (false: only for the sensitive inputs)
@@ -1042,6 +1043,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
               : hp.moe ? 4096
               : tight_ ? (small_plan_ ? small_chunk_ : tight_chunk_)
                        : (w8_resident && !res_long ? 512 : 4096);
+    if (o.chunk <= 0) max_chunk = std::max(max_chunk, o.min_chunk);
     max_chunk = (max_chunk + 127) / 128 * 128;
     q2_init();
     // (also in a dry run, --ctx auto's memory plan: H8's buffers and the float copy in aq_ are counted then; self audit

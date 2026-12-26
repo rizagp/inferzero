@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- **Gemma 4 anew: its drafter, its pictures and its audio.** Not in the server yet. Google's assistant drafter (`mtp-*.gguf`)
+- **Gemma 4 anew: in the server.** Chats with reasoning and tool calls, pictures, sound, the three modes and the drafter,
+  on one GPU or with `--split layer`, for Google's QAT Q4_0 files (E2B, E4B, 12B, 26B, 31B); another Gemma 4 file is
+  listed with the reason it cannot load. A tool call follows its tool's schema token by token. Tool rounds of earlier
+  turns keep their reasoning, so a new message does not have the tools' results read again.
+- **Gemma 4 anew: its drafter, its pictures and its audio.** Google's assistant drafter (`mtp-*.gguf`)
   runs on the shared layers and reads the model's own K / V in every mode. Both picture encoders run on the GPU: the ViT
   of the 26B, 31B, E2B and E4B with 9 launches a layer, and the 12B's embedder, which was on the CPU. So do both audio
   encoders: the conformer of E2B and E4B with 16 launches a layer (about 31 before), and the 12B's, also from the CPU.

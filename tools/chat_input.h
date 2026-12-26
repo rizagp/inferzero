@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/chat.h"
 #include "../src/chat_deepseek.h"
+#include "../src/chat_gemma4.h"
 #include "../src/chat_glimmer.h"
 #include "../src/chat_nemochonk.h"
 #include "../src/chat_nemotron.h"
@@ -109,7 +110,9 @@ namespace chatinput {
     bool glimmer = false;  // (Muse Glimmer, src/chat_glimmer.h)
     bool chonk = false;    // (NemoChonk, src/chat_nemochonk.h)
     bool nemotron = false;  // (Nemotron-H, src/chat_nemotron.h)
-    std::string bos;       // (Muse Glimmer, NemoChonk, Nemotron-H: the BOS token's text, first in their prompts)
+    bool gemma = false;    // (Gemma 4, src/chat_gemma4.h) and whether its file closes an empty reasoning
+    bool empty_thought = false;
+    std::string bos;  // (Muse Glimmer, NemoChonk, Nemotron-H, Gemma 4: the BOS token's text, first in their prompts)
     bool qwen38 = false, qwen4 = false;
     bool can_preserve = false, default_preserve = false;
   };
@@ -128,7 +131,7 @@ namespace chatinput {
     if (no_calls && tools.is_array() && tools.size()) {
       const auto o = tokenizer.encode(model.inkling ? "<|content_invoke_tool_json|>"
                                       : model.ds41 ? deepseek::kDsml : model.glimmer ? "<atem:function_calls>"
-                                      : model.chonk ? nemochonk::kCalls
+                                      : model.chonk ? nemochonk::kCalls : model.gemma ? gemma4::kCall
                                       : "<tool_call>", true);
       if (o.size() == 1) p.no_call_tok = o[0];
       else p.offer_tools = false;  // (not one token: the tools left out, as before)
@@ -190,6 +193,10 @@ namespace chatinput {
         if (kw["cutoff_date"].is_string()) go.cutoff_date = kw["cutoff_date"].as_string();
         return glimmer::render(msgs, rendered_tools, body["response_format"], go);
       }
+      if (model.gemma)
+        return gemma4::render(msgs, rendered_tools,
+                              {.thinking = co.enable_thinking, .keep_reasoning = co.preserve_thinking,
+                               .empty_thought = model.empty_thought, .bos = model.bos});
       if (model.nemotron)
         return nemotron::render(msgs, rendered_tools,
                                 {.thinking = co.enable_thinking, .keep_reasoning = co.preserve_thinking,

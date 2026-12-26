@@ -228,7 +228,8 @@ GGUF files as they are (IQ1-IQ4, Q2_K-Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, 
 model's experts in quantized types only: a BF16 MoE GGUF is refused before its expert file is written); the architectures, weight types and each
 model's details: [docs/models.md](docs/models.md).
 
-Gemma 4 does not run in this version: its code is being written anew. Releases up to 2026.12.25.01 run it.
+Gemma 4's code is being written anew: Google's QAT Q4_0 files run on one GPU or with `--split layer`, with text, images and
+audio; not every card and feature is checked yet. Releases up to 2026.12.25.01 have the old code.
 
 ## The engine
 

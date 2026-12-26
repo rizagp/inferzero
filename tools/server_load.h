@@ -157,6 +157,37 @@ static Line* line = nullptr;  // (--plan-gpus: measure fills this one in place o
 static void measure(const std::string& model, const EngineOptions& eo, const ServeOpts& so,
                     const std::vector<double>& stage_host_gb);
 }
+// Gemma 4's audio encoder, from the projector that holds its image encoder too. warm: the first start after an update,
+// one second of silence through it now, so that its kernels do not compile in the first voice message
+static void load_audio(Server& srv, Engine& eng, const std::string& mmproj, bool warm) {
+  try {
+    const GgufFile g(mmproj);
+    std::unique_ptr<Gemma4AudioEncoder> a;
+    if (AudioGemma4U::usable(g)) a = std::make_unique<AudioGemma4U>(mmproj, eng);
+    else if (AudioGemma4::usable(g)) a = std::make_unique<AudioGemma4>(mmproj, eng);
+    else return;
+    if (a->out_dim() != eng.hp.n_embd)
+      throw std::runtime_error("the projector outputs " + std::to_string(a->out_dim()) +
+                               " values per token, the model takes " + std::to_string(eng.hp.n_embd));
+    LOG_INF("audio: %s (Gemma 4, %d layers, %zu tokens per second of sound, encoded on the GPU)\n", mmproj.c_str(),
+            a->n_layer, a->token_count(16000));
+    if (warm) {
+      const auto t = std::chrono::steady_clock::now();
+      loadp::busy("warming up the audio encoder (first start after an update)");
+      try {
+        int n = 0;
+        a->encode(std::vector<float>(16000, 0.0f), n);
+        LOG_INF("audio encoder warmed up in %.1f s\n",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
+      } catch (const std::exception& e) {
+        LOG_WRN("the audio encoder's warm-up failed (%s): the first clip compiles its kernels\n", e.what());
+      }
+    }
+    srv.set_audio(std::move(a));
+  } catch (const std::exception& e) {
+    LOG_WRN("audio disabled: %s\n", e.what());
+  }
+}
 static std::unique_ptr<Loaded> load_model(const std::string& model, const std::string& alias, ServeOpts so) {
   auto L = std::make_unique<Loaded>();
   L->alias = alias;
@@ -165,7 +196,6 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   // (an iGPU's share on Linux counts the RAM available now, the model before this one unloaded: the catalog's plans
   //  (--ctx auto) and the engine's count the same figure in this load. #127)
   Engine::note_ram_available();
-  if (gguf_arch_peek(model) == "gemma4") throw std::runtime_error(Engine::kNoGemma4);  // (its chat format: not yet)
   const ServeOpts so_given = so;  // (failsafe: a split that cannot load loads on one GPU with these)
   if (so.gpus > 1) {  // (MTP, DFlash2 and copy drafting run across the GPUs on both splits)
     if (so.eo.copy_draft || (getenv("ARC_COPY_DRAFT") && atoi(getenv("ARC_COPY_DRAFT")) != 0))
@@ -182,10 +212,10 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   //  and, for another model after a switch, says so and loads that one as without it)
   eo.mtp_model_soft = true;
   bool dfl_auto = false;
-  // (not for the models whose engine refuses DFlash2: DeepSeek-V4.1, Inkling 2. A drafter
+  // (not for the models whose engine refuses DFlash2: DeepSeek-V4.1, Inkling 2, Gemma 4 (its own drafter). A drafter
   //  of matching sizes found for one would fail its load; 2026-11-27)
   const std::string arch = gguf_arch_peek(model);
-  const bool dfl_none = arch == "deepseek41" || arch == "inkling2" || arch == "inkling2_loop";
+  const bool dfl_none = arch == "gemma4" || arch == "deepseek41" || arch == "inkling2" || arch == "inkling2_loop";
   if (eo.mtp && eo.dflash.empty() && so.dflash_auto && !dfl_none) {  // (before --ctx auto: the drafter takes GPU memory)
     bool ask = false;
     eo.dflash = find_dflash(model, &ask);
@@ -204,6 +234,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   if (eo.mtp && !eo.dflash.empty())
     zlog::eprintf("drafting: %s\n", eo.mtp_block ? "DFlash2 and the MTP block (where the file has one), picked per step"
                                                  : "DFlash2 only (no MTP block)");
+  eo.min_chunk = picture_chunk(model, so.mmproj, so.img_max);  // (Gemma 4: a picture is one chunk)
   AutoCtx used_ctx;  // (--ctx auto's count, for the log's memory line)
   std::vector<double> pp_host_gb;  // (--split layer, --ctx auto: each stage's weights in host memory from its probe)
   bool have_ctx = false;
@@ -644,7 +675,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   srv.split_ = L->tp ? "tensor" : L->pp ? "layer" : "";
   std::string mmproj = so.mmproj;
   if (mmproj != "-") {
-    // Qwen (dense and MoE), Inkling 2 and Muse Glimmer: --mmproj, or the model's own mmproj-*.gguf next to it
+    // Qwen (dense and MoE), Inkling 2, Muse Glimmer and Gemma 4: --mmproj, or the model's own mmproj-*.gguf next to it
     // (model_mmprojs) with a projector inferzero runs
     if (mmproj.empty()) mmproj = own_mmproj(model);
     if (!mmproj.empty()) {
@@ -652,25 +683,37 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
         std::unique_ptr<ImageGridEncoder> v;
         if (eng.hp.inkling) v = std::make_unique<VisionInkling2>(mmproj, eng);
         else if (eng.hp.arch == "muse-glimmer") v = std::make_unique<VisionGlimmer>(mmproj, eng);
+        else if (srv.gemma_ && VisionGemma4U::usable(GgufFile(mmproj)))
+          v = std::make_unique<VisionGemma4U>(mmproj, eng);
+        else if (srv.gemma_) v = std::make_unique<VisionGemma4>(mmproj, eng);
         else v = std::make_unique<VisionQwen3VL>(mmproj, eng);
         if (v->n_out != eng.hp.n_embd)  // (a projector of another model size)
           throw std::runtime_error("the projector outputs " + std::to_string(v->n_out) + " values per token, the model takes " +
                                    std::to_string(eng.hp.n_embd));
         if (so.img_min > 0) v->min_tokens = so.img_min;
         if (so.img_max > 0) v->max_tokens = so.img_max;
+        if (eng.media_joined() && v->max_tokens > eng.max_chunk) {  // (--chunk below a picture's rows)
+          LOG_WRN("vision: pictures of up to %d tokens instead of %d: one must fit in a prompt chunk\n", eng.max_chunk,
+                  v->max_tokens);
+          v->max_tokens = eng.max_chunk;
+        }
         v->min_tokens = std::min(v->min_tokens, v->max_tokens);
         zlog::eprintf("vision: %s (%s, %d layers, %d..%d tokens per image, encoded on the GPU)\n", mmproj.c_str(),
-                eng.hp.inkling ? "Inkling 2" : eng.hp.arch == "muse-glimmer" ? "Muse Glimmer" : "Qwen3-VL", v->n_layer,
+                eng.hp.inkling ? "Inkling 2" : eng.hp.arch == "muse-glimmer" ? "Muse Glimmer"
+                : srv.gemma_ ? "Gemma 4" : "Qwen3-VL", v->n_layer,
                 v->min_tokens, v->max_tokens);
         srv.set_qvision(std::move(v));
       } catch (const std::exception& e) {
         zlog::eprintf("vision disabled: %s\n", e.what());
       }
+      if (srv.gemma_) load_audio(srv, eng, mmproj, warmed);
     }
   }
   L->projector = mmproj;
   srv.default_think_budget_ = so.think_budget;
-  srv.default_preserve_ = so.preserve_thinking || srv.q4_ || srv.nemo_;  // (their templates keep the reasoning)
+  // (these keep the earlier turns' reasoning: the templates of the first two do; Gemma 4's drops a tool round's with
+  //  the next user message, and all after it, the tools' results, would be processed again)
+  srv.default_preserve_ = so.preserve_thinking || srv.q4_ || srv.nemo_ || srv.gemma_;
   if (srv.q4_)  // (offered as experimental since 2026-12-04: tools/server_catalog.h)
     LOG_WRN("Qwen4-35B-A3B is experimental: it runs on today's Flash Next path (speed untuned; a faster version comes with the shared GEMM layer). Please report problems on GitHub\n");
   if (so.preserve_thinking && !srv.can_preserve_)
@@ -684,6 +727,7 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   // (precise mode with the int8 KV cache, Qwen4's default since 2026-12-22: its own saved states, apart from the
   //  f16 ones (ARC_FN_PRECISE=1) and the fast mode's)
   if (L->eng->kv8_precise_on()) layout += "-kv8";
+  if (gemma4_mode(model, eo) == 0) layout += "-fast";  // (Gemma 4's one-pass states, apart from its default mode's)
   if (eo.attn_int8 && !L->eng->opt.attn_int8) layout += "-f16";  // (a mode's f16 K / V rows)
   // (the engine's own attention mode, not eo's: precise Flash Next turns int8 attention off in the
   //  engine, whose states then cannot be saved; with eo's the caches opened, saved nothing, and deleted the files the

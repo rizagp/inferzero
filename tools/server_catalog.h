@@ -19,7 +19,7 @@ struct ModelInfo {
   // vision), -vision (vision, no MTP) and -std (neither). base: the file's id; tags: "MTP + vision", ...
   bool supported = false, vision = false, mtp = false, dflash_only = false;
   bool moe = false;  // routed experts (inferzero streams them from the SSD)
-  bool audio = false;  // the image projector also holds an audio encoder the server runs (no model's now)
+  bool audio = false;  // the image projector also holds an audio encoder the server runs (Gemma 4's)
   bool flashnext = false, qsa = false;  // (Qwen3.8 Flash Next; a trained QSA attention indexer: the catalog's applies words)
   std::string projector;  // the file behind the vision variant, for comparison with --mmproj
   bool qwen4 = false;  // (Qwen4-35B-A3B: its own default mode is balanced, Flash Next's precise)
@@ -319,6 +319,11 @@ static const char* glimmer_note() {
          "cards)";
 }
 
+// Gemma 4's, in the same places
+static const char* gemma4_note() {
+  return "Gemma 4: new code (Google's QAT Q4_0 files; text, pictures and sound, one GPU or --split layer)";
+}
+
 // Nemotron-H's, in the same places
 static const char* nemotron_note() {
   return "Nemotron-H (Nemotron-Labs Cascade 3): new, text only (its 30B checked on a B580 and an A770)";
@@ -463,7 +468,12 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
       {"Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", {"qwen4-35b-a3b", "qwen4"}},
       // (Unsloth's Muse Glimmer 1.5, the file the launchers download: its DFlash2 drafter and projector beside it)
       {"Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf", {"muse-glimmer-1.5-30b", "glimmer"}},
-      {"Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf", {"nemotron-cascade-3-30b-a3b", "nemotron"}}};
+      {"Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf", {"nemotron-cascade-3-30b-a3b", "nemotron"}},
+      // (Google's QAT files of Gemma 4: the ids they had before its code was written anew)
+      {"gemma-4-12b-it-qat-q4_0.gguf", {"gemma4-12b", "g12"}},
+      {"gemma-4-E4B_q4_0-it.gguf", {"gemma4-e4b", "e4b"}},
+      {"gemma-4-26B_q4_0-it.gguf", {"gemma4-26b", "g26"}},
+      {"gemma-4-31B_q4_0-it.gguf", {"gemma4-31b", "g31"}}};
   std::vector<ModelInfo> out;
   for (size_t i = 0; i < cands.size(); ++i) {
     const Cand& c = cands[i];
@@ -487,6 +497,10 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
       qwen4 = m.qwen4 = qwen4_file(g);
       m.moe = g.get_int(m.arch + ".expert_count", 0) > 0;
       m.flashnext = m.arch == "qwen4exp";
+      if (m.arch == "gemma4") {  // (Google's QAT files only: another one listed with the engine's reason)
+        m.note = Engine::gemma4_refusal(g);
+        m.supported = m.note.empty();
+      }
       m.qsa = g.get_int(m.arch + ".attention.indexer.head_count", 0) > 0;  // (a trained attention indexer: the QSA 27B, Flash Next)
     } catch (const std::exception& e) {
       // (a file from before the rename, keyed arcinferzero.*: listed as unsupported, and the log says why)
@@ -513,7 +527,7 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
         if (told.insert(m.path).second) zlog::eprintf("inferzero: %s\n", e.what());
       }
     }
-    bool mmproj = false, drafter = false;
+    bool mmproj = false, drafter = false, audio = false;
     for (const auto& mp : model_mmprojs(c.path)) {  // (the projectors that are this model's)
       if (!mmproj) {  // images: a projector inferzero reads
         try {
@@ -522,8 +536,10 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
           const bool qwen = m.arch == "qwen35" || m.arch == "qwen35moe" || m.arch == "qwen4exp";
           mmproj = m.arch == "inkling2" || m.arch == "inkling2_loop" ? VisionInkling2::usable(g)
                    : m.arch == "muse-glimmer"                          ? VisionGlimmer::usable(g)
+                   : m.arch == "gemma4" ? VisionGemma4::usable(g) || VisionGemma4U::usable(g)
                                                                          : qwen && VisionQwen3VL::usable(g);
           if (mmproj) m.projector = mp.string();
+          audio = mmproj && m.arch == "gemma4" && (AudioGemma4::usable(g) || AudioGemma4U::usable(g));
         } catch (const std::exception&) {
         }
       }
@@ -531,7 +547,7 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
     for (const auto& s : dir_list(c.path.parent_path()))
       if (s.path().extension() == ".gguf")
         drafter = drafter || lower(s.path().filename().string()).rfind("mtp-", 0) == 0;
-    m.supported = m.arch == "qwen35" || m.arch == "qwen35moe";  // (MoE: GSQ or standard experts)
+    m.supported = m.supported || m.arch == "qwen35" || m.arch == "qwen35moe";  // (MoE: GSQ or standard experts)
     // (Inkling 2, since the real file's KL against ref_forward, 2026-11-24: 0.0048 prompt / 0.0043 decode, docs/inkling2.md)
     m.supported = m.supported || m.arch == "inkling2" || m.arch == "inkling2_loop";
     // (DeepSeek-V4.1, since the server writes its chat format, 2026-12-16, src/chat_deepseek.h)
@@ -550,15 +566,17 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
     m.supported = m.supported || m.arch == "nemotron_h_moe";
     if (m.arch == "nemotron_h_moe") m.note = nemotron_note();
     (void)gsq;
-    if (m.arch == "gemma4") m.note = Engine::kNoGemma4;
+    if (m.arch == "gemma4" && m.supported) m.note = gemma4_note();
     m.vision = mmproj;
+    m.audio = audio;
     // (Qwen3.8 Flash Next: its MTP head in an mtp-*.gguf next to it, QUEUE F34; the engine checks the file)
     // (DeepSeek-V4.1: its drafter is not supported yet; models without an MTP block can still use a DFlash2 drafter)
     // (Nemotron-H and NemoChonk: a block in the file is not run, Engine::has_nextn)
     if (m.arch == "nemotron_h_moe" || m.arch == "nemochonk") nextn = 0;
-    const bool has_mtp_blk = (m.arch == "qwen4exp" && drafter) ||
+    // (Gemma 4: its drafter, an mtp-*.gguf beside it, zero/engine_draft_kv.h; DFlash2 not written for it yet)
+    const bool has_mtp_blk = ((m.arch == "qwen4exp" || m.arch == "gemma4") && drafter) ||
                              (nextn > 0 && m.arch != "deepseek41");
-    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" &&
+    m.dflash_only = !has_mtp_blk && m.arch != "deepseek41" && m.arch != "gemma4" &&
                     m.arch != "inkling2" && m.arch != "inkling2_loop" && !find_dflash(c.path.string()).empty();
     m.mtp = has_mtp_blk || m.dflash_only;
     const auto k = known.find(m.file);
@@ -944,7 +962,19 @@ static bool kv8_model(const std::string& model, const EngineOptions& eo) {
     return false;
   }
 }
+// Gemma 4's mode for a load, -1 for any other model (gemm::mode_default's rule): its K / V rows and its prompt
+// products' buffers go by it, so the context key and the saved states' folder do too
+static int gemma4_mode(const std::string& model, const EngineOptions& eo) {
+  try {
+    if (GgufFile(model).get_str("general.architecture", "") != "gemma4") return -1;
+  } catch (const std::exception&) {
+    return -1;
+  }
+  const int m = eo.fn_precise >= 0 ? eo.fn_precise : Engine::fn_mode_env();
+  return m < 0 || m > 2 ? 2 : m;
+}
 static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
+  const int g4 = gemma4_mode(model, eo);
   namespace fs = std::filesystem;
   std::error_code ec;
   std::string p = fs::absolute(model, ec).lexically_normal().make_preferred().string();  // one spelling per file
@@ -965,6 +995,8 @@ static std::string ctx_key(const std::string& model, const EngineOptions& eo) {
          "|" + (eo.mtp ? "mtp" : "-") + "|" +
          (!eo.attn_int8 ? "f32" : precise_model(model, eo.fn_precise) ? "p16" : "i8") +
          (kv8_model(model, eo) ? "|kv8" : std::string()) +
+         (g4 >= 0 ? "|g4m" + std::to_string(g4) : std::string()) +
+         (eo.min_chunk > 0 ? "|mc" + std::to_string(eo.min_chunk) : std::string()) +
          "|" + std::to_string(device_global_mem()) +
          (eo.tp_size > 1 ? "|tp" + std::to_string(eo.tp_size) + sim : std::string()) +  // (a split: shard 0's memory)
          // (only when set, so the keys of before stay: ARC_TP_WEIGHTS changes every shard's share; a shard past 0 is
@@ -1113,6 +1145,25 @@ static size_t encoder_reserve(const std::string& model, const std::string& mmpro
   try {
     const GgufFile m(model), g(mp);
     return encoder_gpu_bytes(m.get_str("general.architecture", ""), g, img_max);
+  } catch (const std::exception&) {
+    return 0;
+  }
+}
+// The least chunk (EngineOptions::min_chunk) of a model whose pictures go in as one chunk, Engine::media_joined:
+// Gemma 4 without per-layer embeddings, its largest picture. 0: no such model, or no projector
+static int picture_chunk(const std::string& model, const std::string& mmproj_opt, int img_max) {
+  if (mmproj_opt == "-") return 0;
+  try {
+    const GgufFile m(model);
+    if (m.get_str("general.architecture", "") != "gemma4" ||
+        m.get_int("gemma4.embedding_length_per_layer_input", 0) > 0)
+      return 0;
+    std::string mp = mmproj_opt;
+    if (const auto own = model_mmprojs(std::filesystem::path(model)); mp.empty() && !own.empty()) mp = own[0].string();
+    if (mp.empty()) return 0;
+    const GgufFile g(mp);
+    const int own_max = VisionGemma4U::usable(g) ? 2048 : VisionGemma4::usable(g) ? 1120 : 0;
+    return own_max && img_max > 0 ? img_max : own_max;
   } catch (const std::exception&) {
     return 0;
   }
@@ -1487,6 +1538,7 @@ static AutoCtx mtp_trade_chunk(EngineOptions& eo, AutoCtx a, Probe probe, bool s
   if (!eo.mtp || eo.chunk != 0 || a.ctx >= kMtpCtxWant) return a;  // (0: not even the floor fits: tried too)
   const int from = a.ctx;
   for (int ch : {2048, 1024}) {
+    if (ch < eo.min_chunk) break;  // (a picture must fit in one)
     EngineOptions e2 = eo;
     e2.chunk = ch;
     AutoCtx b;
@@ -1636,6 +1688,7 @@ static int auto_ctx_tokens(const std::string& model, bool mtp, bool vision) {
   const CtxListing listing;
   try {
     const size_t enc = vision ? encoder_reserve(model, "", 0) : 0;
+    if (vision) eo.min_chunk = picture_chunk(model, "", 0);
     auto probe = [&](const EngineOptions& o) { return auto_ctx(model, o, false, enc); };
     const AutoCtx a = mtp_trade_chunk(eo, probe(eo), probe, false);  // (as the server's load: mtp_trade_chunk)
     return moe_grow_chunk(model, eo, a, probe, false).ctx;
@@ -1690,10 +1743,11 @@ static std::map<std::string, bool> model_words(const ModelInfo& m) {
           {"h8", !m.moe && m.arch == "qwen35"}, {"by_layers", m.supported && m.arch != "deepseek41"}};
 }
 // The modes a model really has, by Engine::mode_name's names (docs/design-three-modes.md): Qwen4 and Flash Next all
-// three; NemoChonk one int8 pass (fast) or two with its K/V cache in f16 (precise); the others one form, so none
+// three, Gemma 4 too; NemoChonk one int8 pass (fast) or two with its K/V cache in f16 (precise); the others one form,
+// so none
 static std::vector<int> model_modes(const ModelInfo& m) {
   if (!m.supported) return {};
-  if (m.flashnext) return {0, 2, 1};
+  if (m.flashnext || m.arch == "gemma4") return {0, 2, 1};
   if (m.arch == "nemochonk") return {0, 1};
   return {};
 }
@@ -1701,8 +1755,9 @@ static std::vector<int> model_modes(const ModelInfo& m) {
 // (Engine::fn_mode's rule)
 static int model_mode(const ModelInfo& m, int opt = -1) {
   const int v = opt >= 0 ? opt : Engine::fn_mode_env();
-  const int r = v >= 0 && v != Engine::kFnPreciseOwn ? v : m.qwen4 || Engine::fn_qwen4_env() ? 2 : 1;
-  return m.flashnext ? r : r == 0 ? 0 : 1;
+  const bool g4 = m.arch == "gemma4";
+  const int r = v >= 0 && v != Engine::kFnPreciseOwn ? v : m.qwen4 || g4 || Engine::fn_qwen4_env() ? 2 : 1;
+  return m.flashnext || g4 ? r : r == 0 ? 0 : 1;
 }
 static std::vector<ModelVariant> variants_of(const ModelInfo& m, const srvstart::OptionCatalog& cat) {
   std::vector<ModelVariant> out;
@@ -1818,6 +1873,7 @@ static int list_models(size_t speech = 0, int gpus = 1, const std::filesystem::p
     j.set("draft", m.draft == 1 ? "mtp" : m.draft == 2 ? "dflash" : "auto");
     if (m.mtp) eo.dflash = dfl;
     eo.mtp_block = m.draft != 2;
+    if (m.vision) eo.min_chunk = picture_chunk(m.path, "", 0);
     AutoCtx a;  // computed now (dry load) if not known yet; per variant (MTP block, encoders' memory)
     a.ctx = 0;
     if (m.supported)
@@ -1893,19 +1949,21 @@ static int list_models(size_t speech = 0, int gpus = 1, const std::filesystem::p
                   : m.arch == "inkling2" || m.arch == "inkling2_loop" ? 512
                   : m.arch == "qwen4exp" ? hc : moe ? 4096
                   : a.host_gb > 0 ? 1024 : a.resident && !res_long ? 512 : 4096;
+      if (a.chunk <= 0) chunk = std::max(chunk, (eo.min_chunk + 127) / 128 * 128);  // (a picture in one)
       d.set("chunk", chunk);
       // (the engine's: zero/engine_drafters.h mtp_block_drafts, Flash Next 3; zero/xe2/engine_xe2.h xe2_mtp_drafts, a
       //  7 on a discrete XMX card: 4 on Alchemist and cards of 1,280 threads or fewer (B60 / B65 / B580), 3 on the
       //  others (the B70); a DFlash2 drafter 7. The repair list A2, 2026-11-22: Flash Next was counted as MoE (5) and
       //  the 27B's 7 shown on every card)
-      int drafts = !m.mtp ? 0 : !eo.dflash.empty() ? 7 : m.flashnext ? 3 : moe ? 5
+      const bool g4 = m.arch == "gemma4";
+      int drafts = !m.mtp ? 0 : !eo.dflash.empty() ? 7 : g4 ? (moe ? 3 : 2) : m.flashnext ? 3 : moe ? 5
                    : n_embd >= 5120 ? 7 : n_embd <= 2560 ? 3 : 2;
       if (drafts == 7 && eo.dflash.empty() && !igpu && g_dev_xmx)
         drafts = g_dev_sg8 || (zrt::hw_threads() > 0 && zrt::hw_threads() <= 1280) ? 4 : 3;
       d.set("mtp_drafts", drafts);
       const bool glim_v = pt == "muse-glimmer-1.5" || pt == "muse-glimmer";
-      d.set("image_min", !m.vision || pt == "inkling2v" || glim_v ? 0 : 256);
-      d.set("image_max", !m.vision ? 0 : glim_v ? 1024 : 2048);
+      d.set("image_min", !m.vision || pt == "inkling2v" || glim_v ? 0 : g4 ? 1120 : 256);
+      d.set("image_max", !m.vision ? 0 : glim_v ? 1024 : g4 && pt == "gemma4v" ? 1120 : 2048);
       d.set("think_budget", 8192);
       d.set("prefix_cache_gb", 8);
       d.set("prompt_cache_gb", 0);

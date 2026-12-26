@@ -62,6 +62,7 @@
         force_tool_on = true;
         force_tool = ds41_ ? std::string(deepseek::kNlCalls) + "\n" + deepseek::kInvoke +
                                    (fname.empty() ? std::string() : fname + "\">\n")
+                     : gemma_ ? std::string(gemma4::kCall) + "call:" + (fname.empty() ? std::string() : fname + "{")
                      : chonk_ ? nemochonk::kCalls + (fname.empty() ? std::string() : fname + nemochonk::kArgs)
                             : "<tool_call>\n<function=" + (fname.empty() ? std::string() : fname + ">\n");
       }
@@ -83,13 +84,14 @@
         jc = std::make_unique<jcon::Checker>(sch.is_object() ? sch : Json::object(), false);
       }
     }
-    // tool calls (the Qwen and NemoChonk formats): while a call is open, only tokens that keep it well formed and
-    // fitting its tool's schema (tools/tool_constraint.h; ARC_TOOL_CONSTRAINT=0 turns it off)
+    // tool calls (the Qwen, NemoChonk and Gemma 4 formats): while a call is open, only tokens that keep it well formed
+    // and fitting its tool's schema (tools/tool_constraint.h; ARC_TOOL_CONSTRAINT=0 turns it off)
     std::unique_ptr<tcon::ToolCon> tcc;
     {
       const char* e = getenv("ARC_TOOL_CONSTRAINT");
       if (input.constrain_tools && offered.is_array() && offered.size() && !no_calls && !(e && std::string(e) == "0")) {
         if (chonk_) tcc = std::make_unique<tcon::NemoCall>(offered);
+        else if (gemma_) tcc = std::make_unique<tcon::GemmaCall>(offered);
         // Inkling 2, DeepSeek and Muse Glimmer have no tool constraint yet.
         else if (!ink_ && !ds41_ && !glim_) tcc = std::make_unique<tcon::QwenCall>(offered);
         if (tcc && tcc->empty()) tcc.reset();
@@ -250,7 +252,8 @@
     for (size_t i = P.size(); !ink_ && !chonk_ && i-- > 0;)
       if (P[i] == im_start_) { gen_cut = i; break; }
     // Qwen: the start of the first assistant turn after the user's last message (tool results come as user messages
-    // starting with <tool_response>, which do not count); a snapshot there survives the turn's tool calls
+    // starting with <tool_response>, which do not count; Gemma 4's stand in the model's turn); a snapshot there
+    // survives the turn's tool calls
     size_t turn_cut = 0;
     if (chonk_) {  // (the last [/INST]'s end)
       const int close = tok_.token("[/INST]");
@@ -569,12 +572,17 @@
     }
 
     // ---- generation
+    // (Gemma 4 with thinking on opens its reasoning itself; after a tool's results the prompt has opened it)
+    const std::string thought = gemma4::kThought;
+    const bool in_thought = gemma_ && input.text.size() >= thought.size() &&
+                            input.text.compare(input.text.size() - thought.size(), thought.size(), thought) == 0;
     Sampler sampler(sp);
     std::unique_ptr<chat::OutputParserBase> parser_p;
     if (ink_) parser_p = std::make_unique<inkling::OutputParser>();  // (Inkling 2: src/chat_inkling.h)
     // (Muse Glimmer, src/chat_glimmer.h: with thinking off the prompt opened the answer, a message to=user)
     else if (glim_) parser_p = std::make_unique<glimmer::OutputParser>(co.enable_thinking ? "" : "user", tools);
     else if (chonk_) parser_p = std::make_unique<nemochonk::OutputParser>();
+    else if (gemma_) parser_p = std::make_unique<gemma4::OutputParser>(in_thought);
     else if (ds41_) parser_p = std::make_unique<deepseek::OutputParser>(co.enable_thinking);
     else parser_p = std::make_unique<chat::OutputParser>(co.enable_thinking, tools);
     chat::OutputParserBase& parser = *parser_p;
@@ -689,10 +697,14 @@
     const std::vector<int> close_think = tok_.encode(ink_ ? "<|end_message|><|message_model|><|content_text|>"
                                                      : glim_ ? "<|eom|><|start|>assistant to=user<|message|>"
                                                      : chonk_ ? nemochonk::kThinkEnd
+                                                     : gemma_ ? "\n<channel|>"
                                                      : q4_ || ds41_ || nemo_ ? "</think>" : "\n</think>\n\n", true);
     bool in_think = co.enable_thinking;
     int think_n = 0;
     std::vector<int> forced;  // tokens to emit instead of sampling (budget-forced end of reasoning)
+    // (Gemma 4, an answer that must be JSON or a call: the reasoning opened for the model. Where it opens none, its
+    //  first token would be the answer's, drawn before anything checks it)
+    if (gemma_ && in_think && !in_thought && (jc || force_tool_on)) forced = tok_.encode(thought, true);
     // (the reasoning closed by the server: the answer's first tokens, during which a stop is refused while the answer
     //  holds nothing but blanks, chat::refuse_early_stop; think_at: where that answer starts in text)
     static constexpr int kAnswerGuard = 64;
@@ -790,9 +802,9 @@
           if (no_call_tok2 >= 0 && (size_t)no_call_tok2 < logits.size()) logits[(size_t)no_call_tok2] = -1e30f;
         }
         // the answer has begun: no reasoning, or the reasoning block is closed
-        // (tclose: the reasoning's close marker; NemoChonk may open none, its answer then starts the text)
-        const bool bare = chonk_ && !text.empty() && text.find(think_close_) == std::string::npos &&
-                          nemochonk::past_reasoning(text);
+        // (tclose: the reasoning's close marker; NemoChonk and Gemma 4 may open none: the answer starts the text)
+        const bool bare = !text.empty() && text.find(think_close_) == std::string::npos &&
+                          past_reasoning(text, in_thought);
         const size_t tclose = co.enable_thinking && !bare ? text.find(think_close_) : 0;
         const bool answering = tclose != std::string::npos;
         if (answering && force_tool_on) {
@@ -949,7 +961,7 @@
       //  the reasoning is closed once, as at the end of the thinking budget, and the model goes on to its answer)
       if (in_think && !ink_ && !ds41_ && !glim_ && forced.empty() &&
           std::find(stop_ids_.begin(), stop_ids_.end(), t) != stop_ids_.end() &&
-          text.find(think_close_) == std::string::npos && !(chonk_ && text.empty()) &&
+          text.find(think_close_) == std::string::npos && !((chonk_ || (gemma_ && !in_thought)) && text.empty()) &&
           (force_tool_on || chat::calls_at_end(text, tools, true) == std::string::npos)) {
         LOG_INF("[%s] the model ended inside its reasoning: closed, the answer goes on\n", id.c_str());
         forced = close_think;
@@ -985,7 +997,7 @@
         // (Muse Glimmer likewise: a message to anyone but self, a commentary or a call, ends it)
         if (text.find(think_close_) != std::string::npos ||
             (ink_ && text.find("<|content_invoke_tool") != std::string::npos) ||
-            (glim_ && glimmer::past_reasoning(text)) || (chonk_ && nemochonk::past_reasoning(text)))
+            (glim_ && glimmer::past_reasoning(text)) || past_reasoning(text, in_thought))
           in_think = false;
         else if (think_budget >= 0 && ++think_n > think_budget && forced.empty()) {
           forced = close_think;  // budget exhausted: close the reasoning block and let the model answer
@@ -1023,8 +1035,8 @@
         const size_t from = before > 16 ? before - 16 : 0;
         // (Qwen: a <tool_call> its reasoning writes is no call: taken as one, the answer after </think> failed the
         //  constraint at every token, each a scan of the whole vocabulary, and the real call went unchecked)
-        const bool thinking = chonk_ ? !nemochonk::past_reasoning(text)
-                                     : co.enable_thinking && text.find(think_close_) == std::string::npos;
+        const bool thinking = chonk_ || gemma_ ? co.enable_thinking && !past_reasoning(text, in_thought)
+                                               : co.enable_thinking && text.find(think_close_) == std::string::npos;
         if (call_from == std::string::npos && !thinking) {
           const size_t o = text.find(tcc->open(), from);
           if (o != std::string::npos) call_from = o + strlen(tcc->open());
@@ -1146,7 +1158,7 @@
     // wrote when a call fails), one JSON line each
     if (const char* lf = getenv("ARC_LOG_TOOLCALLS")) {
       const char* opener = ink_ ? "<|content_invoke_tool" : ds41_ ? deepseek::kCalls
-                           : chonk_ ? nemochonk::kCalls : "<tool_call>";
+                           : chonk_ ? nemochonk::kCalls : gemma_ ? gemma4::kCall : "<tool_call>";
       if (text.find(opener) != std::string::npos) {
         Json j = Json::object(), pc = Json::array();
         for (const auto& c : calls) {

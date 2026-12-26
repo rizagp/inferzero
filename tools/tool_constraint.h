@@ -7,6 +7,7 @@
 // Qwen 3.x: after <tool_call>: <function=NAME> then <parameter=KEY> VALUE </parameter> blocks, </function>
 // </tool_call>; a string value is the raw text, other types are JSON (checked with jcon against the schema).
 #pragma once
+#include "../src/chat_gemma4.h"
 #include "../src/chat_nemochonk.h"
 #include "../src/json.h"
 #include "json_constraint.h"
@@ -323,6 +324,66 @@ class NemoCall : public ToolCon {
   std::vector<std::unique_ptr<jcon::Checker>> args_;
   std::string prefix_;
   size_t from_ = 0;
+};
+
+// Gemma 4 (src/chat_gemma4.h): after <|tool_call>: call:NAME{key:value,...}<tool_call|>. The arguments are read as JSON
+// (gemma4::ArgsJson) and checked with jcon against the tool's schema; what the call syntax has not is refused.
+class GemmaCall : public ToolCon {
+ public:
+  explicit GemmaCall(const Json& tools) : ToolCon(tools) {
+    for (const auto& t : tools_) args_.push_back(std::make_unique<jcon::Checker>(t.second, true));
+  }
+  const char* open() const override { return gemma4::kCall; }
+  const char* close() const override { return gemma4::kCallEnd; }
+  bool special_ok(const std::string& piece) const override { return piece == gemma4::kQ || piece == close(); }
+  // The call so far: its arguments are not read again
+  void set_prefix(const std::string& p) override {
+    prefix_ = p;
+    con_ = nullptr;
+    size_t i = 0;
+    const jcon::Checker* c = nullptr;
+    if (args_at(p, i, c) != DONE) return;
+    from_ = gemma4::ArgsJson();
+    from_.i = i;
+    from_.run(p, false);
+    con_ = const_cast<jcon::Checker*>(c);
+    con_->set_prefix(from_.out);
+  }
+  Res check(const std::string& s) const override {
+    gemma4::ArgsJson a;
+    const jcon::Checker* c = nullptr;
+    size_t seen = 0;
+    if (con_ && s.compare(0, prefix_.size(), prefix_) == 0) {
+      a = from_, c = con_, seen = prefix_.size() - std::min(prefix_.size(), strlen(close()) - 1);
+    } else if (const Res r = args_at(s, a.i, c); r != DONE) {
+      return r;
+    }
+    a.run(s, false);
+    if (a.odd) return FAIL;
+    if (!a.done) return s.find(close(), seen) != std::string::npos ? FAIL : c->check(a.out + a.tail(s));
+    if (c->check(a.out) != DONE) return FAIL;
+    const Res r = literal(s, a.i, close());
+    return r == DONE && a.i != s.size() ? FAIL : r;
+  }
+
+ private:
+  // call:NAME{ at the start of s: where the arguments' brace stands and the tool's checker
+  Res args_at(const std::string& s, size_t& i, const jcon::Checker*& c) const {
+    Res best = FAIL;
+    for (size_t k = 0; k < tools_.size(); ++k) {
+      const std::string head = "call:" + tools_[k].first + "{";
+      if (s.compare(0, head.size(), head) == 0) {
+        i = head.size() - 1, c = args_[k].get();
+        return DONE;
+      }
+      if (head.compare(0, s.size(), s) == 0) best = PARTIAL;
+    }
+    return best;
+  }
+  std::vector<std::unique_ptr<jcon::Checker>> args_;
+  std::string prefix_;
+  gemma4::ArgsJson from_;
+  jcon::Checker* con_ = nullptr;
 };
 
 // One sampling step inside an open call: whether a token's text keeps the call valid (the predicate of

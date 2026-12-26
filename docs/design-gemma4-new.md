@@ -82,7 +82,7 @@ Written so far (2026-12-26): step 2's shared part, with the 12B and 31B describe
 two geometries, each with its own attention plan and kernels (`Engine::AttnDims`, `zero/gemm/strategies/attn.h`), int8
 K / V on the sized prep, or f16 rows read by the shared float attention (`sized_float_scores`). Fast: int8 K / V, one
 int8 pass; balanced: the same with two; precise: f16 K / V and two. Compiled for every GPU kind and checked
-on the CPU; no GPU run yet, so its KL is not known. runz loads it; the server refuses it until step 12.
+on the CPU; no GPU run yet, so its KL is not known.
 
 Step 6 is written too, the same way untested on a GPU: the layers that read another layer's K / V (`AttnLayer::kv_from`,
 no cache of their own, their `attn_prep` launched for q alone) and the per-layer embeddings (`zero/engine_ple.h`). On
@@ -132,6 +132,20 @@ module between its two products. A layer is 16 launches (one more a product on X
 31 in the old code; the products alone are 8. The attention is not on DPAS: 12 keys a row are about 1 % of the layer's
 multiplications. The log-mel and the two first convolutions stay on the CPU, their loops now in AVX2's reach. A clip's
 rows are read in order, as text. `tools/gemma4a_ref.cpp` is the f32 reference of both.
+
+**The server** (step 12's first part, branch `feat/gemma4-server`, not run on a GPU yet).
+- `src/chat_gemma4.h` writes the prompt without the template's Jinja and reads the answer: reasoning, text, tool calls.
+  `tests/test_gemma4_chat.cpp` compares it with the templates in the 12B's and the E4B's files, the same text in 13
+  chats each. It leaves the template in one place: an earlier turn's tool round keeps its reasoning
+  (`preserve_thinking: false` drops it), else the next user message has every tool result after it read again.
+- A tool call is held to its tool's schema token by token (`tcon::GemmaCall`): the call syntax is read as JSON and
+  checked by the JSON output's checker, from where the last token left it.
+- A 12B's, 26B's or 31B's picture is one pass, so the prompt chunk is at least its largest picture
+  (`EngineOptions::min_chunk`: 2,048 tokens on the 12B, 1,152 on the others), in `--ctx auto` too. With a smaller
+  `--chunk` the pictures are made smaller, which the log says.
+- The three modes in the model list and as `-fast` / `-precise`; slots, saved chats, the prompt cache and
+  `--split layer` are the shared ones. A file that is not Google's Q4_0 is listed with the reason it cannot load.
+- Missing: the tensor split, DFlash2, the E4B as a transcript model, the launchers' entries, the web UI's checks.
 
 **The encoders' products in H8 wide** (`ARC_VIT_H8`, `zero/gemm/strategies/enc_h8.h`): a third form beside the f16 one
 and its DPAS form, for the layers of every image encoder, not Gemma's alone. The weights are rotated and rounded to int8

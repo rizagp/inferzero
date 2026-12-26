@@ -14,6 +14,7 @@
 //  - the head: output_norm, the embeddings as the output matrix, a tanh softcap.
 // llama.cpp's graph is the reference; tools/ref_forward.cpp's gemma4_layers follows it in f32 for the KL.
 
+ public:
   // why this file cannot run here, empty where it can (the load, and the server's model list)
   // (Google's QAT files, whatever their name: every layer's matrices in Q4_0; the token and per-layer embeddings are
   //  Q6_K there, the norms and the 26B's routers F32. No other weight types: the user's decision, 2026-12-26)
@@ -30,6 +31,7 @@
     return "";
   }
 
+ private:
   void load_hparams_gemma4() {
     if (const std::string no = gemma4_refusal(f_); !no.empty()) throw std::runtime_error(no);
     if (opt.tp_size > 1)

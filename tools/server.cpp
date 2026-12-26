@@ -20,6 +20,7 @@
 #define ARC_DATA_HELP ARC_HOME_HELP ARC_SEP_HELP "zero" ARC_SEP_HELP
 #include "../src/tokenizer.h"
 #include "../src/chat.h"
+#include "../src/chat_gemma4.h"   // (Gemma 4)
 #include "../src/chat_glimmer.h"  // (Muse Glimmer)
 #include "../src/chat_nemochonk.h"
 #include "../src/chat_inkling.h"  // (Inkling 2)
@@ -27,6 +28,8 @@
 #include "../src/image.h"
 #include "../src/audio.h"
 #include "../src/audio_encoder.h"
+#include "../zero/audio_gemma4.h"
+#include "../zero/vision_gemma4.h"
 #include "../zero/vision_glimmer.h"
 #include "../zero/vision_inkling2.h"
 #include "../zero/vision_qwen3vl.h"
@@ -62,6 +65,7 @@
 static const char* qwen4_note();  // (server_catalog.h: Qwen4-35B-A3B's note in the model lists)
 static const char* ds41_note();   // (DeepSeek-V4.1's)
 static const char* glimmer_note();  // (Muse Glimmer's)
+static const char* gemma4_note();   // (Gemma 4's)
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
@@ -339,14 +343,16 @@ class Server {
     glim_ = e.hp.arch == "muse-glimmer";
     chonk_ = e.hp.arch == "nemochonk";
     nemo_ = e.hp.arch == "nemotron_h_moe";
-    q38_ = !q4_ && !glim_ && !chonk_ &&
+    gemma_ = e.hp.arch == "gemma4";
+    q38_ = !q4_ && !glim_ && !chonk_ && !gemma_ &&
            g.get_str("tokenizer.chat_template").find("reasoning_effort") != std::string::npos;
-    can_preserve_ = q4_ || nemo_ ||
+    can_preserve_ = q4_ || nemo_ || gemma_ ||
                     (!q38_ && g.get_str("tokenizer.chat_template").find("preserve_thinking") != std::string::npos);
     defaults_.temperature = (float)g.get_float("general.sampling.temp", 1.0);
     defaults_.top_p = (float)g.get_float("general.sampling.top_p", 0.95);
     // (NemoChonk's file names a temperature, top_p and min_p and no top_k: none then, -1)
-    defaults_.top_k = (int)g.get_int("general.sampling.top_k", e.hp.arch == "nemochonk" ? -1 : 20);
+    // (Gemma 4: Google's 64, where the file names none)
+    defaults_.top_k = (int)g.get_int("general.sampling.top_k", chonk_ ? -1 : gemma_ ? 64 : 20);
     defaults_.min_p = (float)g.get_float("general.sampling.min_p", 0.0);
     ocr_ = ocr_model(g, model_id_);  // (tools/server_ocr.h)
     if (ocr_) zlog::eprintf("OCR mode: requests with an image get this model's own task prompts (tools/server_ocr.h)\n");
@@ -371,6 +377,17 @@ class Server {
       // NemoChonk: its own format (src/chat_nemochonk.h); the turn ends with </s>, the end-of-generation token
       im_start_ = tok_.token("[INST]");
       think_close_ = nemochonk::kThinkEnd;
+    } else if (gemma_) {
+      // Gemma 4: its own format (src/chat_gemma4.h); turns <|turn>ROLE ... <turn|>. After its calls the model writes
+      // <|tool_response>, where the tools' results go
+      im_start_ = tok_.token(gemma4::kTurn);
+      for (const char* s : {gemma4::kTurnEnd, gemma4::kResponse, "<eos>"}) {
+        const int tid = tok_.token(s);
+        if (tid >= 0) stop_ids_.push_back(tid);
+      }
+      think_close_ = gemma4::kChannelEnd;
+      // (the 12B's, 26B's and 31B's template closes an empty reasoning with thinking off, the E4B's does not)
+      empty_thought_ = g.get_str("tokenizer.chat_template").find("thought\\n<channel|>") != std::string::npos;
     } else if (e.hp.ds41) {
       // DeepSeek-V4.1: its own format (src/chat_deepseek.h); the answer ends with the end-of-sentence token
       ds41_ = true;
@@ -448,9 +465,11 @@ class Server {
     //  sends its images as files)
     if (ocr_) body = ocr_request(body);
     const bool nemo_bos = nemo_ && eng_.gguf().get_int("tokenizer.ggml.add_bos_token", 0) != 0;
-    const std::string bos = (glim_ || chonk_ || nemo_bos) && tok_.bos >= 0 ? tok_.piece(tok_.bos) : std::string();
+    const bool own_bos = glim_ || chonk_ || gemma_ || nemo_bos;
+    const std::string bos = own_bos && tok_.bos >= 0 ? tok_.piece(tok_.bos) : std::string();
     return chatinput::render(body, tok_, {.inkling = ink_, .ds41 = ds41_, .glimmer = glim_,
-                                          .chonk = chonk_, .nemotron = nemo_, .bos = bos,
+                                          .chonk = chonk_, .nemotron = nemo_, .gemma = gemma_,
+                                          .empty_thought = empty_thought_, .bos = bos,
                                           .qwen38 = q38_, .qwen4 = q4_,
                                           .can_preserve = can_preserve_, .default_preserve = default_preserve_});
   }
@@ -510,6 +529,7 @@ class Server {
       if (eng_.hp.qwen4) m.set("note", qwen4_note());  // (as --list-models says it)
       if (ds41_) m.set("note", ds41_note());
       if (glim_) m.set("note", glimmer_note());
+      if (gemma_) m.set("note", gemma4_note());
       Json d = Json::array();
       d.push(m);
       Json r = Json::object();
@@ -638,6 +658,11 @@ class Server {
   bool ds41_ = false;  // (DeepSeek-V4.1, src/chat_deepseek.h)
   bool glim_ = false;  // (Muse Glimmer, src/chat_glimmer.h)
   bool chonk_ = false;  // (NemoChonk, src/chat_nemochonk.h)
+  bool empty_thought_ = false;  // (gemma4::Options::empty_thought)
+  // whether the answer or a call has begun, for the models that may open no reasoning (in_thought: the prompt did)
+  bool past_reasoning(const std::string& text, bool in_thought) const {
+    return chonk_ ? nemochonk::past_reasoning(text) : gemma_ && gemma4::past_reasoning(text, in_thought);
+  }
   // The reasoning's presence penalty when a request sends none, by model family (one table, 2026-12-22); the answer
   // and its tool calls keep the request's value (0 by default). -1: the request's value in the reasoning too.
   // - Qwen's recommendation for thinking, against endless reasoning: the 35B once circled "Let's run." for 7,000
@@ -647,15 +672,15 @@ class Server {
   // - Muse Glimmer 0 (the user, 2026-12-22): its drafts are the model's own top tokens, which the penalty turns down.
   //   DFlash2 on the laptop, greedy, 256 tokens: 151 of 226 drafts accepted (67 %) with 1.5, 169 of 208 (81 %)
   //   without, 6.6 -> 8.35 tok/s (#122).
-  // - DeepSeek-V4.1, NemoChonk and Nemotron-H: none (nothing measured there that asks for it).
+  // - DeepSeek-V4.1, NemoChonk, Nemotron-H and Gemma 4: none (nothing measured there that asks for it).
   struct ThinkPenalty { const char* family; float pp; };
   static constexpr ThinkPenalty kThinkPenalty[] = {
       {"deepseek-v4.1", -1.0f}, {"muse-glimmer", 0.0f}, {"nemochonk", -1.0f},
-      {"nemotron-h", -1.0f},
+      {"nemotron-h", -1.0f}, {"gemma4", -1.0f},
       {"other", 1.5f}};
   const char* family() const {
     return ds41_ ? "deepseek-v4.1" : glim_ ? "muse-glimmer" : chonk_ ? "nemochonk"
-           : nemo_ ? "nemotron-h" : "other";
+           : nemo_ ? "nemotron-h" : gemma_ ? "gemma4" : "other";
   }
   float think_penalty_default() const {
     for (const ThinkPenalty& t : kThinkPenalty)
@@ -669,22 +694,25 @@ class Server {
   // Qwen3-VL (Qwen3.5 / 3.6 / 3.8 mmproj): the template already writes <|vision_start|> ... <|vision_end|> around
   // each <|image_pad|>, which becomes the image's embedding rows (causal, M-RoPE positions). Inkling 2: its own
   // placeholder, its rows causal at plain positions. Muse Glimmer: its template's <|patch|> becomes
-  // <|image_start|>, the rows (causal, plain positions), <|image_end|>, as llama.cpp's mtmd writes them
+  // <|image_start|>, the rows (causal, plain positions), <|image_end|>, as llama.cpp's mtmd writes them. Gemma 4's
+  // <|image|> likewise, between <|image> and <image|>
   void set_qvision(std::unique_ptr<ImageGridEncoder> v) {
     qvision_ = std::move(v);
-    img_tok_ = tok_.token(ink_ ? inkling::kImageToken : glim_ ? glimmer::kImageToken : "<|image_pad|>");
-    img_beg_ = glim_ ? tok_.token("<|image_start|>") : -1;
-    img_end_ = glim_ ? tok_.token("<|image_end|>") : -1;
+    img_tok_ = tok_.token(ink_ ? inkling::kImageToken : glim_ ? glimmer::kImageToken
+                          : gemma_ ? gemma4::kImageToken : "<|image_pad|>");
+    img_beg_ = glim_ ? tok_.token("<|image_start|>") : gemma_ ? tok_.token("<|image>") : -1;
+    img_end_ = glim_ ? tok_.token("<|image_end|>") : gemma_ ? tok_.token("<image|>") : -1;
   }
-  // audio: the encoder and the tokens around its rows in the model's prompts (no model has one now)
-  void set_audio(std::unique_ptr<AudioEncoder> a, int tok, int begin, int end) {
+  // audio: Gemma 4's encoder, its rows between <|audio> and <audio|> in place of the template's <|audio|>
+  void set_audio(std::unique_ptr<AudioEncoder> a) {
     audio_ = std::move(a);
-    aud_tok_ = tok, aud_beg_ = begin, aud_end_ = end;
+    aud_tok_ = tok_.token(gemma4::kAudioToken);
+    aud_beg_ = tok_.token("<|audio>"), aud_end_ = tok_.token("<audio|>");
   }
 
  private:
   // image token ids; the embeddings are cached below, keyed by the image bytes
-  std::unique_ptr<ImageGridEncoder> qvision_;  // (Qwen's, Inkling 2's, Muse Glimmer's)
+  std::unique_ptr<ImageGridEncoder> qvision_;  // (Qwen's, Inkling 2's, Muse Glimmer's, Gemma 4's)
   int img_tok_ = -1, img_beg_ = -1, img_end_ = -1;
   std::unique_ptr<AudioEncoder> audio_;  // (its embeddings share the cache)
   int aud_tok_ = -1, aud_beg_ = -1, aud_end_ = -1;
@@ -1065,6 +1093,7 @@ class Server {
   bool can_preserve_ = false;      // the template has Qwen3.6's preserve_thinking option
   bool default_preserve_ = false;  // --preserve-thinking (requests can override it: chat_template_kwargs)
   bool nemo_ = false;              // Nemotron-H (src/chat_nemotron.h): the same default
+  bool gemma_ = false;             // Gemma 4 (src/chat_gemma4.h): the same default
   bool q4_ = false;                // Qwen4's template (src/chat.h render_qwen4): preserve_thinking on by default
  private:
 
@@ -1755,14 +1784,15 @@ static int server_main(int argc, char** argv) {
             "                        nearly fills the GPU's memory 1024 (a card of 11 GiB or more: 4096 where\n"
             "                        that keeps every weight on it); --mtp with --ctx auto: 2048, then 1024, where\n"
             "                        the default leaves less than 32K of context)\n"
-            "  --mtp                 speculative decoding with the model's MTP block\n"
+            "  --mtp                 speculative decoding with the model's MTP block or Gemma 4's drafter (its\n"
+            "                        mtp-*.gguf in the model's folder)\n"
             "  --mtp-model FILE      an MTP head or drafter in a .gguf of its own (implies --mtp): Flash Next's\n"
             "                        mtp-Qwen3.8-Flash-Next-Q4_0 / -Q8_0.gguf; for a dense Qwen3.5 / 3.8 fine-tune\n"
             "                        without an MTP block, the base model's .gguf (its block must match the model);\n"
             "                        without it, an mtp-*.gguf in the model's folder is taken\n"
             "  --mtp-drafts N        drafts per step, Qwen 2..7 (default: Qwen 27B-class 7, on discrete cards 4 (Alchemist,\n"
             "                        B60 / B65 / B580) or 3 (B70 and others); 7 with DFlash2; Qwen MoE 5; 4B,\n"
-            "                        Qwen4 and Flash Next 3; 9B 2)\n"
+            "                        Qwen4 and Flash Next 3; 9B 2; Gemma 4 2, its 26B 3)\n"
             "  --mtp-min-p P         draft a further token only while the MTP block gives the last one at least this\n"
             "                        probability (default 0.5; lower: more drafts, higher: fewer)\n"
             "  --copy-draft          where the last tokens appeared earlier in the conversation, draft what followed\n"
@@ -1778,9 +1808,9 @@ static int server_main(int argc, char** argv) {
             "  --split tensor|layer  with --gpus: tensor (the default) splits each layer's matrices over the GPUs (fast on\n"
             "                        matching, well-linked cards); layer gives each GPU a range of the layers (the last\n"
             "                        ones on GPU 0), for a model one card cannot hold, at about one card's speed (Qwen\n"
-            "                        dense, standard MoE such as the 35B-A3B, Qwen4, Flash Next and\n"
-            "                        Inkling 2; not DeepSeek; chat with --slots, as the\n"
-            "                        tensor split)\n"
+            "                        dense, standard MoE such as the 35B-A3B, Qwen4, Flash Next,\n"
+            "                        Inkling 2 and Gemma 4, which splits this way only; not DeepSeek; chat with\n"
+            "                        --slots, as the tensor split)\n"
             "  --tensor-split a,b,.. with --split layer: each GPU's share of the layers (GPU 0's first; default equal)\n"
             "  --slots N             hold N conversations at once (1..8, default 1), each with its own KV cache and states\n"
             "                        of --ctx tokens (auto: the context that fits N of them; MoE with experts on the\n"
@@ -1809,9 +1839,9 @@ static int server_main(int argc, char** argv) {
             "                        with chat_template_kwargs.preserve_thinking; Qwen3.8 always keeps it)\n"
             "  --mmproj FILE         image projector (default: found next to the model); --no-mmproj: none\n"
             "  --image-min-tokens N  an image becomes at least N tokens (smaller images are scaled up; Qwen: 32x32 pixels\n"
-            "                        per token, default 256)\n"
+            "                        per token, default 256; Gemma 4: 48x48 pixels, default 1120)\n"
             "  --image-max-tokens N  at most N tokens per image (larger images are scaled down; Qwen default 2048,\n"
-            "                        Muse Glimmer 1024)\n"
+            "                        Muse Glimmer 1024, Gemma 4 1120, its 12B 2048)\n"
             "                        A Qwen image goes through the layers with its prompt's text in one pass (models\n"
             "                        without an MTP block or drafter, e.g. Flash Next; ARC_MEDIA_PASSES=1: a pass each)\n"
             "  --budget GB           keep decoded weights resident when the model and its decoded copy fit in GB\n"
@@ -2154,15 +2184,6 @@ static int server_main(int argc, char** argv) {
     if (!own && (!m.mtp || !same)) s.eo.dflash.clear();  // (only with MTP)
     return s;
   };
-  // a request that names a Gemma 4 model: refused by name, not answered by the loaded model as an unknown name is
-  auto names_gemma4 = [&](const std::string& want0) {
-    const std::string want = model_name(want0);
-    for (const ModelInfo& m : catalog)
-      if (m.arch == "gemma4" && (alias_is(m, want) || m.name == want || m.file == want ||
-                                 std::filesystem::path(m.file).stem().string() == want))  // (-m <file>'s name)
-        return true;
-    return want.rfind("gemma4-", 0) == 0;  // (the ids the four files had: gemma4-12b, gemma4-e4b, ...)
-  };
   auto former_entry = [&](const std::string& want) -> const ModelInfo* {
     // (a name a model had while loaded, which the catalog lists under another: -m <file> names it by the file's stem,
     //  "Qwen3.5-4B-UD-Q4_K_XL", the catalog by its own alias. After an unload, or a switch away, a request naming the
@@ -2331,6 +2352,7 @@ static int server_main(int argc, char** argv) {
       if (cur->eng->hp.qwen4) j.set("note", qwen4_note());
       if (cur->eng->hp.ds41) j.set("note", ds41_note());
       if (cur->eng->hp.arch == "muse-glimmer") j.set("note", glimmer_note());
+      if (cur->eng->hp.arch == "gemma4") j.set("note", gemma4_note());
       sizes[cur->alias] = cur->srv->model_bytes_;
       d2.push(j);
       for (const Json& e : d.items()) d2.push(e);
@@ -3406,14 +3428,6 @@ static int server_main(int argc, char** argv) {
         return e && e->alias == cur->alias;
       };
       lk.lock();
-      if (!want.empty() && !loaded() && names_gemma4(want)) {
-        LOG_WRN("inferzero: a request named %s: %s\n", want.c_str(), Engine::kNoGemma4);
-        Json err = Json::object(), r = Json::object();
-        err.set("message", std::string("model ") + want + ": " + Engine::kNoGemma4);
-        err.set("type", "invalid_request_error");
-        r.set("error", err);
-        return rs.send(400, "application/json", r.dump());
-      }
       if (!want.empty() && !known_unknown(want) && !loaded()) {
         lk.unlock();
         SwapHold hold(sw, swap_mu, sw_snap);

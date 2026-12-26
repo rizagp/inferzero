@@ -29,10 +29,6 @@
   static int mode_by_name(const std::string& s) {
     return s == "fast" ? 0 : s == "precise" ? 1 : s == "balanced" ? 2 : -1;
   }
-  // Gemma 4 in the server: refused with these words wherever a file is named (the model list, a switch, a start) until
-  // its chat format is written again (docs/design-gemma4-new.md step 12); runz runs what gemma4_refusal lets through
-  static constexpr const char* kNoGemma4 = "the server does not run Gemma 4 in this version: its code is being written "
-                                           "anew (the releases up to 2026.12.25.01 run it)";
   static const char* mode_name(int m) { return m == 0 ? "fast" : m == 1 ? "precise" : "balanced"; }
   // (what to write for a switch of before 2026-12-25; null: not one of them)
   static const char* old_mode_flag(const std::string& a) {
