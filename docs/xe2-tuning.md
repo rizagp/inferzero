@@ -34,7 +34,7 @@ start-time checks, the speed check included; one that failed runs as a GPU witho
 | `ARC_GEMM_XW_BG` (the big tile's B from global memory, only A in local memory, 2026-11-22; with WGL; bit for bit) | – | – | – | 0 (measured slower: xw_peak 98 / 83 T against 127, #45) | – |
 | `ARC_GEMM_XW_SHAPE` (a tile per GEMM shape, 2026-11-20; one GPU only, not on a split model) | – | – | 0 (until measured) | 1: 16 x 32 where N <= n_embd and K <= 8,192, else 32 x 16 WGX 4 | – |
 | `ARC_H8_NORM` | on | off | on | on | off |
-| `ARC_H8_OUT` (the DeltaNet / attention outputs rotated by the kernels that make them, 2026-11-22; bit for bit) | 0 (opt-in) | 0 | 0 (opt-in) | 1 since 2026-11-23 (skipzx-lab's A770: h8_act 101 -> 75 ms, the 27B 4K +0.7 %) | – |
+| `ARC_H8_OUT` (the DeltaNet / attention outputs rotated by the kernels that make them, 2026-11-22; bit for bit) | 1 since 2026-12-26 (a B580, the 27B 4K 2,145 -> 2,198 tok/s) | 1 since 2026-12-26, by architecture | 1 since 2026-12-26, by architecture | 1 since 2026-11-23 (skipzx-lab's A770: h8_act 101 -> 75 ms, the 27B 4K +0.7 %) | – |
 | `ARC_H8_GRF` | 128 | 256 | 256 (128 ignored: spills) | 256 (128 ignored) | 256 |
 | `ARC_GEMM_SPLIT` (H8 GEMMs) | 34 | 17 | 17 | 17 (since 2026-11-18) | 17 |
 | `ARC_GEMM_GRF` / `ARC_GEMV_MT_GRF` | 128 / 128 | 128 / 128 | 256 / 256 | 256 / 256 | 256 / 256 |
@@ -87,6 +87,8 @@ on the card. A slower one on your iGPU: set its switch to the value in the last 
 | `ARC_140T_Q8` (other logits) | 1 | – | – | 0 |
 | `ARC_F32_XMX` (a prompt chunk's f32 products) | – | 1 | 1 | 0 |
 | `ARC_W8_FAST` | 3 | 3 | 3 | 0 |
+| `ARC_H8_OUT` (bit for bit) | 1 | 1 | 1 | 0 |
+| a prompt's DeltaNet gates in a launch of their own (bit for bit; Xe-LPG and Alchemist too; not the B-series, which makes them ahead) | on | – | – | `ARC_GDN_FUSE=1` |
 | `ARC_MOE_Q2_GEMM` (on before but on the B390) | 1 | 1 | 1 | 0 |
 | `ARC_MOE_Q2_DOWN` | 2 | 2 | 2 | 0 |
 | `ARC_MOE_RG_XMX`, `ARC_MOE_RG_FOLD` (on before on the B390) | – | 1, 1 | 1, 1 | 0, 0 |
