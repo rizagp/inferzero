@@ -106,6 +106,20 @@ On Alchemist every XMX product takes the split form (DPASW, only on cards with f
 those get it, never through a kernel of Gemma's own. DPASW gave wrong results on an A770 in two kernels in November
 (docs/xe2-tuning.md), so a form with it runs only after its start check against plain DPAS.
 
+## The launch ceilings
+
+The old code's counts (main 6331dcfa, the QAT Q4_0 files, the Developer's runs of 2026-12-26): the new path may not
+start above them. Host time is the lowest of three runs.
+
+| Model | Card | Launches a token | a 512 chunk | Activation bytes a token | a 512 chunk | Host a token |
+|---|---|---|---|---|---|---|
+| 12B | A770 | 672 | 1,479 | 24,209,344 | 20,437,541,312 | 570 us |
+| 12B | B580 | 672 | 1,587 | 24,209,344 | 20,437,541,312 | 1,190 us |
+| E4B | A770 | 728 | 893 | 7,618,240 | 4,244,048,704 | 590 us |
+| E4B | B580 | 728 | 893 | 7,618,240 | 4,244,048,704 | 1,250 us |
+
+The 26B's are still to be measured.
+
 ## Done when
 
 Every mode of E4B, 12B, 26B and 31B is within its limit on a B580 and an A770, or the ledger says which is not and why;
