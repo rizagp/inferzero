@@ -1225,6 +1225,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     vrows_ = dfl_used_ = spec_ = false;
     batch_.clear();
     ckpts_.clear();  // (the prompt checkpoints: their KV cache rows are gone)
+    ckpt_count_ram();
     dfl_cap_lo_ = dfl_cap_base_ = dfl_cap_end_ = 0;
     nc_lo_ = nc_hi_ = -1;
     if (hlast_) fill(hlast_, mtp_hw() * 4);
@@ -1724,6 +1725,17 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // mirrored on every GPU (zero/mgpu/tp_mirror.h), so each shard or stage builds its own kernels; split_key names the
   // split (its shape, every stage's GPU, the sums' kernels) so a one-GPU run's marker does not stand for it. Empty
   // on one GPU: the marker as before
+  // (after a warm-up that a failed read ended: every slot empty, the first one bound, as after a whole one)
+  void warm_up_undo() {
+    for (int s = slot_count() - 1; s >= 0; --s) {
+      bind(s);
+      reset();
+    }
+  }
+  // A split model's warm-up: failed expert reads give zeros instead of an error on every GPU (true: before it, false:
+  // after it, its passes ended and reset), so the GPUs stay in step and the split is not lost to one bad read; what
+  // the passes computed is dropped. false: how many reads failed in all, why the first one's error
+  size_t warm_reads(bool zeros, std::string& why);  // (zero/mgpu/engine_pp.h)
   // (force: runz --spill-scan, every pass whatever the marker says, and no marker written)
   bool warm_up_once(int tok, bool prompt = true, const std::string& split_key = std::string(), bool force = false) {
     const std::filesystem::path& dir = cl_.cache_dir;
@@ -1800,6 +1812,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // (every start, since 2026-12-12: a kernel's first use in a process loads it, also from the cache. A Pro B70's 256
     //  tokens with --mtp: 119.4-120.3 tok/s, 129.3 in the run that had just warmed up; #122)
     auto warm_drafts = [&] {
+      struct End {  // (the drafters' choice as it starts, also after a pass that throws)
+        Engine& e;
+        ~End() { e.dfl_ema_ = 4.0, e.dfl_wait_ = 0, e.dfl_gap_ = 8, e.dfl_probe_ = false; }
+      } end{*this};
       if (has_mtp) {
         for (int round = 0; round < (dfl_ ? 2 : 1); ++round) {
           for (int k = 1; k <= max_drafts() && pos + k + 2 < ctx; ++k) {
@@ -1824,10 +1840,6 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
           verify_done(k);
         }
       }
-      dfl_ema_ = 4.0;
-      dfl_wait_ = 0;
-      dfl_gap_ = 8;
-      dfl_probe_ = false;
     };
     // (the server: the head's own argmax with its self-check, and the kernels that compact the logits for its sampler)
     auto warm_compact = [&] {
