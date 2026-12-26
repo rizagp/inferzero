@@ -5,7 +5,7 @@
 tensor parallelism, Inkling 2 and Muse Glimmer 1.5 too; see "Mixture of experts", "Flash Next", "DeepSeek-V4.1-Flash",
 "Inkling 2" and "Muse Glimmer" below. Each GPU reads 1/N of the weights per token, so token generation can get up to N
 times faster. Generation is bound by memory bandwidth, so this is the only kind of split that speeds it up; a layer
-split (`--split layer`) only adds capacity. It takes every model but DeepSeek-V4.1, and it is the only one for Gemma 4.
+split (`--split layer`) only adds capacity. It takes every model but DeepSeek-V4.1.
 The server uses both: `serverz --gpus N` (see "The server" below).
 
 ```
@@ -42,6 +42,7 @@ Environment variables, read once per process (the one-GPU switches: [xe2-tuning.
 | `ARC_TP_TIMEOUT=s` | 120 (5 to 3,600) | the failsafe's limit for a sum, counted again from each expert read from the SSD ("When a GPU hangs") |
 | `ARC_XRAM_GB=N` / `0` | up to 32 GiB per GPU, 128 GiB in all | experts kept in RAM ("Experts in RAM") |
 | `ARC_PP_XRAM=1` | off | a layer split: one context a GPU, Windows counts its expert RAM once, not per GPU (#219) |
+| `ARC_PP_PIPE=1` | off (#319) | 2-GPU `--split layer` prompt chunk pipeline (bit for bit; `--slots 2` stays serial) |
 | `ARC_SYSMAN_VRAM=0` | on (Linux discrete GPUs) | disables the cross-process free-VRAM cap (`zesMemoryGetState`) on single-GPU and tensor-split memory plans so plans use the driver's reported card memory instead of the tightest card's free VRAM |
 | `ARC_TP_PARALLEL_LOAD=1`, `ARC_TP_LINKS_SIM=1` | off | the shards loaded together; the links timed under `ARC_TP_SIM` (tests) |
 | `ARC_TP_HANG`, `ARC_TP_OOM`, `ARC_TP_F16_LIMIT`, `ARC_FAKE_OOM` | off | failsafe tests ("When a GPU hangs") |
@@ -160,21 +161,22 @@ between two GPUs per chunk or token.
   35B-A3B UD-IQ4_XS, precise and fast, cuts 20 / 20, 39 / 1 and 37 / 3; the contributor's runs added three stages,
   `serverz --slots 2` and saved states. Two A770s, one on a PCIe 3.0 x4 slot: generation 16.9 tok/s with the tensor
   split, 42.0 with the layer split (the contributor's numbers).
-- **Gemma 4 (2026-12-23), every size:** the logits are one GPU's bit for bit. The tensor split still refuses it.
-  - **Where it can be cut:** E2B / E4B's last layers read the K / V of the two layers before them, and the drafter
-    reads those of the last sliding and the last global layer, so these stay together on the last stage
-    (`zero/mgpu/pp_cut.h`). E4B's last stage starts at layer 22 of 42 or before it.
-  - **The cut itself:** in a pass of up to 8 rows, a layer's last norm and the next layer's input norm are one launch,
-    whose last bits differ from the two apart. Both stages run that launch (`Engine::pp_enter`).
-  - **E2B / E4B:** each stage makes the per-layer inputs from the tokens itself; only the rows pass between GPUs.
-  - **The drafter** (`--mtp`, `mtp-*.gguf`) loads on the last stage, and every stage verifies its drafts.
+- **Pipelined prompts (`ARC_PP_PIPE=1`, opt-in, 2026-12-26, #319, #320 by lact-lab):** with two cards whose stages hold
+  all their experts, the first stage runs chunk c + 1 into one of two host buffers while the second runs chunk c. The
+  logits are the serial path's bit for bit. A 16K prompt of Qwen4 +50 % on two A770s, +34 % on a B580 with an A770
+  (docs/before-after.md).
+  - **Memory:** the two buffers hold a chunk's rows each, 256 MiB together for Qwen4 at 4,096 rows; the serial path's
+    one buffer holds the whole prompt's. An allocation that fails is logged, and the prompt runs serially.
+  - **Serial as before:** `--slots 2`, an expert cache that does not hold every expert, weights decoded just in time,
+    DFlash2 drafters, three cards or more, `ARC_TP_SIM=1`. The start's log says which, but for `--slots 2`.
+  - **The server** takes its prompt checkpoints at the same points, so an edited message resumes from the same places.
 - **Not yet:**
   - saved prompts and sessions in the server (as with the tensor split);
   - DeepSeek;
   - a `--ctx` above the largest that fits, with host RAM as the second tier (the experts first, then dense weights);
     CPU experts per stage by its cache share or link (QUEUE, the layer split's memory plan);
   - the hand-off GPU to GPU (it goes through host memory now, ~20 KB a token for the 27B);
-  - prompts pipelined over the GPUs, and two requests in flight (QUEUE, L2-L5).
+  - prompts pipelined over three cards or more or with experts read from RAM, and two requests in flight (QUEUE, L2-L5).
 
 ## How it is split
 
@@ -1122,7 +1124,7 @@ Other failsafes:
   (`--budget 10`); then no decode per prompt chunk. The default budget stays 9 GB, as the context then shrinks.
 - **Host memory of the sums:** `2 x N x chunk x n_embd x 4` bytes of pinned host memory, outside `--budget` (the 27B
   over 4 GPUs: 671 MB at chunk 4096, 1.3 GB at 8192): a larger `--chunk` doubles it.
-- **`serverz`:** a model that cannot be split by tensors (Gemma 4, e.g. for transcripts) or a split that fails to
+- **`serverz`:** a model that cannot be split by tensors or a split that fails to
   load is loaded on one GPU instead, with a line in the log. A shard that runs out of GPU or host memory while it
   is made counts as such a failure (`zrt::oom_throws`: its allocation throws instead of ending the process).
   `ARC_TP_OOM=r` (tests) fails shard r's first allocation of 256 MB or more.
@@ -1256,7 +1258,7 @@ and 2: the parts of a sum are added in another order, and the second token is a 
 the cards".)
 
 - With `serverz --gpus`: the prompt and session caches on disk.
-- By tensors: Gemma 4 (it splits by layers). By layers: DeepSeek-V4.1.
+- By layers: DeepSeek-V4.1.
 - Inkling 2's pictures on a split model.
 - By layers: prompts pipelined, so that both GPUs work at once, and the split chosen at load from the links' speed.
 - Fewer host round trips per sum: **built 2026-11-18 for generation's sums, opt-in `ARC_TP_EVSUM=1`** (each GPU
