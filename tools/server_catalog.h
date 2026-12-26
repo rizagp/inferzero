@@ -472,6 +472,7 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
       // (Google's QAT files of Gemma 4: the ids they had before its code was written anew)
       {"gemma-4-12b-it-qat-q4_0.gguf", {"gemma4-12b", "g12"}},
       {"gemma-4-E4B_q4_0-it.gguf", {"gemma4-e4b", "e4b"}},
+      {"gemma-4-E2B_q4_0-it.gguf", {"gemma4-e2b", "e2b"}},
       {"gemma-4-26B_q4_0-it.gguf", {"gemma4-26b", "g26"}},
       {"gemma-4-31B_q4_0-it.gguf", {"gemma4-31b", "g31"}}};
   std::vector<ModelInfo> out;

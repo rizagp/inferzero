@@ -2,7 +2,7 @@
 #
 #   setup                        check the requirements, build, choose models to download, connect Pi
 #   setup -Models 27b,4b         download these without asking (27b 35b 35b-gsq qwen4 inkling glimmer nemotron
-#                                flash 9b 4b whisper asr, all, none)
+#                                flash 9b 4b e2b e4b g12 g26 g31 whisper asr, all, none)
 #   setup -Tests                 also build the test tools and run the regression tests (needs the 4B model)
 #   setup -NoPi                  leave Pi alone
 #   setup -Yes                   do not ask (the downloads of the models given with -Models)
@@ -29,7 +29,7 @@ setup: everything inferzero needs on this laptop, in one command. Safe to run ag
 USAGE
   setup                          check, build, ask which models to download, connect Pi
   setup -Models 27b,4b           download these without asking: 27b 35b 35b-gsq qwen4 inkling glimmer nemotron
-                                 flash 9b 4b, whisper asr (speech to text), or all / none
+                                 flash 9b 4b e2b e4b g12 g26 g31, whisper asr (speech to text), or all / none
   setup -Tests                   also build the test tools and run the regression tests (needs the 4B model)
   setup -NoPi                    leave Pi alone
   setup -Yes                     do not ask: downloads go ahead (with -Models: those models;
@@ -65,6 +65,11 @@ MODELS
   nemotron Nemotron Cascade 3 30B-A3B (mradermacher i1-IQ4_XS, new; text only)  18.0 GB (~35 GB of disk with experts)
   9b   Qwen3.5 9B (Unsloth UD-Q4_K_XL, MTP)                6.1 GB
   4b   Qwen3.5 4B (Unsloth UD-Q4_K_XL, MTP)                3.0 GB
+  e2b  Gemma 4 E2B (Google QAT Q4_0, new) + projector (images, audio) + drafter   4.4 GB
+  e4b  Gemma 4 E4B (Google QAT Q4_0, new) + projector (images, audio) + drafter   6.2 GB
+  g12  Gemma 4 12B (Google QAT Q4_0, new) + projector (images, audio) + drafter   7.4 GB
+  g26  Gemma 4 26B-A4B (Google QAT Q4_0, new) + image projector + drafter  15.9 GB (~29 GB of disk with experts)
+  g31  Gemma 4 31B (Google QAT Q4_0, new; slow) + image projector + drafter  19.1 GB
   whisper  Whisper large-v3 (faster-whisper): transcripts with words' times, live text   3.1 GB
   asr  Qwen3-ASR 1.7B Q8_0 + its projector: the default speech model                  2.4 GB
        (both for zero-server start -Whisper auto: the web UI's Transcripts / Meetings tabs, voice messages)
@@ -237,7 +242,8 @@ if ($Models) {
     foreach ($k in $Models) {
       Test-Removed $k
       if (-not ($catalog | Where-Object { $_.key -eq $k })) {
-        Bad "unknown model '$k'" ("use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron flash 9b 4b " +
+        Bad "unknown model '$k'" ("use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron flash 9b 4b e2b " +
+          "e4b g12 g26 g31 " +
           "whisper asr, all or none")
       }
     }
@@ -249,7 +255,8 @@ if ($Models) {
   foreach ($k in $want) {
     Test-Removed $k
     if (-not ($catalog | Where-Object { $_.key -eq $k })) {
-      Bad "unknown model '$k'" "use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron flash 9b 4b whisper asr"
+      Bad "unknown model '$k'" ("use 27b 35b 35b-gsq qwen4 inkling glimmer nemotron flash 9b 4b e2b e4b g12 g26 g31 " +
+        "whisper asr")
     }
   }
 }

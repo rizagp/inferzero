@@ -1,7 +1,7 @@
 # The models setup and the launcher offer: each one's repository and files (image projectors included), its size,
 # the RAM it wants, a line for people choosing one, and Install-ArcModel, which downloads it into the Hugging Face
-# cache (scripts\hf-get.ps1: no Python) with a drafter of another repository copied next to its model. 35b-gsq
-# (converted by bin\convert_gsq.exe) is setup's own step. Dot-sourced by setup.ps1, get-models.ps1 and the launcher.
+# cache (scripts\hf-get.ps1: no Python) with a Gemma drafter copied next to its model. 35b-gsq (converted by
+# bin\convert_gsq.exe) is setup's own step. Dot-sourced by setup.ps1, get-models.ps1 and the launcher.
 . (Join-Path $PSScriptRoot "hf-get.ps1")
 $ArcModels = @(
   [pscustomobject]@{ key = "4b"; name = "Qwen3.5 4B (fastest; MTP, reads images)"; repo = "unsloth/Qwen3.5-4B-MTP-GGUF"; gb = 3.7; ram = 16
@@ -45,6 +45,35 @@ $ArcModels = @(
     plain = "A very large mixture of experts (52 GB of experts read from the SSD): strong answers at ~6-7 words a second. 32 GB laptops, a fast SSD with ~140 GB free."
     files = @("IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf", "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf", "mmproj-Qwen3.8-Flash-Next-f16.gguf")
     extra = @{ repo = "bartowski/Qwen3.8-Flash-Next-GGUF"; file = "mmproj-Qwen3.8-Flash-Next-f16.gguf"; into = "IQ3_S" } },
+  # Google's QAT Q4_0 files of Gemma 4, the ones the engine runs. They come without a drafter: Unsloth's copy of
+  # Google's is put next to the model
+  [pscustomobject]@{ key = "e2b"; name = "Gemma 4 E2B (new; images, audio; drafter)"
+    repo = "google/gemma-4-E2B-it-qat-q4_0-gguf"; gb = 4.4; ram = 16
+    plain = "Google's smallest Gemma: hears audio and sees pictures. New here. 16 GB laptops."
+    files = @("gemma-4-E2B_q4_0-it.gguf", "gemma-4-E2B-it-mmproj.gguf", "mtp-gemma-4-E2B-it.gguf")
+    drafter = @{ repo = "unsloth/gemma-4-E2B-it-qat-GGUF"; file = "mtp-gemma-4-E2B-it.gguf" } },
+  [pscustomobject]@{ key = "e4b"; name = "Gemma 4 E4B (new; images, audio; drafter)"
+    repo = "google/gemma-4-E4B-it-qat-q4_0-gguf"; gb = 6.2; ram = 16
+    plain = "Google's small Gemma: hears audio and sees pictures. New here. 16 GB laptops."
+    files = @("gemma-4-E4B_q4_0-it.gguf", "gemma-4-E4B-it-mmproj.gguf", "mtp-gemma-4-E4B-it.gguf")
+    drafter = @{ repo = "unsloth/gemma-4-E4B-it-qat-GGUF"; file = "mtp-gemma-4-E4B-it.gguf" } },
+  [pscustomobject]@{ key = "g12"; name = "Gemma 4 12B (new; images, audio; drafter)"
+    repo = "google/gemma-4-12B-it-qat-q4_0-gguf"; gb = 7.4; ram = 32
+    plain = "Google's Gemma: pictures, documents and many languages. New here. 32 GB laptops."
+    files = @("gemma-4-12b-it-qat-q4_0.gguf", "mmproj-gemma-4-12b-it-qat-q4_0.gguf", "mtp-gemma-4-12B-it.gguf")
+    drafter = @{ repo = "unsloth/gemma-4-12B-it-qat-GGUF"; file = "mtp-gemma-4-12B-it.gguf" } },
+  # (the first start writes a 13 GB expert file, which `disk` counts)
+  [pscustomobject]@{ key = "g26"; name = "Gemma 4 26B-A4B (new; mixture of experts; images; drafter)"
+    repo = "google/gemma-4-26B-A4B-it-qat-q4_0-gguf"; gb = 15.9; disk = 29; ram = 32
+    plain = "Google's mixture of experts: a large model that answers at a small one's speed. New here. " +
+      "32 GB laptops, ~29 GB of disk."
+    files = @("gemma-4-26B_q4_0-it.gguf", "gemma-4-26B-it-mmproj.gguf", "mtp-gemma-4-26B-A4B-it.gguf")
+    drafter = @{ repo = "unsloth/gemma-4-26B-A4B-it-qat-GGUF"; file = "mtp-gemma-4-26B-A4B-it.gguf" } },
+  [pscustomobject]@{ key = "g31"; name = "Gemma 4 31B (new; Google's largest dense Gemma; slow; images; drafter)"
+    repo = "google/gemma-4-31B-it-qat-q4_0-gguf"; gb = 19.1; ram = 32
+    plain = "Google's biggest Gemma: careful answers, many languages, slow on a laptop. New here. 32 GB laptops."
+    files = @("gemma-4-31B_q4_0-it.gguf", "gemma-4-31B-it-mmproj.gguf", "mtp-gemma-4-31B-it.gguf")
+    drafter = @{ repo = "unsloth/gemma-4-31B-it-qat-GGUF"; file = "mtp-gemma-4-31B-it.gguf" } },
   # speech to text (zero-server -Whisper auto): Whisper large-v3, and Qwen3-ASR, the default speech model
   [pscustomobject]@{ key = "whisper"; name = "Whisper large-v3 (speech to text: words' times, live text)"; repo = "Systran/faster-whisper-large-v3"; gb = 3.1; ram = 16; speech = $true
     plain = "Speech to text with every word's time (subtitles, live text while you talk)."
@@ -60,8 +89,8 @@ function Test-ArcModel($m, [string]$Hub = (Get-HfHub)) {
   foreach ($f in $m.files) { if (-not (Get-ChildItem $snaps -Recurse -Filter (Split-Path $f -Leaf) -ErrorAction SilentlyContinue)) { return $false } }
   return $true
 }
-# downloads a model's files (and a drafter of another repository into the model's folder, where the engine looks for
-# it); returns its snapshot folder
+# downloads a model's files (and a Gemma drafter into the model's folder, where the engine looks for it); returns
+# its snapshot folder
 function Install-ArcModel($m) {
   [string[]]$own = $m.files
   if ($m.drafter) { $own = @($own | Where-Object { $_ -ne $m.drafter.file }) }
