@@ -461,7 +461,10 @@
     if (r == 0) return;
     const uint64_t N = tp_on() ? (uint64_t)std::max(1, opt.tp_size) : 1;
     const uint64_t cap = xc_ ? xc_->st.ram_cap() : 0, used = xc_ ? xc_->st.ram_bytes() : 0;
-    const uint64_t tier_left = plat::ram_gpu_takes((cap > used ? cap - used : 0) * N), avail = plat::ram_available();
+    // (ARC_XRAM_PLAIN's own part is ordinary memory, which the pages the GPU driver keeps do not serve)
+    const uint64_t plain = xc_ ? xc_->st.plain.room() * N : 0;
+    const uint64_t tier_left = plat::ram_gpu_takes((cap > used ? cap - used : 0) * N) + plain;
+    const uint64_t avail = plat::ram_available();
     const uint64_t keep = (2ull << 30) + tier_left;
     ckpt_cap_ = std::min(r, avail > keep ? (avail - keep) / N : 0);
     if (!tp_on() || opt.tp_rank == 0) {
