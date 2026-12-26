@@ -1,7 +1,7 @@
 // The 4-bit K / V cache (ARC_KV_FORM: -DK4P, -DV4P; zero/kernels/gemm/tile.h.cl) against the int8 one, on a GPU:
 // - every reader of the cache (attn_q8 and its -DQ8_K4 form, attn_ps, attn_split, attn_decode, attn_dsplit, attn_fx and
-//   attn_fxq with the DPAS emulated, or real with "xmx" given) on the same values, -7 .. 7, once in int8 blocks and once
-//   in packed ones: the same output bit for bit, for K, V and both packed;
+//   attn_fxq with the DPAS emulated, or real with "xmx" given) on the same values, -7 .. 7, once in int8 blocks and
+//   once in packed ones: the same output bit for bit, for K, V and both packed;
 // - attn_prep: the packed rows against the int8 build's on the same input, within the two roundings, the scales 127 / 7
 //   apart, the slots not written left at zero.
 // usage: test_kv4 [xmx]   (from the repository's folder: it reads zero/kernels)
@@ -56,8 +56,9 @@ int main(int argc, char** argv) {
         for (int key = 0; key < 16; ++key)
           for (int j = 0; j < 4; ++j) {
             const size_t at = (size_t)b * hd * 16;
-            k4[at / 2 + ((size_t)w * 16 + key) * 4 + j] = (uint8_t)(code(k8[at + ((size_t)(2 * w) * 16 + key) * 4 + j]) |
-                                                          code(k8[at + ((size_t)(2 * w + 1) * 16 + key) * 4 + j]) << 4);
+            const uint8_t lo = code(k8[at + ((size_t)(2 * w) * 16 + key) * 4 + j]),
+                          hi = code(k8[at + ((size_t)(2 * w + 1) * 16 + key) * 4 + j]);
+            k4[at / 2 + ((size_t)w * 16 + key) * 4 + j] = (uint8_t)(lo | hi << 4);
           }
       for (int d = 0; d < hd; ++d)
         for (int j = 0; j < 8; ++j) {
