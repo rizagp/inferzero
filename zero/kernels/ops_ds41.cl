@@ -23,12 +23,18 @@
 #define DSKV_LD16(p, i) vload16((i), (p))
 #define DSKV_LD4(p, i) vload4((i), (p))
 #endif
-// ds_norm_rope's destination: a cache (-DDS_DST_KV) or f32 rows
-#ifdef DS_DST_KV
+// ds_norm_rope's destination: a cache (-DDS_DST_KV; -DDS_DST_I8: its key rows in int8, a scale per 128 values behind
+// each row, as ops_attn_g.cl -DFA_SETS -DK_I8 reads them) or f32 rows
+#ifdef DS_DST_I8
+#define DSDST_T char
+#define DSDST_ROW(K) ((K) + (K) / 32)
+#elif defined(DS_DST_KV)
+#define DSDST_ROW(K) (K)
 #define DSDST_T DSKV_T
 #define DSDST_ST(v, p, i) DSKV_ST(v, p, i)
 #else
 #define DSDST_T float
+#define DSDST_ROW(K) (K)
 #define DSDST_ST(v, p, i) ((p)[i] = (v))
 #endif
 #define DS_MIX ((2 + DS_HC) * DS_HC)
@@ -238,7 +244,7 @@ __kernel void ds_norm_rope(__global const float* src, __global DSDST_T* dst, int
   //  to do; no sub-group operation follows in that mode)
   if (use_norm == 2 && (l + 1) * per <= K - R) return;
   __global const float* s = src + (size_t)r * K + l * per;
-  __global DSDST_T* d = dst + (size_t)(r + drow0) * K + l * per;  // (drow0: the first destination row)
+  __global DSDST_T* d = dst + (size_t)(r + drow0) * DSDST_ROW(K) + l * per;  // (drow0: the first destination row)
   float v[32];
   float ss = 0.0f;
   for (int i = 0; i < per; ++i) {
@@ -260,7 +266,17 @@ __kernel void ds_norm_rope(__global const float* src, __global DSDST_T* dst, int
       v[i + 1] = a * sn + b * cs.x;
     }
   }
+#ifdef DS_DST_I8  // (128 values: 2048 / K lanes, K / 16 values each; K 128 .. 512, a power of two)
+  float amax = 0.0f;
+  for (int i = 0; i < per; ++i) amax = fmax(amax, fabs(v[i]));
+  for (int o = 1; o < 128 / per; o <<= 1) amax = fmax(amax, intel_sub_group_shuffle_xor(amax, o));
+  const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+  for (int i = 0; i < per; ++i) d[i] = convert_char_rte(v[i] * inv);
+  if (l % (128 / per) == 0)
+    ((__global float*)(dst + (size_t)(r + drow0) * DSDST_ROW(K) + K))[l * per / 128] = amax / 127.0f;
+#else
   for (int i = 0; i < per; ++i) DSDST_ST(v[i], d, i);
+#endif
 }
 
 // The compressor: compressed row q (absolute row n0 + q) from the tokens j*rt .. j*rt + rt - 1 (j = n0 + q), each the

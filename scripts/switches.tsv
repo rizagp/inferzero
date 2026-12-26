@@ -58,8 +58,10 @@ ARC_DS_ATTN_HPW	a model's own path: DeepSeek-V4.1	yes	docs	catalog + tuner
 ARC_DS_ATTN1	a model's own path: DeepSeek-V4.1	yes	docs	retire
 ARC_DS_IX1	a model's own path: DeepSeek-V4.1	yes	docs	retire
 ARC_DS_KV32	a model's own path: DeepSeek-V4.1	yes	docs	registry row
+ARC_DS_KV8	a model's own path: DeepSeek-V4.1	yes	docs	opt-in (KL-checked, with ARC_FA_SETS=2: DeepSeek-V4.1's attention keys in int8, a scale per 128 values, half the f16 rows): KL on the real model, then speed, decide
 ARC_DS_LM	a model's own path: DeepSeek-V4.1	yes	kind	registry row
 ARC_DS_MIX1	a model's own path: DeepSeek-V4.1	yes	docs	retire
+ARC_DS_MIXF	a model's own path: DeepSeek-V4.1	yes	docs	opt-in (KL-checked: a prompt chunk's stream mixes through the shared f32 strategy, on XMX where ARC_F32_XMX is on): the B580 / A770 to measure, then the default where it wins
 ARC_DS_STREAMS	a model's own path: DeepSeek-V4.1	yes	docs	=0 DeepSeek-V4.1's own stream kernels in place of stream_read / stream_write (bit for bit); retire once GPU runs show the same logits
 ARC_DSP_CHECK	tests	no	docs	stays hidden: test / log / profile
 ARC_DSP_CMP	tests	no	docs	stays hidden: test / log / profile
@@ -84,7 +86,7 @@ ARC_FA_HL	attention	yes	docs	catalog + tuner
 ARC_FA_KB	attention	yes	docs	catalog + tuner
 ARC_FA_QB	attention	yes	docs	catalog + tuner
 ARC_FA_ROWS	attention	yes	docs	catalog + tuner
-ARC_FA_SETS	attention	yes	docs	=0 DeepSeek-V4.1's own prompt attention and ring store in place of the shared float attention over two key sets (bit for bit); retire once GPU runs show the same logits
+ARC_FA_SETS	attention	yes	docs	=0 DeepSeek-V4.1's own prompt attention and ring store in place of the shared float attention over two key sets (=1, the default, bit for bit); =2 also 1-8 rows and any head count (KL-checked, opt-in until measured)
 ARC_FA_SPLIT	attention	yes	docs	catalog + tuner
 ARC_FAIL_PASS	tests	no	docs	stays hidden: test / log / profile
 ARC_FAKE_OOM	tests	no	docs	stays hidden: test / log / profile

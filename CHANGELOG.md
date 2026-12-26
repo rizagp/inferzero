@@ -5,7 +5,9 @@
 - **DeepSeek-V4.1 runs on more of the shared kernels.** Its prompt attention (the last 128 keys and the compressed rows
   chosen for each token) is now a form of the float attention that Gemma 4 and Qwen3 use, and its four residual streams
   are read and written by NemoChonk's kernels. The arithmetic is the same, in the same order. `ARC_FA_SETS=0` and
-  `ARC_DS_STREAMS=0` bring its own kernels back (`docs/design-ds41-shared.md`).
+  `ARC_DS_STREAMS=0` bring its own kernels back (`docs/design-ds41-shared.md`). Three new forms are in, off until measured: `ARC_FA_SETS=2` (the shared attention for
+  1-8 rows too), `ARC_DS_KV8=1` (its attention keys in int8) and `ARC_DS_MIXF=1` (the stream mixes on the shared f32
+  products).
 - **A change in a chat of a few thousand tokens no longer reads it all again on a card the model barely fits.** Where a
   Qwen model's weights are decoded just in time (the 27B on a 12 GB card), the points the server can go back to were
   8,192 to 16,384 tokens apart, so a shorter prompt had none: another last question in a 5,100-token chat read 5,072

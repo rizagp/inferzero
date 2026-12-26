@@ -162,6 +162,18 @@ int main() {
         for (int i = 0; i < 3; ++i) ok = ok && l.gws[i] == g[i] && l.lws[i] == w[i];
         if (!ok && ++fails <= 10) printf("FAIL two key sets: %d heads, %d rows [%s]\n", nh, n, l.defs.c_str());
       }
+  // (up to 8 rows: every key block of the longest list in a split, at most kSetSplits of them)
+  for (int nh : {8, 16, 64})
+    for (int n : {1, 3, 8})
+      for (int most : {1, 16, 128, 136, 640, 5000}) {
+        const gemm::FloatLaunch l = gemm::plan_float_attn_sets({nh, 1, 512, 128, 128, true}, n, {}, {most, most > 200});
+        const int nb = (most + 15) / 16, per = (nb + l.splits - 1) / std::max(1, l.splits);
+        ++cases;
+        const bool ok = l.form == gemm::FloatForm::Split && l.splits >= 1 && l.splits <= gemm::kSetSplits &&
+                        per * l.splits >= nb && l.gws[1] == (size_t)nh / 2 && l.gws[2] == (size_t)n * l.splits &&
+                        (l.defs.find(" -DK_I8") != std::string::npos) == (most > 200);
+        if (!ok && ++fails <= 10) printf("FAIL two key sets, split: %d heads, %d rows, %d keys\n", nh, n, most);
+      }
   ++cases;
   if (gemm::plan_float_attn_sets({8, 1, 96, 128, 128, true}, 16, {}).form == gemm::FloatForm::Shared) {
     ++fails;

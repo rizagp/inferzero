@@ -68,6 +68,14 @@ Switches (all default on; each one's off value restores the earlier kernel):
 | `ARC_DS_STREAMS=0` | the shared stream kernels (`stream_read`, `stream_write -DSTREAM_W=4`): `ds_collapse`, `ds_expand`, the same bits |
 | `ARC_DS_IX1=1` | the lane-per-row indexer scores: one work-item per score |
 
+New forms, off until their KL and speed are measured on GPUs (`docs/design-ds41-shared.md`):
+
+| Switch | What it turns on |
+|---|---|
+| `ARC_FA_SETS=2` | 1-8 rows (and any head count) on the shared split attention |
+| `ARC_DS_KV8=1` | with `ARC_FA_SETS=2`: the attention's key rows in int8, a scale per 128 values (528 bytes a row, f16 has 1,024); a saved conversation from the other form does not load |
+| `ARC_DS_MIXF=1` | a prompt chunk's stream mixes through the shared f32 products, on XMX where `ARC_F32_XMX` is on |
+
 Speed on the laptop (Core Ultra 5 125H), the `--real` test model's 4 layers, a 1,200-token prompt: prompt 407 ->
 ~990 tok/s and generation 32 -> 41 tok/s over the night's changes (docs/before-after.md, 11-11 / 11-12). What is left
 there is the experts and the large matrix products at memory speed; the real model's speed depends on where its

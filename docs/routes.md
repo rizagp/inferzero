@@ -91,6 +91,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops.cl` | `post_norm_add` | Muse Glimmer (2026-12-20) | an output norm at its own eps added to the residual (`Hparams::post_norms`, `block_out`); a GEMM epilogue with the next pre-norm later ((1b) of the Glimmer row) | KL against f32 (Glimmer, prompt and decode), golden | new default for models with post_norms |
 | `ops.cl` | `rmsnorm_h8r` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops.cl` | `rmsnorm_quant` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
+| `ops.cl` | `stream_mix` | Phase 3: DeepSeek-V4.1 | `ARC_DS_MIXF=1`: a prompt chunk's stream weights from the shared f32 strategy's products, for `ds_mix_part` / `ds_mix_fin`; KL-checked | tiny DeepSeek model (make_tiny_deepseek41) | opt-in |
 | `ops.cl` | `stream_read` | NemoChonk, DeepSeek-V4.1 (`-DSTREAM_W`) | the linear residual streams' read: its own kernel, also the norm and quantization in front of the next GEMM | tiny NemoChonk against ref_forward | new default |
 | `ops.cl` | `stream_write` | NemoChonk, DeepSeek-V4.1 (`-DSTREAM_W`) | the linear residual streams' write: its own kernel | tiny NemoChonk against ref_forward | new default |
 | `ops.cl` | `swiglu_quant` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |

@@ -17,6 +17,10 @@
 #define KC_T half
 #define KLD16(p) vload_half16(0, p)
 #define KST1(x, p) vstore_half(x, 0, p)
+#elif defined(K_I8)  // (int8 rows with their scales behind them: read by -DFA_SETS alone, ops_attn_g.cl)
+#define KC_T char
+#define KLD16(p) convert_float16(vload16(0, p))
+#define KST1(x, p) (*(p) = convert_char_sat_rte(x))
 #else
 #define KC_T float
 #define KLD16(p) vload16(0, p)
@@ -225,6 +229,59 @@ inline float stream_sum1(__global const float* xr, const float* w, int K, int i)
 #pragma unroll
   for (int j = 0; j < STREAM_W; ++j) y += w[j] * xr[(size_t)j * K + i];
   return y;
+}
+#define STREAM_MIX ((2 + STREAM_W) * STREAM_W)
+// A row's weights (the layout above) from its products red [STREAM_MIX] with the row, times rs, the row's norm:
+// read = sigmoid(m s0 + b) + 1e-6, write = 2 sigmoid(m s1 + b), mix = Sinkhorn of m s2 + b (each row's softmax + ep,
+// a column step, then iters - 1 row and column steps); base [STREAM_MIX], scale [3]
+inline void stream_mix_row(const float* red, float rs, __global const float* base, __global const float* scale,
+                           float ep, int iters, float* o) {
+  for (int j = 0; j < STREAM_W; ++j) {
+    o[j] = 1.0f / (1.0f + exp(-(red[j] * rs * scale[0] + base[j]))) + 1e-6f;
+    o[STREAM_W + j] = 2.0f / (1.0f + exp(-(red[STREAM_W + j] * rs * scale[1] + base[STREAM_W + j])));
+  }
+  float c[STREAM_W * STREAM_W];
+  for (int j = 0; j < STREAM_W; ++j) {
+    float mx = -INFINITY;
+    for (int k = 0; k < STREAM_W; ++k) {
+      const int q = 2 * STREAM_W + j * STREAM_W + k;
+      c[j * STREAM_W + k] = red[q] * rs * scale[2] + base[q];
+      mx = fmax(mx, c[j * STREAM_W + k]);
+    }
+    float z = 0.0f;
+    for (int k = 0; k < STREAM_W; ++k) z += c[j * STREAM_W + k] = exp(c[j * STREAM_W + k] - mx);
+    for (int k = 0; k < STREAM_W; ++k) c[j * STREAM_W + k] = c[j * STREAM_W + k] / z + ep;
+  }
+  for (int it = 0; it < iters; ++it) {
+    if (it > 0)
+      for (int j = 0; j < STREAM_W; ++j) {
+        float s = 0.0f;
+        for (int k = 0; k < STREAM_W; ++k) s += c[j * STREAM_W + k];
+        for (int k = 0; k < STREAM_W; ++k) c[j * STREAM_W + k] /= s + ep;
+      }
+    for (int k = 0; k < STREAM_W; ++k) {
+      float s = 0.0f;
+      for (int j = 0; j < STREAM_W; ++j) s += c[j * STREAM_W + k];
+      for (int j = 0; j < STREAM_W; ++j) c[j * STREAM_W + k] /= s + ep;
+    }
+  }
+  for (int i = 0; i < STREAM_W * STREAM_W; ++i) o[2 * STREAM_W + i] = c[i];
+}
+
+// The same from the products alone (red [M][STREAM_MIX], the shared f32 strategy's): the row's norm summed here.
+// grid (256, M), local (256, 1).
+__kernel void stream_mix(__global const float* x, int XW, __global const float* red, __global const float* base,
+                         __global const float* scale, float eps, float ep, int iters, __global float* rw) {
+  const int m = get_group_id(1), l = get_local_id(0);
+  __global const float* xr = x + (size_t)m * XW;
+  float ss = 0.0f;
+  for (int i = l; i < XW; i += 256) ss += xr[i] * xr[i];
+  ss = work_group_reduce_add(ss);
+  if (l != 0) return;
+  float r[STREAM_MIX], o[STREAM_MIX];
+  for (int j = 0; j < STREAM_MIX; ++j) r[j] = red[(size_t)m * STREAM_MIX + j];
+  stream_mix_row(r, rsqrt(ss / XW + eps), base, scale, ep, iters, o);
+  for (int j = 0; j < STREAM_MIX; ++j) rw[(size_t)m * STREAM_MIX + j] = o[j];
 }
 #endif
 

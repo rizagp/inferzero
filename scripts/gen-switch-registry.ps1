@@ -380,7 +380,12 @@ $overrides["QWEN_PS"] = "alias of ARC_ATTN_PLAN's ps keys (a one-line note); ret
 $overrides["ATTN_FX_WG"] = "alias of ARC_ATTN_PLAN's nt= / nh= (a one-line note); retire after a release"
 # (refactor/ds41-shared: DeepSeek-V4.1 on the shared float attention and streams, docs/design-ds41-shared.md)
 $overrides["FA_SETS"] = "=0 DeepSeek-V4.1's own prompt attention and ring store in place of the shared float " +
-  "attention over two key sets (bit for bit); retire once GPU runs show the same logits"
+  "attention over two key sets (=1, the default, bit for bit); =2 also 1-8 rows and any head count (KL-checked, " +
+  "opt-in until measured)"
+$overrides["DS_KV8"] = "opt-in (KL-checked, with ARC_FA_SETS=2: DeepSeek-V4.1's attention keys in int8, a scale " +
+  "per 128 values, half the f16 rows): KL on the real model, then speed, decide"
+$overrides["DS_MIXF"] = "opt-in (KL-checked: a prompt chunk's stream mixes through the shared f32 strategy, on XMX " +
+  "where ARC_F32_XMX is on): the B580 / A770 to measure, then the default where it wins"
 $overrides["DS_STREAMS"] = "=0 DeepSeek-V4.1's own stream kernels in place of stream_read / stream_write " +
   "(bit for bit); retire once GPU runs show the same logits"
 $overrides["ATTN_FA_GQ"] = "alias of ARC_ATTN_PLAN's gq= (a one-line note); retire after a release"

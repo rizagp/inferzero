@@ -270,7 +270,7 @@
         expect(S.ix_k, d.ID, D, p + "indexer.attn_k.weight");
         S.ix_knorm = load_vec(p + "indexer.k_norm.weight", d.ID);
         S.cap = ctx / S.rt + 2;
-        S.cc = buf((size_t)S.cap * D * ds_kvb());
+        S.cc = buf((size_t)S.cap * ds_key_bytes());
         S.ic = buf((size_t)S.cap * d.ID * ds_kvb());
         S.pend = buf(ds_pend_bytes(S));
       }
@@ -285,7 +285,7 @@
         expect(S.eng_kv, (d.HC + 1) * E, d.ncol * d.PD, p + "engram_kv.weight");
         S.eng_gate = load_vec(p + "engram_gate.weight", d.HC * E);
       }
-      S.ring = buf((size_t)d.W * D * ds_kvb());
+      S.ring = buf((size_t)d.W * ds_key_bytes());
       load_moe(L, p);
       clFinish(cl_.queue);
     }
@@ -307,7 +307,7 @@
   size_t ds_ctx_cache_bytes(int c) const {
     size_t n = 0;
     for (const DsLayer& S : dsl_)
-      if (S.kv_own) n += (size_t)(c / S.rt + 2) * (size_t)(hp.head_dim + ds_.ID) * ds_kvb();
+      if (S.kv_own) n += (size_t)(c / S.rt + 2) * (ds_key_bytes() + (size_t)ds_.ID * ds_kvb());
     return n;
   }
   size_t ds_ctx_buf_bytes(int c) const {
@@ -338,7 +338,7 @@
     ds_qa_ = buf(M * d.QL * 4);
     ds_q_ = buf(M * H * D * 4);
     ds_kv_ = buf(M * D * 4);
-    ds_kvh_ = buf(M * D * ds_kvb());  // (the chunk's keys as the caches hold them)
+    ds_kvh_ = buf(M * ds_key_bytes());  // (the chunk's keys as the caches hold them)
     ds_cv_ = buf(M * D * 4);
     ds_cg_ = buf(M * D * 4);
     ds_lat_ = buf((M + 16) * D * 4);
@@ -463,7 +463,7 @@
     clFinish(cl_.queue);
     v.clear();
     for (DsLayer& L : dsl_) {
-      v.push_back(read_buf(L.ring, (size_t)ds_.W * hp.head_dim * ds_kvb()));
+      v.push_back(read_buf(L.ring, (size_t)ds_.W * ds_key_bytes()));
       if (L.kv_own) v.push_back(read_buf(L.pend, ds_pend_bytes(L)));
     }
     h = ds_hist_;
@@ -483,6 +483,29 @@
     return v;
   }
   static int ds_kvb() { return ds_kv32() ? 4 : 2; }
+  // ARC_DS_KV8=1: the attention's key rows (the window rings, the chunk's keys, the compressed rows) in int8 with a
+  // scale per 128 values, 528 bytes a row for 1,024; the indexer's keys stay f16. The shared float attention alone reads
+  // them, so with ARC_FA_SETS=2 only. Off: not measured
+  bool ds_kv8() const {
+    static const bool on = getenv("ARC_DS_KV8") && atoi(getenv("ARC_DS_KV8")) != 0;
+    if (!on) return false;
+    const gemm::FloatAttn a{hp.n_head, hp.n_head_kv, hp.head_dim, ds_.W, ds_.W, true};
+    const bool ok = !ds_kv32() && !ds_attn1() && ds_attn_gh_on() && fa_sets_env() == 2 && hp.head_dim == 512 &&
+                    float_sets_ok(a, 1) && float_sets_ok(a, 16);
+    static std::atomic<bool> said{false};
+    if (!ok && !said.exchange(true))
+      LOG_WRN("ARC_DS_KV8=1 needs ARC_FA_SETS=2 and heads of 512: the key rows stay as they were\n");
+    return ok;
+  }
+  size_t ds_key_bytes() const { return gemm::float_set_row_bytes(hp.head_dim, !ds_kv32(), ds_kv8()); }  // (a key row)
+  static bool ds_attn1() {
+    static const bool v = getenv("ARC_DS_ATTN1") && atoi(getenv("ARC_DS_ATTN1")) != 0;
+    return v;
+  }
+  static bool ds_attn_gh_on() {
+    static const bool v = !getenv("ARC_DS_ATTN_GH") || atoi(getenv("ARC_DS_ATTN_GH")) != 0;
+    return v;
+  }
   static std::string ds_kv_defs() { return ds_kv32() ? std::string() : std::string(" -DDS_KVH"); }
   size_t ds_pend_bytes(const DsLayer& L) const { return (size_t)2 * hp.head_dim * 4 * std::max(1, L.rt - 1); }
 
@@ -495,7 +518,7 @@
     uint32_t c = (uint32_t)ds_.W * 31u + (uint32_t)ds_.ID;
     for (const DsLayer& L : dsl_) c = c * 7u + (L.kv_own ? 3u + (uint32_t)L.rt : 0u);
     // (f16 caches: another code, so a file saved with f32 caches does not load into them; f32: as before 2026-11-12)
-    return (int)(ds_kvb() == 4 ? c : c * 5u + 2u);
+    return (int)(ds_kv8() ? c * 5u + 3u : ds_kvb() == 4 ? c : c * 5u + 2u);
   }
   int ds_saved_hi() const {
     int hi = pos;
@@ -505,10 +528,10 @@
   std::vector<Seg> ds_segs(int hi) {
     std::vector<Seg> v;
     for (DsLayer& L : dsl_) {
-      v.push_back({L.ring, 0, (size_t)ds_.W * hp.head_dim * ds_kvb()});
+      v.push_back({L.ring, 0, (size_t)ds_.W * ds_key_bytes()});
       if (!L.kv_own) continue;
       const size_t n = (size_t)(hi / L.rt);
-      v.push_back({L.cc, 0, n * hp.head_dim * ds_kvb()});
+      v.push_back({L.cc, 0, n * ds_key_bytes()});
       v.push_back({L.ic, 0, n * ds_.ID * ds_kvb()});
       v.push_back({L.pend, 0, ds_pend_bytes(L)});
     }
@@ -596,7 +619,7 @@
     // the snapshots' copies: sizes as ds_save makes them on this model
     std::vector<size_t> sizes;
     for (const DsLayer& L : dsl_) {
-      sizes.push_back((size_t)ds_.W * hp.head_dim * ds_kvb());
+      sizes.push_back((size_t)ds_.W * ds_key_bytes());
       if (L.kv_own) sizes.push_back(ds_pend_bytes(L));
     }
     auto copies = [&](std::vector<std::vector<uint8_t>>& v) {
@@ -633,6 +656,20 @@
       return;
     }
     if (!ds_mixp_) ds_mixp_ = buf((size_t)max_chunk * 16 * (ds_.MIX + 1) * 4);
+    // (ARC_DS_MIXF=1: a prompt chunk's 24 products a row through the shared f32 strategy, on XMX where the kind has it
+    //  (ARC_F32_XMX), then the norm and the weights in one launch: the sums in another order, KL-checked; off)
+    static const bool mixf = getenv("ARC_DS_MIXF") && atoi(getenv("ARC_DS_MIXF")) != 0;
+    if (mixf && T > 8) {
+      gemm::F32In a;
+      a.in = x_, a.ld_in = a.K = hcd, a.w = fn, a.wtype = GGML_F32, a.N = ds_.MIX, a.C = ds_mixp_, a.ldc = ds_.MIX;
+      a.T = T, a.Mp = T, a.tiles_from = INT_MAX;
+      linear_f32("ds_mix", a);
+      cl_kernel k = kernel("ops", stream_w_defs(), "stream_mix");
+      set_args(k, 0, x_, hcd, ds_mixp_, base, scale, eps, he, it, out);
+      size_t gws[2] = {256, (size_t)T}, lws[2] = {256, 1};
+      run("ds_mix", k, 2, gws, lws);
+      return;
+    }
     cl_kernel k1 = kernel("ops", "", "ds_mix_part");
     set_args(k1, 0, x_, hcd, fn, ds_mixp_);
     size_t g1[2] = {256 * 16, (size_t)T}, l1[2] = {256, 1};
@@ -672,14 +709,14 @@
     run("ds_expand", k, 2, gws, nullptr);
   }
   // (drow0: the first destination row: a cache's next rows without a view per position; to_kv: dst is a key cache,
-  //  f16 or f32 as ds_kv_defs says)
+  //  f16 or f32 as ds_kv_defs says; key_row: the attention's, ds_kv8 too)
   void ds_norm_rope(cl_mem src, cl_mem dst, int K, int nrows, cl_mem w, int ty, int rpp, int pmul, int poff, float sign,
-                    int drow0 = 0, bool to_kv = false) {
+                    int drow0 = 0, bool to_kv = false, bool key_row = false) {
     if (nrows <= 0) return;
     // (audit 2026-11-12 #6: the kernel holds a row in float v[32] per lane, 16 lanes, in pairs: K / 16 values a lane,
     //  at most 32 and even. Callers pass 512 and 128, both checked at load; this keeps a new caller from overflowing)
     if (K <= 0 || K > 512 || K % 32) throw std::logic_error("ds_norm_rope: rows of " + std::to_string(K) + " (must be <= 512, a multiple of 32)");
-    cl_kernel k = kernel("ops", to_kv ? ds_kv_defs() + " -DDS_DST_KV" : std::string(), "ds_norm_rope");
+    cl_kernel k = kernel("ops", to_kv ? ds_kv_defs() + (key_row && ds_kv8() ? " -DDS_DST_I8" : " -DDS_DST_KV") : std::string(), "ds_norm_rope");
     int d0 = drow0, KK = K, un = w ? 1 : src == dst && !to_kv ? 2 : 0, R = hp.n_rot, rp = rpp, pm = pmul, po = poff;
     float eps = hp.eps, sg = sign;
     set_args(k, 0, src, dst, d0, KK, w ? w : src, un, eps, ds_rt_[ty], R, rp, pm, po, sg);
@@ -722,7 +759,7 @@
     rmsnorm_quant(ds_qa_, 0, L.q_a_norm, d.QL, Mp, T, 1);
     linear("ds_q_b", L.q_b, Mp, ds_q_, H * D, 0, 0, true);
     if (L.ix_own) linear("ds_ix_q_b", L.ix_qb, Mp, ds_iq_, d.IH * d.ID, 0, 0, true);
-    ds_norm_rope(ds_kv_, ds_kvh_, D, T, L.kv_norm, ty, 1, 1, kDsPad, 1.0f, 0, true);
+    ds_norm_rope(ds_kv_, ds_kvh_, D, T, L.kv_norm, ty, 1, 1, kDsPad, 1.0f, 0, true, true);
     ds_norm_rope(ds_q_, ds_q_, D, T * H, nullptr, ty, H, 1, kDsPad, 1.0f);
     // the compressor: the groups completed in this chunk become compressed rows n0 .. n1 - 1 of this layer's caches
     if (L.kv_own) {
@@ -750,7 +787,7 @@
         ds_matmul_rows("ds_ix_k", L.ix_k, nn, ds_ik_, d.ID);
         const int po = n0 * rt - pos + kDsPad;
         ds_norm_rope(ds_ik_, L.ic, d.ID, nn, L.ix_knorm, 1, 1, rt, po, 1.0f, n0, true);
-        ds_norm_rope(ds_lat2_, L.cc, D, nn, nullptr, 1, 1, rt, po, 1.0f, n0, true);
+        ds_norm_rope(ds_lat2_, L.cc, D, nn, nullptr, 1, 1, rt, po, 1.0f, n0, true, true);
       }
       if (rt > 1 && (pos + T) % rt) {  // the tokens of the group not complete yet
         cl_kernel k = kernel("ops", "", "ds_pend_store");
@@ -813,8 +850,7 @@
     // attention over the window and the selected compressed rows
     // (1-8 rows: the keys of each (row, head) split over 8 sub-groups, combined after: ds_attn_split / ds_attn_comb;
     //  ARC_DS_ATTN1=1: ds_attn, one sub-group per (row, head), for every pass; prompt chunks: ds_attn_gh below)
-    static const bool attn1 = getenv("ARC_DS_ATTN1") && atoi(getenv("ARC_DS_ATTN1")) != 0;
-    static const bool attn_gh = !getenv("ARC_DS_ATTN_GH") || atoi(getenv("ARC_DS_ATTN_GH")) != 0;
+    const bool attn1 = ds_attn1(), attn_gh = ds_attn_gh_on();
     constexpr int kRows = 8, S = 8;  // (rows of the split path, splits per (row, head))
     // (heads per work-group: the 64 heads share one KV head, so a work-group of several heads of a row keeps its key
     //  reads on one Xe core; ARC_DS_ATTN_HPW=n, default 16; the same arithmetic per head at any n)
@@ -824,8 +860,10 @@
     const DsLayer* Kv = L.rt ? &dsl_[L.kvs] : nullptr;
     FloatSets fs;
     fs.a = {H, hp.n_head_kv, D, d.W, d.W, ds_kvb() == 2};
-    if (!attn1 && attn_gh && float_sets_ok(fs.a, T)) {  // (ARC_FA_SETS: the shared float attention, the same bits)
-      fs.q = ds_q_, fs.rows = ds_kvh_, fs.rows_from = pos, fs.ring = L.ring, fs.more = Kv ? Kv->cc : nullptr;
+    fs.keys = {d.W + (L.rt ? d.TOPK : 0), ds_kv8()};
+    fs.rows = ds_kvh_, fs.rows_from = pos, fs.ring = L.ring, fs.more = Kv ? Kv->cc : nullptr;
+    if (!attn1 && attn_gh && float_sets_ok(fs.a, T)) {  // (ARC_FA_SETS: the shared float attention)
+      fs.q = ds_q_;
       fs.sel = ds_sel_, fs.nsel = ds_nsel_, fs.ldsel = std::max(1, d.TOPK), fs.sinks = L.sinks;
       fs.tab = ds_rt_[ty], fs.nrot = hp.n_rot, fs.toff = kDsPad, fs.groups = d.G;
       float_sets(fs, T, Mp, pos, ds_att_);
@@ -868,7 +906,7 @@
       run("ds_attn", k, 2, gws, lws);
     }
     if (fa_sets_env()) {
-      float_ring_store(ds_kvh_, L.ring, d.W, D, fs.a.kf16, pos, T);
+      float_ring_store(fs, pos, T);
     } else {
       cl_kernel k = kernel("ops", ds_kv_defs(), "ds_ring_store");
       int W = d.W, DD = D, p0 = pos, TT = T;
