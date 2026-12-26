@@ -611,7 +611,7 @@ with the MTP block (mtp), two conversations batched against each alone (slots), 
 | Inkling 2 Mini | base / short | works | `8C9B0CF29F635EFC` / `3501F8CDC91475A1` |
 | Inkling 2 Mini | MTP / DFlash2 drafters, `--gpus N` | refused | `engine_inkling.h:188` (it drafts with DSpark, `--dspark`) |
 | Inkling 2 Mini | `--split layer` | refused | `engine_load.h:740` |
-| Inkling 2 Mini | `--slots N` (N > 1) | one slot, with a warning | `engine.h:610` |
+| Inkling 2 Mini | `--slots N` (N > 1) | works since 2026-12-26, the slots taking turns | `engine_inkling.h` `ink_state` |
 | Inkling 2 Mini | weights in host memory | unknown | not in the golden set (MoE) |
 | Gemma 4, Flash Next, DeepSeek-V4.1 | `--split layer` | refused | `engine_load.h:740` |
 | DeepSeek-V4.1 | slots, drafters | refused | `engine_ds41.h:210` |

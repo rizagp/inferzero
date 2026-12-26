@@ -19,7 +19,7 @@
     return save_state([f](const void* p, size_t n) { return fwrite(p, 1, n, f) == n; }, keep_from, host_snapshot);
   }
   size_t saved_size(int keep_from) {
-    if (hp.inkling) return 0;  // (Inkling 2: its 48 cache slots and conv states are not saved yet, zero/engine_inkling.h)
+    if (hp.inkling) return ink_saved_size();  // (Inkling 2: a layout of its own, zero/engine_inkling.h)
     if (hp.ds41) return ds_saved_size();  // (DeepSeek-V4.1: a layout of its own, zero/engine_ds41.h)
     if (!opt.attn_int8) return 0;
     att_keep();
@@ -45,7 +45,7 @@
     return host_snapshot && hsnap_.pos >= 0 && !(att_rings() && hsnap_.ring.empty());
   }
   bool save_state(const Sink& out, int keep_from, bool host_snapshot = true) {
-    if (hp.inkling) return false;  // (as saved_size)
+    if (hp.inkling) return ink_save_state(out, host_snapshot);
     if (hp.ds41) return ds_save_state(out, host_snapshot);
     if (!opt.attn_int8) return false;
     flush_mtp_pending();
@@ -76,11 +76,11 @@
     return true;
   }
   bool load_state(FILE* f) {
-    if (hp.inkling) return false;  // (as saved_size: nothing of it was saved)
     reset();
     for (int i = 0; i < (int)snaps_.size(); ++i) drop_snapshot(i);
     drop_host_snapshot();
     if (hp.ds41) return ds_load_state(f);
+    if (hp.inkling) return ink_load_state(f);
     if (!opt.attn_int8) return false;
     const auto kl = kv_layers();
     std::vector<int32_t> hdr(11);
@@ -278,6 +278,7 @@
     bool dfl_probe = false, dfl_used = false, vrows = false;
     MtpVocabTierState mtp_tier;
     std::vector<int> last_drafts;
+    int dsp_cn = 0;
   };
   struct SlotView { ZMem* m; int role; size_t off; };
   std::vector<cl_mem*> roles_;

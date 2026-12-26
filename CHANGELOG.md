@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Inkling 2 keeps its conversations.** They are saved to disk as the other models' are, so a chat goes on after a
+  restart or another chat without its prompt being read again, and `--slots 2` (up to 8) holds several at once, their
+  answers taking turns. Each further slot takes the context's memory again.
 - **Long prompts are faster on MoE files with MXFP4 experts in the fast mode.** Their experts took the slower per-tile
   kernels, which the start of the server said ("slower expert kernels"). They now take the same path as the other types
   with one scale per 32 values. NemoChonk UD-Q4_K_XL on a B60 and four B50s (`--split layer`): a 12K prompt from 449 to

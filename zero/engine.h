@@ -1102,10 +1102,6 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     kv_drift_check();  // (a tight model: plan_tight's KV estimate against what was allocated, engine_sessions.h)
     h8_e2e_check();  // (one H8 prompt GEMM replayed end to end on random rows, engine_h8.h)
     npu_setup();  // (ARC_NPU=1 only)
-    if (opt.slots > 1 && hp.inkling) {  // (its 48 cache slots and conv states are not among a slot's state buffers)
-      LOG_WRN("Inkling 2: --slots %d is not supported yet; one conversation slot\n", opt.slots);
-      opt.slots = 1;
-    }
     if (opt.slots > 1) add_slots(opt.slots);  // (before the expert cache takes what is left)
     w8_part_auto();  // (ARC_W8_PARTIAL_GB=auto: resident W8 in the room the context left, engine_load.h)
     if (xc_) {

@@ -766,6 +766,184 @@
     return true;
   }
 
+  // ---- conversation slots (add_slots, slot_bytes) and saved conversations
+  // each buffer that holds a conversation: the cache slots' K / V, the conv arena, the drafter's caches, its feature
+  // row, and a verification's conv inputs
+  template <typename Fn> void ink_state(Fn&& f) {
+    auto one = [&](cl_mem& b) { if (b) f(b); };
+    for (InkSlot& S : inks_) one(S.kc), one(S.vc);
+    one(ink_conv_arena_);
+    for (DspLayer& L : dsp_l_) one(L.kc), one(L.vc);
+    one(dsp_feat_);
+    one(dsp_save_arena_);
+  }
+  // their bytes at a context of c but the cache slots' K / V, which ctx_bytes has (from the shapes: a dry load holds
+  // no buffer)
+  size_t ink_slot_bytes(int c) const {
+    size_t n = ink_conv_bytes();
+    if (!dsp_) return n;
+    const int KG = hp.n_head_kv * hp.head_dim, ch[4] = {KG, KG, hp.n_embd, hp.n_embd};
+    for (int x : ch) n += (size_t)ink_.nslot * (((size_t)dsp_B_ * x * 4 + 255) / 256 * 256);
+    if (!dsp_block_here()) return n;
+    for (const DspLayer& L : dsp_l_)
+      n += 4 * (size_t)(L.local ? std::min(c, L.cap) : c) * dsp_HKV_ * hp.head_dim;
+    return n + (size_t)hp.n_embd * 4;
+  }
+  // A saved conversation: a header (ink_save_head), then, in f16 a KV head by position, the global slots' and the
+  // drafter's global K / V of [0, hi), the sliding ones' of [lo, pos), the conv arena and the feature row, and for
+  // every snapshot its arena and feature row, with its own window where the rings no longer held it. By position, so a
+  // run with another context or chunk reads it as long as its rings hold [lo, pos).
+  struct InkSaved {
+    int hi = 0, lo = 0;
+    std::vector<int> own;  // (a snapshot: -1 none, 0 its window in the rings, 1 with its own copy)
+    bool host = false;
+  };
+  int ink_shape_code() const {
+    uint32_t h = 2166136261u;
+    auto add = [&](int v) { h = (h ^ (uint32_t)v) * 16777619u; };
+    for (const InkSlot& S : inks_) add(S.held ? inkl_[S.ip].glob ? 2 : 1 : 0);
+    for (int v : {hp.n_head_kv, hp.head_dim, ink_.nc, hp.n_swa, dsp_feat_ ? 1 : 0, dsp_HKV_, dsp_win_}) add(v);
+    for (const DspLayer& L : dsp_l_) add(L.local ? 1 : 0);
+    return (int)(h & 0x7fffffff);
+  }
+  InkSaved ink_save_plan(bool host_snapshot) const {
+    InkSaved v;
+    v.hi = pos, v.lo = ink_ring_lo(pos);
+    for (const Snap& s : snaps_) {
+      const bool in = s.pos >= 0 && s.pos <= pos && !s.ring_ok && s.ring_want && ink_ring_intact(s.pos);
+      v.own.push_back(s.pos >= 0 && s.pos <= pos && s.ring_ok ? 1 : in ? 0 : -1);
+      if (in) v.lo = std::min(v.lo, ink_ring_lo(s.pos));
+    }
+    v.host = host_snapshot && hsnap_.pos >= 0 && hsnap_.pos <= pos && hsnap_.S.size() == (dsp_feat_ ? 2u : 1u);
+    return v;
+  }
+  std::vector<int32_t> ink_save_head(const InkSaved& v) const {
+    std::vector<int32_t> h = {kStateMagic, kInkState, hp.n_layer, hp.n_embd, hp.n_vocab, ink_shape_code(),
+                              pos, dsp_cn_, v.lo, v.host ? hsnap_.pos : -1, v.host ? hsnap_.ink_dcn : 0,
+                              (int32_t)snaps_.size()};
+    for (size_t i = 0; i < snaps_.size(); ++i)
+      for (int x : {v.own[i] >= 0 ? snaps_[i].pos : -1, snaps_[i].ink_dcn, v.own[i]}) h.push_back(x);
+    return h;
+  }
+  static constexpr int32_t kInkState = 5;
+  static constexpr int kInkHead = 12;
+  // the device ranges of [0, hi) and [lo, hi) in stream order, then the arena and the feature row
+  std::vector<Seg> ink_state_segs(int lo, int hi) const {
+    std::vector<Seg> v;
+    const size_t rb = (size_t)hp.head_dim * 2;
+    auto add = [&](cl_mem b, int cap, int nkv, bool ring) {
+      const int a = ring ? lo % cap : 0, n = ring ? hi - lo : hi, n1 = std::min(n, cap - a);
+      for (int h = 0; h < nkv && n > 0; ++h) {
+        const size_t base = (size_t)h * cap * rb;
+        v.push_back({b, base + (size_t)a * rb, (size_t)n1 * rb});
+        if (n1 < n) v.push_back({b, base, (size_t)(n - n1) * rb});
+      }
+    };
+    for (const InkSlot& S : inks_)
+      if (S.held)
+        for (cl_mem b : {S.kc, S.vc}) add(b, S.cap, hp.n_head_kv, !inkl_[S.ip].glob);
+    for (const DspLayer& L : dsp_l_)
+      for (cl_mem b : {L.kc, L.vc}) add(b, L.cap, dsp_HKV_, L.local);
+    v.push_back({ink_conv_arena_, 0, ink_conv_bytes()});
+    if (dsp_feat_) v.push_back({dsp_feat_, 0, (size_t)hp.n_embd * 4});
+    return v;
+  }
+  std::vector<Seg> ink_snap_segs(const Snap& s) const {
+    std::vector<Seg> v = {{s.conv[0], 0, ink_conv_bytes()}};
+    if (dsp_feat_) v.push_back({s.conv[1], 0, (size_t)hp.n_embd * 4});
+    return v;
+  }
+  size_t ink_saved_size() {
+    const InkSaved v = ink_save_plan(true);
+    size_t n = ink_save_head(v).size() * 4;
+    for (const Seg& s : ink_state_segs(v.lo, v.hi)) n += s.n;
+    for (size_t i = 0; i < snaps_.size(); ++i) {
+      if (v.own[i] < 0) continue;
+      for (const Seg& s : ink_snap_segs(snaps_[i])) n += s.n;
+      if (v.own[i] == 1)
+        for (const auto& r : snaps_[i].ring) n += r.size();
+    }
+    if (v.host)
+      for (const auto* p : {&hsnap_.S, &hsnap_.ring})
+        for (const auto& r : *p) n += r.size();
+    return n;
+  }
+  bool ink_save_state(const Sink& out, bool host_snapshot) {
+    clFinish(cl_.queue);
+    const InkSaved v = ink_save_plan(host_snapshot);
+    const std::vector<int32_t> h = ink_save_head(v);
+    auto rows = [&](const std::vector<std::vector<uint8_t>>& r) {
+      for (const auto& x : r)
+        if (!out(x.data(), x.size())) return false;
+      return true;
+    };
+    bool ok = out(h.data(), h.size() * 4) && segs_out(ink_state_segs(v.lo, v.hi), out);
+    for (size_t i = 0; ok && i < snaps_.size(); ++i)
+      if (v.own[i] >= 0)
+        ok = segs_out(ink_snap_segs(snaps_[i]), out) && (v.own[i] == 0 || rows(snaps_[i].ring));
+    return ok && (!v.host || (rows(hsnap_.S) && rows(hsnap_.ring)));
+  }
+  // (reset() and the snapshot drops have run: load_state)
+  bool ink_load_state(FILE* f) {
+    auto fail = [&] {
+      reset();
+      for (int i = 0; i < (int)snaps_.size(); ++i) drop_snapshot(i);
+      drop_host_snapshot();
+      return false;
+    };
+    int32_t h[kInkHead];
+    if (!get(f, h, sizeof h) || h[0] != kStateMagic || h[1] != kInkState || h[2] != hp.n_layer || h[3] != hp.n_embd ||
+        h[4] != hp.n_vocab || h[5] != ink_shape_code())
+      return false;
+    const int p = h[6], cn = h[7], lo = h[8], hpos = h[9], hcn = h[10], ns = h[11];
+    if (p < 0 || p > ctx || cn < 0 || cn > p || lo < 0 || lo > ink_ring_lo(p) || p - lo > ink_ring_cap() || hpos < -1 ||
+        hpos > p || hcn < 0 || hcn > std::max(hpos, 0) || ns < 0 || ns > 8)
+      return false;
+    std::vector<int32_t> sn((size_t)ns * 3);
+    if (!get(f, sn.data(), sn.size() * 4)) return false;
+    for (int i = 0; i < ns; ++i) {
+      const int32_t* s = &sn[(size_t)i * 3];
+      if (s[0] < -1 || s[0] > p || s[2] < -1 || s[2] > 1 || (s[0] < 0) != (s[2] < 0) ||
+          (s[0] >= 0 && (s[1] < 0 || s[1] > s[0] || (s[2] == 0 && ink_ring_lo(s[0]) < lo))))
+        return false;
+    }
+    auto window = [&](int at, std::vector<std::vector<uint8_t>>& r) {
+      r.clear();
+      for (const InkSeg& s : ink_ring_segs(at)) {
+        r.emplace_back(s.n);
+        if (!get(f, r.back().data(), s.n)) return false;
+      }
+      return true;
+    };
+    if (!segs_in(ink_state_segs(lo, p), f)) return fail();
+    const size_t cb = ink_conv_bytes(), fb = (size_t)hp.n_embd * 4;
+    if ((int)snaps_.size() < ns) snaps_.resize(ns);
+    for (int i = 0; i < ns; ++i) {
+      const int32_t* q = &sn[(size_t)i * 3];
+      if (q[0] < 0) continue;
+      Snap& s = snaps_[i];
+      if (s.conv.empty()) s.conv = {buf(cb), buf(fb)};
+      if (!segs_in(ink_snap_segs(s), f) || (q[2] == 1 && !window(q[0], s.ring))) return fail();
+      s.pos = q[0], s.ink_dcn = q[1];
+      s.ring_ok = q[2] == 1, s.ring_want = q[2] == 0;
+    }
+    if (hpos >= 0) {
+      std::vector<std::vector<uint8_t>> S = {std::vector<uint8_t>(cb)};
+      if (dsp_feat_) S.emplace_back(fb);
+      for (auto& x : S)
+        if (!get(f, x.data(), x.size())) return fail();
+      if (!window(hpos, hsnap_.ring)) return fail();
+      hsnap_.S = std::move(S);
+      hsnap_.ink_dcn = hcn;
+      hsnap_.pos = hpos;
+    }
+    pos = written_hi_ = p;
+    swa_lo_ = lo;
+    dsp_cn_ = cn;
+    last_drafts_.clear();
+    return true;
+  }
+
   // ---- launches
   // (loc: the caller's line for ARC_GEMM_PLAN=1, zero/gemm_plan.h)
   void ink_run1(const char* name, cl_kernel kk, size_t n,  // (element-wise kernels: any size, bounds-checked)

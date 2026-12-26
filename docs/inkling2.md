@@ -251,7 +251,7 @@ Developer cuts them.
      their bank and messages, the epilogue. The output mix goes into `x_`, and `head()` then applies `output_norm`,
      the head (Q8_0) and the softcap; `ink_mask_logits` sets the padded vocabulary's logits to -inf.
      `runz --kl-ref` compares the unpadded 200,058. The chunk is 512.
-   - **Refused:** slots, MTP / DFlash, several GPUs, snapshots (`snapshot()` throws, `restore()` returns false).
+   - **Refused then:** slots, MTP / DFlash, several GPUs, snapshots (`snapshot()` throws, `restore()` returns false).
      After the Researcher's review of 0741c07:
      - `serverz` refuses an Inkling file before any GPU memory is taken. The server snapshots after every prompt, and
        its host snapshot would have let a new conversation continue on another one's conv states and rings.
@@ -311,8 +311,12 @@ Developer cuts them.
        Gemma's `ring_guard`), else still in the rings (`written_hi_` / `swa_lo_` decide). The server takes them at
        the prompt's end (the turn starts there) and the system prompt's end (the first `<|message_user|>`, after the
        tools, the system messages and the effort message, which a change of thinking effort changes).
-     - **Not yet:** saved conversations on disk (`save_state`), `--slots` above 1 (the 48 slots' K / V and the conv
-       arena are not among a slot's state buffers: the engine falls back to one slot), a layer split.
+     - **Saved conversations and `--slots` (2026-12-26):** `ink_state` names the buffers that hold a conversation (the
+       48 slots' K / V, the conv arena, the drafter's caches, its feature row and a verification's conv inputs). A slot
+       has its own of each; the slots take turns, a pass each, not yet one pass for several. A saved conversation
+       (`ink_save_state`) holds the global slots' K / V up to the position, the sliding ones' window, the conv arena
+       and the snapshots; it is stored by position, so a run with another `--ctx` or `--chunk` reads it while its rings
+       hold the window.
    - **Runs it waits on:** `serverz` lists the file as unsupported (no load); `runz --ctx auto` dry-run sizes on the
      real file (no GPU work beyond the dry plan).
 

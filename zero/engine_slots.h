@@ -587,13 +587,6 @@
   void add_slots(int n) {
     if (n > kMaxSlots) throw std::out_of_range("add_slots: at most " + std::to_string(kMaxSlots) + " slots");
     if (n <= 1 || !slot_ptrs_.empty() || opt.dry) return;
-    // (Inkling 2: its 48 cache slots' K / V and the conv arena are not among the state buffers below, so two slots
-    //  would share one conversation's state. The engine's load keeps it at one slot (engine.h); this keeps every other
-    //  caller (runz --slots-check) there too, 2026-12-03)
-    if (hp.inkling) {
-      LOG_WRN("Inkling 2: conversation slots are not supported yet; one slot\n");
-      return;
-    }
     // (the decode attention's f16 window off from here: its kernels are built with it at their first use, after this
     //  in runz; attn_prep, built at load, still writes the ring, which nothing reads then)
     kv8_win_off_ = true;
@@ -617,6 +610,7 @@
     add(qsa_tail_buf_);
     add(qsa_bak_);  // (the QSA 27B: a slot's tails before its verification pass, settled later)
     for (auto& D : dfl_l_) { add(D.rk); add(D.rv); }
+    if (hp.inkling) ink_state([&](cl_mem& b) { add(b); });
     if (dfl_) {
       dfl_vrows_rows_ = batch_rows_;
       dfl_vrows_ = buf((size_t)dfl_vrows_rows_ * hp.n_embd * 4);
@@ -681,7 +675,8 @@
   //  layer, 1 / 2 / 4 slots 44.6 / 42.5 / 44.9 tok/s in all, #151, 2026-12-10. Checked as every batched model is: runz
   //  --bench-batch, the batched steps' logits against each slot's alone, bit for bit)
   bool batch_ok() const {
-    return (!hp.hc || !has_mtp) && (opt.attn_int8 || (hp.hc && fn_precise())) && slot_ptrs_.size() > 1;
+    // (Inkling 2: its slots take turns, a pass each)
+    return !hp.inkling && (!hp.hc || !has_mtp) && (opt.attn_int8 || (hp.hc && fn_precise())) && slot_ptrs_.size() > 1;
   }
   // (streamed experts: the host reads each token's routing from the GPU to pick the cache's hits; runz --spill-scan's
   //  passes without kernels (launch_dry) need the routing real, so not with these)
@@ -939,6 +934,7 @@
     h.vrows = vrows_;
     h.mtp_tier = mtp_tier_;
     h.last_drafts = std::move(last_drafts_);
+    h.dsp_cn = dsp_cn_;
     for (size_t i = 0; i < roles_.size(); ++i) slot_ptrs_[slot_][i] = (*roles_[i])->ptr;
   }
   // slot s's host state and device addresses into the engine
@@ -966,6 +962,7 @@
     vrows_ = g.vrows;
     mtp_tier_ = g.mtp_tier;
     last_drafts_ = std::move(g.last_drafts);
+    dsp_cn_ = g.dsp_cn;
     point_to(s);
     rt_pos_ = -1;
   }
@@ -1019,6 +1016,7 @@
           n += state_bytes() + conv_bytes() + 2 * (size_t)(1 + kMaxDrafts) * hp.conv_dim() * 4 +
                (size_t)(1 + kMaxDrafts) * hp.gdn_nab() * 4;
       }
+    if (hp.inkling) n += ink_slot_bytes(c);
     n += qsa_tail_bytes();
     if (hp.hc && !has_ple() && spec && stage_qsa_count() > 0) n += qsa_bak_bytes();
     if (has_mtp) n += mtp_hw() * 4 * (1 + max_drafts() + 1 + max_drafts());  // (hlast_, hpend_, hver_)

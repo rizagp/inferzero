@@ -135,7 +135,8 @@ A new message processes only itself:
   included (2026-12-17).
 - **Two conversations at once** (`--slots 2`, up to 8): their next tokens run in one engine pass (27B prose 7.3 ->
   10.5 tok/s together). Qwen4 in its precise mode batches too since 2026-12-10 (4 slots on
-  the laptop: 1.73-1.80x the total speed of one; not yet with `--mtp`). Inkling 2 runs one slot. A batched
+  the laptop: 1.73-1.80x the total speed of one; not yet with `--mtp`). Inkling 2 holds several conversations
+  too, their answers taking turns. A batched
   verification holds at most 8 rows, so each answer equals what it gets alone: two MTP conversations (1 + 3 rows
   each) share a pass, DFlash2 conversations take turns (after 2026.12.21.03).
 
