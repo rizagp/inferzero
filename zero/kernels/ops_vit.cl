@@ -55,6 +55,117 @@ __kernel void vit_ln(__global const float* x, int E, __global const float* w, __
   for (int i = get_local_id(0); i < E; i += get_local_size(0)) out[(size_t)m * E + i] = (xr[i] - mean) * r * w[i] + b[i];
 }
 
+// ---- a layer with RMS norms before and after each block (zero/encoder.h Desc::sandwich: Gemma 4's encoders), whose
+// products clamp their input and output to ranges of the file's (+-FLT_MAX: none)
+
+// A block's end and the next one's start: x[m] += rms(clamp(y[m], lo, hi)) * post (-DRMS_RES), then
+// out[m] = clamp(rms(x[m]) * w, nlo, nhi) (-DRMS_NEXT). A work-group a row, each item every 256th value. -DVE: the
+// width. grid (256, M_valid), local (256, 1).
+#if defined(RMS_RES) || defined(RMS_NEXT)
+inline float vit_rms(const float* v, int n, float eps) {
+  float s = 0.0f;
+  for (int j = 0; j < n; ++j) s += v[j] * v[j];
+  return rsqrt(work_group_reduce_add(s) / VE + eps);
+}
+__kernel void vit_rms_step(__global float* x, __global const float* y, __global const float* post, float lo, float hi,
+                           __global const float* w, float nlo, float nhi, float eps, __global float* out) {
+  const int l = get_local_id(0), nv = (VE - l + 255) / 256;  // (nv: this item's values)
+  const size_t o = (size_t)get_group_id(1) * VE + l;
+  float v[(VE + 255) / 256];
+#ifdef RMS_RES
+  for (int j = 0; j < nv; ++j) v[j] = clamp(y[o + 256 * j], lo, hi);
+  const float r = vit_rms(v, nv, eps);
+  for (int j = 0; j < nv; ++j) {
+    v[j] = x[o + 256 * j] + v[j] * r * post[l + 256 * j];
+    x[o + 256 * j] = v[j];
+  }
+#else
+  for (int j = 0; j < nv; ++j) v[j] = x[o + 256 * j];
+#endif
+#ifdef RMS_NEXT
+  const float rn = vit_rms(v, nv, eps);
+  for (int j = 0; j < nv; ++j) out[o + 256 * j] = clamp(v[j] * rn * w[l + 256 * j], nlo, nhi);
+#endif
+}
+#endif
+
+// x[m][n] = clamp(x[m][n], lo, hi). grid (N, M_valid).
+__kernel void vit_clamp(__global float* x, float lo, float hi) {
+  const size_t i = get_global_id(1) * get_global_size(0) + get_global_id(0);
+  x[i] = clamp(x[i], lo, hi);
+}
+
+// The attention's input: h[m] = [q | k | v] (3E, E = nh * QD), each clamped to its product's output range (cl: q lo,
+// hi, k lo, hi, v lo, hi); an RMS norm a head (q and k times qn / kn, v without weights), then q and k turned by the
+// row's position, a head's first half by p.x and its second by p.y: dims (i, i + QD / 4) of a half by
+// p * base^(-i / (QD / 4)). q unscaled. Output [nh][Mp][QD] in f16. Lane l holds dims l, l + 16, ... of a head.
+// grid (nh * 16, M_valid), local (16, 1).
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void vit_qkv_norm(__global const float* h, int nh, __global const float* qn, __global const float* kn,
+                           __global const int2* pos, float eps, float8 cl, float log2_base, int Mp, __global half* q,
+                           __global half* k, __global half* v) {
+  const int l = get_sub_group_local_id(), hh = get_global_id(0) / 16, m = get_global_id(1), E = nh * QD, Q = QD / 4;
+  const int2 p = pos[m];
+  const size_t o = ((size_t)hh * Mp + m) * QD;
+  const float los[3] = {cl.s0, cl.s2, cl.s4}, his[3] = {cl.s1, cl.s3, cl.s5};
+  for (int t = 0; t < 3; ++t) {
+    __global const float* row = h + (size_t)m * 3 * E + t * E + hh * QD;
+    float ss = 0.0f;
+    for (int d = l; d < QD; d += 16) {
+      const float a = clamp(row[d], los[t], his[t]);
+      ss += a * a;
+    }
+    const float r = rsqrt(sub_group_reduce_add(ss) / (float)QD + eps);
+    __global half* dst = t == 0 ? q : t == 1 ? k : v;
+    for (int d = l; d < QD; d += 16) {
+      float a = clamp(row[d], los[t], his[t]) * r;
+      if (t < 2) {
+        __global const float* nw = t == 0 ? qn : kn;
+        const int i = d % Q, second = d % (2 * Q) >= Q, pd = second ? d - Q : d + Q;
+        const float b = clamp(row[pd], los[t], his[t]) * r * nw[pd];
+        const float th = (float)(d < 2 * Q ? p.x : p.y) * exp2(-log2_base * (float)i / (float)Q);
+        const float c = cos(th), s = sin(th);
+        a *= nw[d];
+        a = second ? b * s + a * c : a * c - b * s;
+      }
+      vstore_half(a, o + d, dst);
+    }
+  }
+}
+
+// The gated FFN: out[m][n] = clamp(gelu_tanh(clamp(g, cl.s0, cl.s1)) * clamp(u, cl.s2, cl.s3), cl.s4, cl.s5) of
+// h[m] = [g | u] (2F); the last clamp is the next product's input range. grid (F, M_valid).
+__kernel void vit_geglu(__global const float* h, int F, float8 cl, __global float* out) {
+  const int n = get_global_id(0), m = get_global_id(1);
+  const float g = clamp(h[(size_t)m * 2 * F + n], cl.s0, cl.s1), u = clamp(h[(size_t)m * 2 * F + F + n], cl.s2, cl.s3);
+  const float a = 0.5f * g * (1.0f + tanh(0.7978845608f * (g + 0.044715f * g * g * g)));
+  out[(size_t)m * F + n] = clamp(a * u, cl.s4, cl.s5);
+}
+
+// A token's row from the K x K patches it covers (row-major patches, px a row): their mean times scale, then
+// (v - bias) * std (-DPOOL_STD), then the RMS norm without weights. -DVE: the width. grid (256, n_tok), local (256, 1).
+#ifdef POOL
+__kernel void vit_pool_rms(__global const float* x, int px, float scale, __global const float* bias,
+                           __global const float* std, float eps, __global float* out) {
+  const int l = get_local_id(0), t = get_group_id(1), ox = px / POOL, ty = t / ox, tx = t % ox;
+  float v[(VE + 255) / 256], ss = 0.0f;
+  int j = 0;
+  for (int e = l; e < VE; e += 256, ++j) {
+    float s = 0.0f;
+    for (int dy = 0; dy < POOL; ++dy)
+      for (int dx = 0; dx < POOL; ++dx) s += x[((size_t)(ty * POOL + dy) * px + tx * POOL + dx) * VE + e];
+    v[j] = s / (float)(POOL * POOL) * scale;
+#ifdef POOL_STD
+    v[j] = (v[j] - bias[e]) * std[e];
+#endif
+    ss += v[j] * v[j];
+  }
+  const float r = rsqrt(work_group_reduce_add(ss) / VE + eps);
+  j = 0;
+  for (int e = l; e < VE; e += 256, ++j) out[(size_t)t * VE + e] = v[j] * r;
+}
+#endif
+
 // Vision-encoder GEMM in floating point: C[m][c_off + n] (+)= sum_k A[m][k] * W[n][k], A f32 [M][lda], W the
 // mmproj's f16 weights [N][K], f32 accumulation. The ViT is far more sensitive to int8 activations than the
 // language model (Qwen3-VL, photos: 10-23 % relative error with int8 GEMM inputs, 0.6-1.8 % in f16). Lane = column

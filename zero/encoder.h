@@ -8,11 +8,18 @@
 // A layer, rows [N][E] in x_:
 //   hn = ln1(x); h = [q | k | v] = hn . W (one matrix or three), their bias; heads(): h -> q_, k_, v_ in f16 per head
 //   x += attention . W_out, + bias; hn = ln2(x); h = act(hn . W_up + bias); x += h . W_down, + bias
+// Desc::sandwich (Gemma 4's): RMS norms before and after each block, no biases, a gated FFN, the products' inputs and
+// outputs clamped to the file's ranges (Clip); q | k | v and gate | up are one matrix each, a block's last norm and the
+// next one's first one launch:
+//   hn = rms(x) * ln1; h = hn . [q | k | v]; x += rms(attention . W_out) * post1
+//   hn = rms(x) * ln2; h = hn . [gate | up]; x += rms((gelu(gate) * up) . W_down) * post2
+// The image encoders' layer products also run in H8 wide (ARC_VIT_H8, zero/gemm/strategies/enc_h8.h)
 #pragma once
 #include "engine.h"
 #include "../src/gguf.h"
 #include "../src/image.h"
 #include "../src/quants.h"
+#include <cfloat>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
@@ -30,6 +37,7 @@ class Encoder {
     const char* who;                                    // "the vision encoder (Qwen3-VL)", the log
     const char *gemm, *attn, *ln, *bias, *add;          // the steps' names in --prof
     int act;                                            // the FFN's GELU: 1 tanh, 2 erf
+    bool sandwich = false;                              // the layer with a norm on both sides of each block
     bool pairs = false;  // the file's rotary pairs are neighbouring dims (0, 1), not a half head apart (0, hd / 2)
   };
   Encoder(const std::string& path, Engine& eng, const Desc& d) : f_(path), e_(eng), d_(d) {}
@@ -37,8 +45,17 @@ class Encoder {
   GgufFile f_;
   Engine& e_;
   const Desc d_;
-  struct FW {  // an f16 weight [N][K] on the GPU, or (i8_) Q8_0 rows with K padded to whole superblocks
-    cl_mem w = nullptr;
+  struct Clip {
+    float lo = -FLT_MAX, hi = FLT_MAX;
+    bool any() const { return lo > -FLT_MAX || hi < FLT_MAX; }
+  };
+  struct alignas(32) F8 {  // (a float8 kernel argument)
+    float v[8];
+  };
+  struct FW {  // an f16 weight [N][K] on the GPU, or (i8_) Q8_0 rows with K padded to whole superblocks, or (h8) H8's
+    cl_mem w = nullptr, h8 = nullptr, h8c = nullptr;
+    int h8K = 0;
+    Clip in, out[3];  // (Desc::sandwich: the product's ranges, one a part of a stacked matrix)
     int N = 0, K = 0;
     GpuWeight q8;
   };
@@ -48,6 +65,7 @@ class Encoder {
     FW qkv;      // q, k and v in one matrix [3 E][E], or
     FW q, k, v;  // a matrix each
     FW out, up, down;
+    cl_mem post1 = nullptr, post2 = nullptr, qn = nullptr, kn = nullptr;  // (Desc::sandwich; up: [gate | up])
   };
   struct Span {  // rows that see each other: a picture's, or one window's of a clip
     int m0, n;
@@ -56,6 +74,7 @@ class Encoder {
   // the layers' rows: the residual, the normed rows, the products' wide rows (3 E, F), the attention's output, and
   // q / k / v in f16, 64 bytes longer than their rows (the attention kernels read a block past the last one)
   cl_mem x_ = nullptr, hn_ = nullptr, h_ = nullptr, o_ = nullptr, q_ = nullptr, k_ = nullptr, v_ = nullptr;
+  cl_mem t_ = nullptr, g_ = nullptr;  // (Desc::sandwich: a block's output, the gated FFN's rows)
 
   // h_'s q / k / v rows into q_, k_, v_ ([nh][Mp][hd], q scaled), with the model's rotary positions
   virtual void heads(const Layer& l, int Mp, int N) = 0;
@@ -64,6 +83,10 @@ class Encoder {
   // whether the GPU kind's default for the XMX forms (products and attention) holds for this encoder: false keeps
   // them off unless their switch asks (an encoder not compared with them yet)
   virtual bool kind_xmx() const { return false; }
+  // whether the layers' products may run in H8 wide (their rows padded to 128, every padded row held); the GPU kind's
+  // default for it follows kind_h8, as kind_xmx
+  virtual bool rows128() const { return false; }
+  virtual bool kind_h8() const { return false; }
 
   // ---- the layers over N rows (Mp padded); every layer's attention over the same spans, or (spans_of) each layer's
   //      own (run_layers_by; Muse Glimmer: windows in most layers, every row in the others)
@@ -84,13 +107,7 @@ class Encoder {
         gemm(hn_, E, l.v, h_, 3 * E, 2 * E, false, Mp, N);
       }
       heads(l, Mp, N);
-      for (const Span& s : spans) {
-        const size_t o = (size_t)s.m0 * hd * 2;
-        gemm::VitAttnIn a;
-        a.q = e_.from(q_, o), a.k = e_.from(k_, o), a.v = e_.from(v_, o), a.out = e_.from(o_, (size_t)s.m0 * E * 4);
-        a.n = s.n, a.Mp = Mp, a.nh = n_head, a.hd = hd, a.keys = keys, a.kind_xmx = kind_xmx();
-        e_.vit_attention(d_.attn, a);
-      }
+      for (const Span& s : spans) attend(s, Mp, hd, keys);
       gemm(o_, E, l.out, x_, E, 0, true, Mp, N);
       add(x_, E, l.out_b, false, N);
       ln(x_, l.ln2w, l.ln2b, N, hn_);
@@ -99,6 +116,52 @@ class Encoder {
       gemm(h_, n_ff, l.down, x_, E, 0, true, Mp, N);
       add(x_, E, l.down_b, false, N);
     }
+  }
+
+  void attend(const Span& s, int Mp, int hd, int keys) {
+    const size_t o = (size_t)s.m0 * hd * 2;
+    gemm::VitAttnIn a;
+    a.q = e_.from(q_, o), a.k = e_.from(k_, o), a.v = e_.from(v_, o);
+    a.out = e_.from(o_, (size_t)s.m0 * n_embd * 4);
+    a.n = s.n, a.Mp = Mp, a.nh = n_head, a.hd = hd, a.keys = keys, a.kind_xmx = kind_xmx();
+    e_.vit_attention(d_.attn, a);
+  }
+  // Desc::sandwich's layers; every row sees every other one
+  void run_sandwich(int Mp, int N, int keys) {
+    const int E = n_embd, F = n_ff;
+    for (size_t il = 0; il < L_.size(); ++il) {
+      const Layer &l = L_[il], *next = il + 1 < L_.size() ? &L_[il + 1] : nullptr;
+      if (il == 0) rms_step(nullptr, nullptr, Clip(), l.ln1w, l.qkv.in, N);
+      gemm(hn_, E, l.qkv, h_, 3 * E, 0, false, Mp, N);
+      heads(l, Mp, N);
+      attend({0, N}, Mp, E / n_head, keys);
+      if (l.out.in.any()) clip(o_, E, l.out.in, N);
+      gemm(o_, E, l.out, t_, E, 0, false, Mp, N);
+      rms_step(t_, l.post1, l.out.out[0], l.ln2w, l.up.in, N);
+      gemm(hn_, E, l.up, h_, 2 * F, 0, false, Mp, N);
+      cl_kernel k = kern("vit_geglu");
+      const Clip &a = l.up.out[0], &b = l.up.out[1], &c = l.down.in;
+      const F8 cl = {{a.lo, a.hi, b.lo, b.hi, c.lo, c.hi, 0.0f, 0.0f}};
+      set_args(k, 0, h_, F, cl, g_);
+      size_t g[2] = {(size_t)F, (size_t)N};
+      e_.run(d_.bias, k, 2, g, nullptr);
+      gemm(g_, F, l.down, t_, E, 0, false, Mp, N);
+      rms_step(t_, l.post2, l.down.out[0], next ? next->ln1w : nullptr, next ? next->qkv.in : Clip(), N);
+    }
+  }
+  // x_ += rms(y in c) * post, then hn_ = rms(x_) * w in nc; y or w nullptr: without that half
+  void rms_step(cl_mem y, cl_mem post, const Clip& c, cl_mem w, const Clip& nc, int n) {
+    cl_kernel k = kern("vit_rms_step", "-DVE=" + std::to_string(n_embd) + (y ? " -DRMS_RES" : "") +
+                                           (w ? " -DRMS_NEXT" : ""));
+    set_args(k, 0, x_, y ? y : x_, y ? post : x_, c.lo, c.hi, w ? w : x_, nc.lo, nc.hi, eps, hn_);
+    size_t g[2] = {256, (size_t)n}, lw[2] = {256, 1};
+    e_.run(d_.ln, k, 2, g, lw);
+  }
+  void clip(cl_mem x, int N, const Clip& c, int n) {
+    cl_kernel k = kern("vit_clamp");
+    set_args(k, 0, x, c.lo, c.hi);
+    size_t g[2] = {(size_t)N, (size_t)n};
+    e_.run(d_.bias, k, 2, g, nullptr);
   }
 
   // ---- the weights
@@ -131,6 +194,27 @@ class Encoder {
     const int N = (int)t.dims.back();
     return f16(host(name), N, (int)(t.nelements() / N), i8_ && int8_takes(name));
   }
+  // a layer's matrix, in H8 wide where that is on and takes its shape
+  FW layer_fw(const std::vector<float>& v, int N, int K, bool i8) {
+    if (!h8_wide() || !e_.enc_h8_takes(N, K)) return f16(v, N, K, i8);
+    FW w;
+    w.N = N, w.K = K;
+    e_.enc_h8_weight(v, N, K, w.h8, w.h8c, w.h8K);
+    return w;
+  }
+  bool h8_wide() { return rows128() && e_.enc_h8_on(kind_h8()); }
+  // (H8 wide: the FFN's width padded with zeros to the tile's 128 columns, so its matrices fit; n_ff is then that)
+  void pad_ffn() {
+    if (!ff_file_) ff_file_ = n_ff;
+    n_ff = h8_wide() ? (ff_file_ + 127) / 128 * 128 : ff_file_;
+  }
+  int ff_file_ = 0;  // (the file's FFN width)
+  static std::vector<float> padded(const std::vector<float>& v, int N, int K, int Np, int Kp) {
+    if (N == Np && K == Kp) return v;
+    std::vector<float> p((size_t)Np * Kp, 0.0f);
+    for (int n = 0; n < N; ++n) std::copy_n(&v[(size_t)n * K], K, &p[(size_t)n * Kp]);
+    return p;
+  }
   // An encoder's load, whole or not at all: one that fails (no GPU memory, a shape) gives back what it had made. Its
   // layers stayed before 2026-12-24: the next load added its own to them, and every picture ran through both sets
   template <class Load>
@@ -146,15 +230,16 @@ class Encoder {
   virtual void drop_load() = 0;
   void drop(std::initializer_list<FW*> ws, std::initializer_list<cl_mem*> ms) {
     for (FW* w : ws)
-      for (cl_mem* m : {&w->w, &w->q8.raw, &w->q8.wq, &w->q8.wh}) e_.free_buf(*m);
+      for (cl_mem* m : {&w->w, &w->h8, &w->h8c, &w->q8.raw, &w->q8.wq, &w->q8.wh}) e_.free_buf(*m);
     for (cl_mem* m : ms) e_.free_buf(*m);
   }
   void drop_layers() {
     for (Layer& l : L_) {
-      for (cl_mem* m : {&l.ln1w, &l.ln1b, &l.ln2w, &l.ln2b, &l.qkv_b, &l.out_b, &l.up_b, &l.down_b})
+      for (cl_mem* m : {&l.ln1w, &l.ln1b, &l.ln2w, &l.ln2b, &l.qkv_b, &l.out_b, &l.up_b, &l.down_b, &l.post1,
+                        &l.post2, &l.qn, &l.kn})
         e_.free_buf(*m);
       for (FW* w : {&l.qkv, &l.q, &l.k, &l.v, &l.out, &l.up, &l.down})
-        for (cl_mem* m : {&w->w, &w->q8.raw, &w->q8.wq, &w->q8.wh}) e_.free_buf(*m);
+        for (cl_mem* m : {&w->w, &w->h8, &w->h8c, &w->q8.raw, &w->q8.wq, &w->q8.wh}) e_.free_buf(*m);
     }
     L_.clear();
     for (cl_mem* m : {&vaq_, &vasc_, &vab_}) e_.free_buf(*m);
@@ -184,23 +269,45 @@ class Encoder {
   // layer il of the tensors "<root>.blk.<il>.*"
   void load_layer(const std::string& root, int il) {
     const std::string p = root + ".blk." + std::to_string(il) + ".";
+    pad_ffn();
     Layer& l = L_.emplace_back();  // (in the list at once: a load that fails here drops it too)
+    auto rows = [&](const std::string& n, int& N, int& K) {
+      std::vector<float> v = layer_rows(p, n);
+      N = (int)f_.get(p + n).dims.back(), K = (int)(v.size() / N);
+      const int Np = N == ff_file_ && n == "ffn_up.weight" ? n_ff : N;
+      const int Kp = K == ff_file_ && n == "ffn_down.weight" ? n_ff : K;
+      v = padded(v, N, K, Np, Kp);
+      N = Np, K = Kp;
+      return v;
+    };
     auto mat = [&](const std::string& n) {
-      const int N = (int)f_.get(p + n).dims.back();
-      const std::vector<float> v = layer_rows(p, n);
-      return f16(v, N, (int)(v.size() / N), i8_ && int8_takes(p + n));
+      int N, K;
+      const std::vector<float> v = rows(n, N, K);
+      return layer_fw(v, N, K, i8_ && int8_takes(p + n));
     };
     l.ln1w = f32(p + "ln1.weight");
     l.ln1b = f32(p + "ln1.bias");
     l.ln2w = f32(p + "ln2.weight");
     l.ln2b = f32(p + "ln2.bias");
     if (f_.find(p + "attn_qkv.weight")) {
-      l.qkv = f16(p + "attn_qkv.weight");
+      l.qkv = mat("attn_qkv.weight");
       l.qkv_b = f32(p + "attn_qkv.bias");
     } else {
-      l.q = mat("attn_q.weight");
-      l.k = mat("attn_k.weight");
-      l.v = mat("attn_v.weight");
+      if (h8_wide() && e_.enc_h8_takes(3 * n_embd, n_embd)) {  // (one product, its input rotated once)
+        std::vector<float> all;
+        for (const char* n : {"attn_q.weight", "attn_k.weight", "attn_v.weight"}) {
+          const std::vector<float> v = layer_rows(p, n);
+          all.insert(all.end(), v.begin(), v.end());
+        }
+        if (all.size() != (size_t)3 * n_embd * n_embd)
+          throw std::runtime_error("mmproj: " + std::string(d_.who) + ": layer " + std::to_string(il) +
+                                   "'s q, k and v are not " + std::to_string(n_embd) + " wide");
+        l.qkv = layer_fw(all, 3 * n_embd, n_embd, false);
+      } else {
+        l.q = mat("attn_q.weight");
+        l.k = mat("attn_k.weight");
+        l.v = mat("attn_v.weight");
+      }
       std::vector<float> b = layer_rows(p, "attn_q.bias");
       const std::vector<float> bk = layer_rows(p, "attn_k.bias"), bv = layer_rows(p, "attn_v.bias");
       b.insert(b.end(), bk.begin(), bk.end());
@@ -210,7 +317,10 @@ class Encoder {
     l.out = mat("attn_out.weight");
     l.out_b = f32(layer_rows(p, "attn_out.bias"));
     l.up = mat("ffn_up.weight");
-    l.up_b = f32(p + "ffn_up.bias");
+    {
+      const std::vector<float> b = host(p + "ffn_up.bias");
+      l.up_b = f32(padded(b, 1, (int)b.size(), 1, std::max((int)b.size(), n_ff)));
+    }
     l.down = mat("ffn_down.weight");
     l.down_b = f32(layer_rows(p, "ffn_down.bias"));
     const FW& q = l.qkv.N ? l.qkv : l.q;
@@ -218,6 +328,56 @@ class Encoder {
         l.down.N != n_embd || l.down.K != n_ff)
       throw std::runtime_error("mmproj: " + std::string(d_.who) + ": layer " + std::to_string(il) +
                                "'s matrices do not have the shapes its header gives");
+  }
+
+  // the same for Desc::sandwich
+  void load_sandwich(const std::string& root, int il) {
+    pad_ffn();
+    const std::string p = root + ".blk." + std::to_string(il) + ".", err = "mmproj: " + std::string(d_.who) +
+                          ": layer " + std::to_string(il);
+    Layer& l = L_.emplace_back();  // (in the list at once: a load that fails here drops it too)
+    auto range = [&](const std::string& n, const char* which) {
+      Clip c;
+      if (f_.find(p + n + "." + which + "_min")) c.lo = host(p + n + "." + which + "_min")[0];
+      if (f_.find(p + n + "." + which + "_max")) c.hi = host(p + n + "." + which + "_max")[0];
+      return c;
+    };
+    // the matrices of ns, N x K each in the file, one under the other in rows of Kp values, Np rows each
+    auto stack = [&](std::initializer_list<const char*> ns, int N, int K, int Np, int Kp) {
+      std::vector<float> all;
+      Clip in, out[3];
+      int i = 0;
+      for (const char* n : ns) {
+        const std::vector<float> v = host(p + n + ".weight");
+        if (v.size() != (size_t)N * K) throw std::runtime_error(err + "'s " + n + " is not " + std::to_string(N) +
+                                                                " x " + std::to_string(K));
+        const Clip c = range(n, "input");
+        if (i && (c.lo != in.lo || c.hi != in.hi)) throw std::runtime_error(err + " has differing input ranges");
+        in = c, out[i++] = range(n, "output");
+        const std::vector<float> q = padded(v, N, K, Np, Kp);
+        all.insert(all.end(), q.begin(), q.end());
+      }
+      FW w = layer_fw(all, i * Np, Kp, false);
+      w.in = in;
+      std::copy_n(out, 3, w.out);
+      return w;
+    };
+    auto norm = [&](const char* n, int w) {
+      const std::vector<float> v = host(p + n + ".weight");
+      if ((int)v.size() != w) throw std::runtime_error(err + "'s " + n + " is not " + std::to_string(w) + " wide");
+      return f32(v);
+    };
+    const int E = n_embd, hd = E / n_head;
+    l.ln1w = norm("ln1", E);
+    l.ln2w = norm("ln2", E);
+    l.post1 = norm("attn_post_norm", E);
+    l.post2 = norm("ffn_post_norm", E);
+    l.qn = norm("attn_q_norm", hd);
+    l.kn = norm("attn_k_norm", hd);
+    l.qkv = stack({"attn_q", "attn_k", "attn_v"}, E, E, E, E);
+    l.out = stack({"attn_out"}, E, E, E, E);
+    l.up = stack({"ffn_gate", "ffn_up"}, ff_file_, E, n_ff, E);
+    l.down = stack({"ffn_down"}, E, ff_file_, E, n_ff);
   }
 
   // ---- the matrix products on the engine's int8 GEMM in two passes: Q8_0 weights, the activations quantized per 32
@@ -267,12 +427,14 @@ class Encoder {
       const std::string path = w.q8.raw ? std::string("int8 GEMMs, two passes, on the prompt GEMM (") +
                                               e_.gemm_path_name(w.q8.gemm_qtype) + ")"
                                         : e_.f16_path_name(kind_xmx());
-      zlog::eprintf("inferzero: %s: %s\n", d_.who, path.c_str());
+      zlog::eprintf("inferzero: %s: %s%s\n", d_.who, path.c_str(),
+                    !L_.empty() && L_[0].down.h8 ? ", the layers' products in H8 wide (ARC_VIT_H8)" : "");
     }
     if (w.q8.raw) return gemm_int8(A, lda, w, C, ldc, c_off, acc, M, n);
     gemm::F16In a;
     a.A = A, a.lda = lda, a.w = w.w, a.K = w.K, a.N = w.N, a.C = C, a.ldc = ldc, a.c_off = c_off;
     a.acc = acc, a.M = M, a.n = n, a.kind_xmx = kind_xmx();
+    a.h8 = w.h8, a.h8c = w.h8c, a.h8K = w.h8K;
     e_.linear_f16(d_.gemm, a);
   }
   // two int8 passes on the engine's GEMM, the rows in equal chunks of at most q2_rows_ (int8_buffers() not
@@ -305,9 +467,9 @@ class Encoder {
     }
   }
   // LayerNorm of the n valid rows into `out` (f32)
-  void ln(cl_mem x, cl_mem w, cl_mem b, int n, cl_mem out) {
+  void ln(cl_mem x, cl_mem w, cl_mem b, int n, cl_mem out, int width = 0) {  // (width: n_embd unless given)
     cl_kernel k = kern("vit_ln");
-    int E = n_embd;
+    int E = width ? width : n_embd;
     float ep = eps;
     set_args(k, 0, x, E, w, b, ep, out);
     size_t g[2] = {256, (size_t)n}, lw[2] = {256, 1};

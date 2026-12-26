@@ -6,6 +6,7 @@
 #include "../src/quants.h"
 #include <immintrin.h>
 #include <omp.h>
+#include "../src/logits_scan.h"  // (exp8)
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -214,7 +215,11 @@ inline void attention(const float* q, const float* k, const float* v, int N, int
         __m256d zd = _mm256_setzero_pd();
         int j = 0;
         for (; j + 8 <= N; j += 8) {
+#ifdef _MSC_VER
           __m256 p = _mm256_exp_ps(_mm256_sub_ps(_mm256_loadu_ps(sr + j), mv));
+#else  // (gcc has no such call; to 1e-7 of it)
+          __m256 p = logit_scan::exp8(_mm256_sub_ps(_mm256_loadu_ps(sr + j), mv));
+#endif
           if (p8) p = _mm256_div_ps(_mm256_round_ps(_mm256_mul_ps(p, _mm256_set1_ps(255.0f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), _mm256_set1_ps(255.0f));
           _mm256_storeu_ps(sr + j, p);
           zd = _mm256_add_pd(zd, _mm256_add_pd(_mm256_cvtps_pd(_mm256_castps256_ps128(p)), _mm256_cvtps_pd(_mm256_extractf128_ps(p, 1))));

@@ -1,16 +1,62 @@
-// f32 CPU reference of the Gemma 4 vision encoder (mmproj gemma4v: E2B / E4B, 26B-A4B), the C++ (AVX2 + OpenMP)
-// version of the former tools/gemma4v_ref.py (removed 2026-11-21: this does all it did), written from the mmproj
-// and llama.cpp's tools/mtmd/models/gemma4v.cpp: patches in [-1, 1], 2D positions (table per axis), per layer RMS norm, clamped q / k / v projections, q / k RMS norms, V RMS
-// normed without weight, NEOX RoPE (theta 100: columns on the first half of a head, rows on the second), unscaled
-// softmax attention, clamped output projection, post norm; a GELU-tanh gated FFN the same way; then 3x3 average
-// pooling, times sqrt(E), std bias / scale (26B), RMS norm and the projection. Compares with the GPU encoder's output
-// that bin/vision_testz.exe writes (<image>.g4v.bin, and the resized pixels <image>.g4v.rgb).
+// f32 CPU reference of Gemma 4's image encoders (AVX2 + OpenMP), written from the mmproj and llama.cpp's tools/mtmd:
+//   gemma4v (26B, 31B, E2B, E4B): patches in [-1, 1], 2D positions (table per axis), per layer RMS norm, clamped
+//   q / k / v projections, q / k RMS norms, V RMS normed without weight, NEOX RoPE (theta 100: columns on the first
+//   half of a head, rows on the second), unscaled softmax attention, clamped output projection, post norm; a
+//   GELU-tanh gated FFN the same way; then 3x3 average pooling, times sqrt(E), std bias / scale, RMS norm and the
+//   projection.
+//   gemma4uv (12B): LayerNorm, the patch product, LayerNorm, 2D positions, LayerNorm, RMS norm, the projection.
+// Compares with the GPU encoder's output that bin/vision_testz.exe writes (<image>.g4v.bin, and the resized pixels
+// <image>.g4v.rgb).
 // Lower-precision simulations (environment): REF_VW=q8 weights as Q8_0 (int8 per 32 values); REF_VA=1 / 2 activations
 // int8 per 32 values on one / two passes (the value, then its rounding residual); REF_VATT=f16 / i8 attention q / K / V
 // in f16, or int8 per row with P in 8 bits, or (qk8) q / K int8 per row with V f16 and P float; REF_VOUT=file writes the embeddings as vision_testz does (header n_tok,
 // n_out, 0; f32), for vision_testz ARC_VIS_EMB (the model's KL on them).
 // usage: gemma4v_ref mmproj.gguf image.png   (after: vision_testz model.gguf mmproj.gguf image.png)
 #include "ref_vit.h"
+
+// The 12B's: no layers
+static void unified(const GgufFile& f, const std::string& img, const uint8_t* px, int W, int H, int E, float eps) {
+  const int P = (int)(f.get_int("clip.vision.patch_size", 16) * f.get_int("clip.vision.projector.scale_factor", 3));
+  const int nx = W / P, N = nx * (H / P), K = 3 * P * P;
+  auto layer_norm = [&](Vec& v, int w, const std::string& n) {
+    const Vec g = tensor(n + ".weight"), b = tensor(n + ".bias");
+#pragma omp parallel for schedule(static)
+    for (int r = 0; r < N; ++r) {
+      float* x = &v[(size_t)r * w];
+      double m = 0, s = 0;
+      for (int i = 0; i < w; ++i) m += x[i];
+      m /= w;
+      for (int i = 0; i < w; ++i) s += (x[i] - m) * (x[i] - m);
+      const double d = 1.0 / std::sqrt(s / w + eps);
+      for (int i = 0; i < w; ++i) x[i] = (float)((x[i] - m) * d) * g[i] + b[i];
+    }
+  };
+  Vec pt((size_t)N * K), x((size_t)N * E);
+  for (int n = 0; n < N; ++n)
+    for (int c = 0; c < 3; ++c)
+      for (int r = 0; r < P; ++r)
+        for (int cc = 0; cc < P; ++cc)
+          pt[(size_t)n * K + (c * P + r) * P + cc] =
+              px[((size_t)(n / nx * P + r) * W + n % nx * P + cc) * 3 + c] / 255.0f;
+  layer_norm(pt, K, "v.patch_norm.1");
+  gemm(pt.data(), N, K, tensor("v.patch_embd.weight").data(), E, x.data());
+  const Vec b = tensor("v.patch_embd.bias"), tab = tensor("v.position_embd.weight");
+  const int psz = (int)f.get("v.position_embd.weight").dims[1];
+  for (int n = 0; n < N; ++n)
+    for (int e = 0; e < E; ++e) x[(size_t)n * E + e] += b[e];
+  layer_norm(x, E, "v.patch_norm.2");
+  for (int n = 0; n < N; ++n)
+    for (int e = 0; e < E; ++e)
+      x[(size_t)n * E + e] += tab[(size_t)std::min(n % nx, psz - 1) * E + e] +
+                              tab[(size_t)(psz + std::min(n / nx, psz - 1)) * E + e];
+  layer_norm(x, E, "v.patch_norm.3");
+  rms(x.data(), N, E, nullptr, eps);
+  const Vec proj = tensor("mm.input_projection.weight");
+  const int n_out = (int)(proj.size() / E);
+  Vec ref((size_t)N * n_out);
+  gemm(x.data(), N, E, proj.data(), n_out, ref.data());
+  compare(img, ref, N, n_out);
+}
 
 int main(int argc, char** argv) {
   if (argc < 3) { zlog::eprintf("usage: gemma4v_ref mmproj.gguf image.png\n"); return 1; }
@@ -24,6 +70,7 @@ int main(int argc, char** argv) {
   const int E = (int)f.get_int("clip.vision.embedding_length", 0), nh = (int)f.get_int("clip.vision.attention.head_count", 0);
   const int P = (int)f.get_int("clip.vision.patch_size", 0), L = (int)f.get_int("clip.vision.block_count", 0);
   const float eps = (float)f.get_float("clip.vision.attention.layer_norm_epsilon", 1e-6);
+  if (f.get_str("clip.vision.projector_type") == "gemma4uv") return unified(f, img, px, W, H, E, eps), 0;
   const int pool = 3, nx = W / P, ny = H / P, N = nx * ny, hd = E / nh, K0 = 3 * P * P;
   const std::string vatt = env_s("REF_VATT");
   // patches (row-major), each (channel, row, column), pixels mapped to [-1, 1]; patch embedding, 2D positions

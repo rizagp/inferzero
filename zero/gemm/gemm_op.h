@@ -187,11 +187,16 @@ struct F16In {
   bool acc = false;    // added to C
   int M = 0, n = 0;    // the padded rows (a multiple of 16) and the valid ones
   bool kind_xmx = false;  // an encoder the GPU kind's default for the XMX form was measured with (KindEntry::vit_xmx)
+  // the weights in the H8 wide tile's form in place of w (strategies/enc_h8.h enc_h8_weight): rotated int8 rows of h8K
+  // values, a scale a row; M is then a multiple of 128 and C holds all M rows
+  cl_mem h8 = nullptr, h8c = nullptr;
+  int h8K = 0;
 };
 struct F16Params {
   int lanes = 0;        // 0 vit_gemm_f16; 16 / 8 vit_gemm_x with sub-groups of that many lanes
   int rows = 16;        // rows a sub-group
   int wgy = 8;          // row tiles a work-group, halved until it divides theirs
+  bool h8 = false;      // the H8 wide tile (gemm_xw / gemm_xw8) in place of both
 };
 
 // The encoders' attention (zero/gemm/strategies/vit_attn.h): out[m][h * hd + d] over n rows that all see each other

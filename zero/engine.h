@@ -291,6 +291,9 @@ struct EngineOptions {
 class VisionQwen3VL;
 class VisionInkling2;
 class VisionGlimmer;
+class Gemma4Encoder;
+class VisionGemma4;
+class VisionGemma4U;
 struct TpComm;
 class TpEngine;
 #include "mgpu/tp_mirror.h"  // (serverz --gpus: shard 0's calls run on every shard)
@@ -300,6 +303,9 @@ class Engine {
   friend class VisionQwen3VL;
   friend class VisionInkling2;
   friend class VisionGlimmer;
+  friend class Gemma4Encoder;
+  friend class VisionGemma4;
+  friend class VisionGemma4U;
   friend class AudioQwen3A;
   friend class WhisperEngine;  // (an engine without a language model, Bare)
   friend struct TpMirror;
@@ -1556,13 +1562,16 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     return host_rows(logits_host_);
   }
 
+  // whether a picture's rows go in as joined rows (forward_embd)
+  bool media_joined() const { return hp.arch == "gemma4" && !hp.n_ple; }
+
   // Image rows inside a token prompt (causal Qwen M-RoPE images): while set, forward() over tokens in
   // base[0 .. n) takes row i from rows[i] when that is set (n_embd floats, as forward_embd takes them; the token id
   // there is a placeholder; Flash Next: <|image_pad|> in its n-gram hash) and gives every row its rotary position
   // rpos[3 i .. 3 i + 2] (t, h, w; a text row's three are its cache position + rope_shift). Text and images then go
   // through the layers in one pass: a streamed MoE model reads its experts once, not once per piece of the prompt.
   // Not with an MTP block or a DFlash2 drafter (media_inline_ok).
-  bool media_inline_ok() const { return !mtp_block_ && !dfl_ && !hp.ds41; }
+  bool media_inline_ok() const { return !mtp_block_ && !dfl_ && !hp.ds41 && !media_joined(); }
   void set_media(const int* base, size_t n, const std::vector<const float*>* rows, const std::vector<int>* rpos) {
     TP_MIRROR(set_media(base, n, rows, rpos), TpMirror::kNone, 0);
     media_base_ = base;
@@ -1584,9 +1593,12 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // Feeds n rows of precomputed input embeddings (an image, a clip) at the current position as one chunk. Returns the
   // logits after the last row when `logits` is set.
   // With rpos (3 ints per row: t, h, w) the rows get those rotary positions (Qwen M-RoPE image tokens).
-  const std::vector<float>& forward_embd(const float* embd, int n, bool logits, const int* rpos = nullptr) {
+  // joined: an image whose rows see each other in the sliding-window layers (Gemma 4 without per-layer embeddings), so
+  // the whole of it in one call.
+  const std::vector<float>& forward_embd(const float* embd, int n, bool logits, const int* rpos = nullptr,
+                                         bool joined = false) {
     deferred_ = false;
-    TP_MIRROR_ROWS(forward_embd(embd, n, logits, rpos), logits ? TpMirror::kLogits : TpMirror::kNone, 0);
+    TP_MIRROR_ROWS(forward_embd(embd, n, logits, rpos, joined), logits ? TpMirror::kLogits : TpMirror::kNone, 0);
     if (n <= 0 || n > max_chunk) throw std::runtime_error("forward_embd: 1..max_chunk rows");
     if (hp.ds41) throw std::runtime_error("DeepSeek-V4.1: image / audio rows are not supported yet");
     if (!pp_end()) pp_out_->assign((size_t)n * pp_w_out(), 0.0f);  // (a layer split's earlier stage, as forward)
@@ -1626,7 +1638,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     }
     if (hp.n_ple) ple_inputs(nullptr, nullptr, n, Mp);
     att_guard(n);
-    for (auto& L : layers_) run_layer(L, n, Mp);
+    {
+      struct Joined { bool& j; ~Joined() { j = false; } } span{joined_};  // (also on a throw)
+      joined_ = joined;
+      for (auto& L : layers_) run_layer(L, n, Mp);
+    }
     pos += n;
     if (!pp_end()) pp_save(0, n, x_);
     if (logits && pp_end()) {

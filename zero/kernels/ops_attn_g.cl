@@ -101,6 +101,14 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, _
 // 16 keys and values once into local memory for all of them (each row read them all from global memory before:
 // 4K-token prompt 14.7 s of attention); a row still takes exactly its own blocks with the same arithmetic, so the
 // results are bit for bit those of R = 1. grid (16, nh / GQ, ceil(M / R) * R), local (16, 1, R).
+// -DFA_SPAN: the rows at positions nc_lo .. nc_hi (an image's) see each other, hi = nc_hi there.
+#ifdef FA_SPAN
+#define FA_SPAN_ARGS , int nc_lo, int nc_hi
+#define FA_HI(p) ((p) >= nc_lo && (p) <= nc_hi ? nc_hi : (p))
+#else
+#define FA_SPAN_ARGS
+#define FA_HI(p) (p)
+#endif
 #ifdef FA_G
 #if HD >= 256
 #define FDC (HD / 256)  // 256-dim chunks of a row, 16 dims per lane each
@@ -139,7 +147,7 @@ inline void fa_split_range(int lo, int hi, int sp, int* b0, int* b1) {  // block
 #endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __global const VC_T* vc, int cap, int nh,
-                        int nkv, int pos0, int M_valid, __global float* out, int win
+                        int nkv, int pos0, int M_valid, __global float* out, int win FA_SPAN_ARGS
 #ifdef FA_SPLIT
                         , int sgrid, __global float* part
 #endif
@@ -160,7 +168,7 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
 #endif
   const int pos = pos0 + mr, g = (hg * GQ) / (nh / nkv);
   const int lo = win > 0 ? max(0, pos - win + 1) : 0;
-  const int hi = pos;
+  const int hi = FA_HI(pos);
   __global const float* qp = qf + ((size_t)mr * nh + hg * GQ) * HD;
   __global const KC_T* kb = kc + (size_t)g * cap * HD;
   __global const VC_T* vb = vc + (size_t)g * cap * HD;
@@ -176,7 +184,7 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
 #if FA_ROWS > 1
   // the work-group's blocks: its first row's lo to its last row's hi (both grow with the position)
   const int m0 = get_group_id(2) * FA_ROWS, m1 = min(m0 + FA_ROWS, M_valid) - 1, q0 = pos0 + m0, q1 = pos0 + m1;
-  const int blo = (win > 0 ? max(0, q0 - win + 1) : 0) / 16, bhi = q1 / 16;
+  const int blo = (win > 0 ? max(0, q0 - win + 1) : 0) / 16, bhi = FA_HI(q1) / 16;
   const int tid = get_local_id(2) * 16 + lane;
   for (int b = blo; b <= bhi; ++b) {
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -339,7 +347,7 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
 #endif
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __global const VC_T* vc, int cap, int nh,
-                         int nkv, int pos0, int M_valid, __global float* out, int win) {
+                         int nkv, int pos0, int M_valid, __global float* out, int win FA_SPAN_ARGS) {
   __local float sc[FS * KB][GRH][16];
   const int lane = get_sub_group_local_id(), sgi = get_sub_group_id();
   const int g = get_group_id(1) / (HPG / HL), hb = get_group_id(1) % (HPG / HL) * HL, m0 = get_group_id(2) * GR;
@@ -349,7 +357,7 @@ __kernel void attn_fa_gh(__global const float* qf, __global const KC_T* kc, __gl
   for (int r = 0; r < GR; ++r) {
     const int pos = pos0 + min(m0 + r, M_valid - 1);
     lor[r] = win > 0 ? max(0, pos - win + 1) : 0;
-    hir[r] = pos;
+    hir[r] = FA_HI(pos);
     if (m0 + r >= M_valid) lor[r] = 1, hir[r] = 0;  // (padding row: no keys)
   }
   int lo = lor[0], hi = hir[0];

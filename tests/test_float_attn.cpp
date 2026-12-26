@@ -164,6 +164,20 @@ int main() {
       f32.kf16 = false;
       want(gemm::plan_float_attn(f32, 512, 0, {}, x).form != gemm::FloatForm::Xmx, "f32 K rows");
     }
+  // an image's rows that see each other (FloatAttn::span): never the split form (its key ranges are causal) nor XMX,
+  // and the kernel built with the span's arguments; the same grid as without it past 8 rows
+  for (const Shape& q : shapes)
+    for (bool f16 : {true, false})
+      for (int n : rows) {
+        gemm::FloatAttn a{q.nh, q.nkv, q.hd, 262144, q.window, f16};
+        const gemm::FloatLaunch plain = gemm::plan_float_attn(a, n, 100, {});
+        a.span_lo = 100, a.span_hi = 100 + n - 1;
+        const gemm::FloatLaunch l = gemm::plan_float_attn(a, n, 100, {}, gemm::attn_fx16_shape(q.hd, a.hpg(), 16));
+        want(l.form != gemm::FloatForm::Split && l.form != gemm::FloatForm::Xmx &&
+             l.defs.find(" -DFA_SPAN") != std::string::npos, "span form");
+        want(n <= 8 || (l.form == plain.form && l.gws[0] == plain.gws[0] && l.gws[1] == plain.gws[1] &&
+                        l.gws[2] == plain.gws[2]), "span grid");
+      }
   want(gemm::attn_fx16_shape(256, 2, 16, "2,2,1,8").nh == 2 && gemm::attn_fx16_shape(256, 2, 16, "2,3").nh == 1 &&
        gemm::attn_fx16_shape(256, 2, 16, "4,1,2,8").op == 2 && gemm::attn_fx16_shape(128, 4, 8, "4,1,2,16").vw == 4 &&
        !gemm::attn_fx16_shape(256, 2, 16, nullptr, 1024).lanes, "by hand");

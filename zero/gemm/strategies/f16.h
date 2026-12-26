@@ -5,6 +5,7 @@
 // forms:
 //   vit_gemm_f16 (ops_vit.cl): 16 fma a step on the vector units, every GPU; bit for bit as before
 //   vit_gemm_x (vit_x.cl): f16 DPAS with f32 sums on GPUs with XMX, at their 16 or 8 lanes. Not bit-identical
+//   gemm_xw / gemm_xw8 (enc_h8.h): the text model's H8 wide tile, int8 weights and rows, both rotated
 
 void linear_f16(const char* name, const gemm::F16In& a,
                 const std::source_location from = std::source_location::current()) {
@@ -36,6 +37,11 @@ gemm::Plan plan_f16(const gemm::F16In& a) {
   p.route = gemm::Route::VitF16;
   p.shape = gemm::shape_of(a.n);
   gemm::F16Params& f = p.f16;
+  if (a.h8) {
+    f.h8 = true;
+    p.why = "gemm_xw";
+    return p;
+  }
   if (a.K % 16 == 0 && a.N % 16 == 0 && !f16x_no_room_ && f16x_ok(a.kind_xmx)) {  // (any count of rows)
     f.lanes = f16x_lanes();
     f.rows = 64;
@@ -55,6 +61,7 @@ cl_mem f16_weight(const std::vector<float>& v) {
   return buf(h.size() * 2, h.data());
 }
 void mm_f16(const char* name, const gemm::F16In& a, const gemm::F16Params& f) {
+  if (f.h8) return mm_enc_h8(name, a);
   int ld = a.lda, K = a.K, lc = a.ldc, co = a.c_off, ac = a.acc ? 1 : 0;
   const auto flops = [&](int rows, bool x) {  // (--prof: the rows and weights read once, the f32 outputs)
     launch_flops((uint64_t)a.N * K * 2 + (uint64_t)rows * (K * (x ? 2 : 4) + a.N * 4 * (1 + ac)),

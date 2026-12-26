@@ -340,6 +340,7 @@ std::set<std::string> gemm_outside_;
 #include "strategies/tile.h"  // (the W8 tile strategy of prompt chunks)
 #include "strategies/f32.h"  // (the f32 / BF16 strategy: f32_small)
 #include "strategies/f16.h"  // (the f16 strategy: the encoders' products, f16_encoder)
+#include "strategies/enc_h8.h"    // (the encoders' products in H8 wide)
 #include "strategies/vit_attn.h"  // (the encoders' attention)
 #include "strategies/mixer.h"  // (the HC mixers' up projection and gated mean in one launch: hc_upmix)
 #include "strategies/expert.h"  // (the expert strategy: a MoE layer's routes, tiles and kernels; ExpertTiles)

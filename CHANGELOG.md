@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Gemma 4 anew: its drafter and its pictures.** Not in the server yet. Google's assistant drafter (`mtp-*.gguf`)
+  runs on the shared layers and reads the model's own K / V in every mode. Both picture encoders run on the GPU: the ViT
+  of the 26B, 31B, E2B and E4B with 9 launches a layer, and the 12B's embedder, which was on the CPU.
+- **The picture encoders' products in H8 on the wide XMX tile, opt-in (`ARC_VIT_H8=1`):** Qwen, Inkling 2, Muse Glimmer
+  and Gemma 4; on Alchemist with DPASW. Off until its speed and accuracy are measured.
 - **The float attention's prompt chunks on XMX, opt-in (`ARC_FA_XMX=1`):** Qwen3 dense, Qwen3-ASR's text model and
   Nemotron-H, on 16-lane and 8-lane cards. The kernel is the one Qwen4's and Flash Next's precise mode could already
   use on 16 lanes (`ARC_QSA_FX16=1`); it now takes heads of 64 to 512 dims, sliding windows in a ring cache and

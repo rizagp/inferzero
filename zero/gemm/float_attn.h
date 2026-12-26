@@ -18,6 +18,8 @@ struct FloatAttn {
   int nh = 0, nkv = 0, hd = 0, cap = 0;
   int window = 0;
   bool kf16 = false;
+  int span_lo = -1, span_hi = -1;  // positions whose rows see each other (an image's: Engine::joined_); -1: none
+  bool span() const { return span_hi >= 0; }
   int hpg() const { return nh / nkv; }  // (q heads a kv head)
 };
 
@@ -75,18 +77,20 @@ inline int float_gq(int hpg, int most) {
 
 // a layer the XMX form takes: f16 K rows, heads of 64 to 512 dims
 inline bool float_x_takes(const FloatAttn& a) {
-  return a.kf16 && a.hd >= 64 && a.hd <= 512 && a.hd % 64 == 0 && a.nkv > 0 && a.nh % a.nkv == 0 && a.cap % 16 == 0;
+  return a.kf16 && !a.span() && a.hd >= 64 && a.hd <= 512 && a.hd % 64 == 0 && a.nkv > 0 && a.nh % a.nkv == 0 &&
+         a.cap % 16 == 0;
 }
 
 // x: the XMX form's shape for this layer (attn_fx16_shape), lanes 0 where it is off
 inline FloatLaunch plan_float_attn(const FloatAttn& a, int n, int p0, const FloatAttnEnv& env, const AttnFx16& x = {}) {
   auto opt = [](const char* k, int v) { return " -D" + std::string(k) + "=" + std::to_string(v); };
-  const std::string big = "-cl-intel-256-GRF-per-thread", kdef = a.kf16 ? " -DK_F16" : "";
+  const std::string big = "-cl-intel-256-GRF-per-thread", kdef = std::string(a.kf16 ? " -DK_F16" : "") +
+                                                                       (a.span() ? " -DFA_SPAN" : "");
   const int hd = a.hd, hpg = a.hpg();
   // (head 512: 2 q heads a sub-group instead of 4, 11.4 KB spill -> less)
   const int gq = float_gq(hpg, env.gq ? env.gq : hd >= 512 ? 2 : 4);
   FloatLaunch l;
-  if (env.split && n <= 8) {
+  if (env.split && n <= 8 && !a.span()) {
     // (the splits of the launch: those of its widest row, as the kernel computes them)
     const int nb = (p0 + n - 1) / 16 - float_key_lo(a, p0) / 16 + 1;
     l.form = FloatForm::Split;

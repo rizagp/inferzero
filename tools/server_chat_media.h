@@ -47,6 +47,7 @@
     int n;
     std::shared_ptr<std::vector<float>> embd;
     int gw = 0, gh = 0;  // Qwen images: grid for the M-RoPE positions
+    bool image = true;   // (a picture, else a clip)
   };
 
   // Both callers plan the decoded media. Generation also encodes it and checks the plan before caching it.
@@ -124,7 +125,7 @@
       //  positions back, over the picture's, and the answers ignored the question and looped)
       const bool plain_pos = ink_ || glim_;
       if (spans)
-        spans->push_back({count, m.rows, m.e, plain_pos ? 0 : m.gw, plain_pos ? 0 : m.gh});
+        spans->push_back({count, m.rows, m.e, plain_pos ? 0 : m.gw, plain_pos ? 0 : m.gh, image});
       // placeholder ids: identical media (encoded to the same token count) match in the prefix cache. Each row takes
       // other bits of the 64-bit hash, so two pictures do not match by chance in 30 bits
       for (int r = 0; r < m.rows; ++r) {

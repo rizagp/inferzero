@@ -614,6 +614,9 @@
   std::vector<float> ple_host_;
   cl_mem rpos_ = nullptr;          // per-row (t, h, w) rotary positions of an image chunk (Qwen M-RoPE)
   int use_rpos_ = 0;
+  // forward_embd's joined rows: in the layers with a sliding window every row of the pass sees every other one
+  bool joined_ = false;
+  bool joined(const Layer& L) const { return joined_ && L.att.window > 0; }
   // set_media: image rows inside a token prompt (base[i] -> rows[i], rpos 3 per row)
   const int* media_base_ = nullptr;
   size_t media_n_ = 0;

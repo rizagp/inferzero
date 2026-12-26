@@ -67,6 +67,7 @@
   bool xw_wanted() const {
     const char* e = getenv("ARC_GEMM_XW");
     const bool on = e ? atoi(e) != 0 : (p140_ || h8_auto_);
+    if (enc_h8_scope_) return h8_row();  // (the encoders', whatever the text model runs on: gemm/strategies/enc_h8.h)
     return h8_ && h8_row() && (xw_try() || (on && xmx_) || h8p_);  // (h8p_: ARC_H8_DENSE, its own check below)
   }
   // ARC_GEMM_XW_PF=0 / 1 / 2 / 3 (16 lanes; B60 prefill plan 13.2): the weights (1), the activations (2, with 2D

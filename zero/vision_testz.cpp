@@ -24,10 +24,12 @@
 //        vision_testz model.gguf mmproj.gguf clip.(wav|mp3|...)
 // An Inkling 2 mmproj: the encoder, its files for tools/inkling2v_ref; ARC_VIS_LM with Inkling 2 itself: inkling_main.
 // A Muse Glimmer mmproj: the encoder, its files for tools/glimmer_vit_ref (glimmer_main).
+// A Gemma 4 mmproj: the encoder, its files for tools/gemma4v_ref; ARC_VIS_LM the model too (gemma4_main).
 #include "engine.h"
 #include "mgpu/engine_pp.h"
 #include "mgpu/engine_tp.h"
 #include "audio_qwen3a.h"
+#include "vision_gemma4.h"
 #include "vision_glimmer.h"
 #include "vision_inkling2.h"
 #include "vision_qwen3vl.h"
@@ -48,11 +50,31 @@ static std::chrono::steady_clock::time_point g_prompt_t0 = std::chrono::steady_c
 static double ms_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
-// The encoder's rows as one hash: a split, another build or a switch with equal rows prints the same
+// The encoder's rows as one hash: a split, another build or a switch with equal rows prints the same. ARC_VIS_ROWS=file:
+// how far they are from that file's (an f32 reference's REF_VOUT, or another run's .g4v.bin)
 static void print_rows_hash(const std::vector<float>& emb) {
   uint64_t fnv = 1469598103934665603ull;
   for (size_t i = 0; i < emb.size() * 4; ++i) fnv = (fnv ^ ((const uint8_t*)emb.data())[i]) * 1099511628211ull;
   printf("rows' hash %016llx\n", (unsigned long long)fnv);
+  const char* rf = getenv("ARC_VIS_ROWS");
+  if (!rf) return;
+  FILE* f = fopen(rf, "rb");
+  int hd[3] = {0, 0, 0};
+  std::vector<float> r(emb.size());
+  const bool ok = f && fread(hd, 4, 3, f) == 3 && hd[0] > 0 && (size_t)hd[0] * hd[1] == emb.size() &&
+                  fread(r.data(), 4, r.size(), f) == r.size();
+  if (f) fclose(f);
+  if (!ok) throw std::runtime_error("ARC_VIS_ROWS: not this picture's rows");
+  double d2 = 0, n2 = 0, worst = 1;
+  for (int t = 0; t < hd[0]; ++t) {
+    double ab = 0, aa = 0, bb = 0;
+    for (int i = 0; i < hd[1]; ++i) {
+      const double a = emb[(size_t)t * hd[1] + i], b = r[(size_t)t * hd[1] + i];
+      ab += a * b, aa += a * a, bb += b * b, d2 += (a - b) * (a - b);
+    }
+    n2 += bb, worst = std::min(worst, ab / std::sqrt(aa * bb));
+  }
+  printf("against ARC_VIS_ROWS: %.4f%% off, the worst row's cosine %.6f\n", 100 * std::sqrt(d2 / n2), worst);
 }
 
 static std::vector<float> log_probs(const std::vector<float>& l) {
@@ -597,6 +619,65 @@ static int inkling_main(Engine& eng, const char* mmproj, const ImageRGB& im, con
   return 0;
 }
 
+// A Gemma 4 mmproj (gemma4v, gemma4uv): the encoder, timed, its files for tools/gemma4v_ref (any model that loads will
+// do); with ARC_VIS_LM or --compare and its model the answer too, the rows as the server feeds them: joined, or in
+// pieces of a chunk for E2B / E4B. ARC_VIS_EMB=file: gemma4v_ref's REF_VOUT rows in place of the encoder's
+static int gemma4_main(Engine& eng, const char* mmproj, const ImageRGB& im, const std::string& image, int max_tokens) {
+  std::unique_ptr<Gemma4Encoder> enc;
+  if (VisionGemma4U::usable(GgufFile(mmproj))) enc = std::make_unique<VisionGemma4U>(mmproj, eng);
+  else enc = std::make_unique<VisionGemma4>(mmproj, eng);
+  Gemma4Encoder& vis = *enc;
+  if (max_tokens > 0) vis.max_tokens = max_tokens, vis.min_tokens = std::min(vis.min_tokens, max_tokens);
+  int n_tok, gw, gh, W, H;
+  std::vector<float> rows = vis.encode(im, n_tok, gw, gh);
+  eng.profile = getenv("ARC_PROF") != nullptr;
+  rows = vis.encode(im, n_tok, gw, gh);  // (the second run: kernels built)
+  vis.plan(im.w, im.h, W, H);
+  printf("image %dx%d -> %dx%d, %d x %d = %d tokens, GPU encoder %.1f ms\n", im.w, im.h, W, H, gw, gh, n_tok,
+         vis.encode_ms);
+  print_rows_hash(rows);
+  if (eng.profile) print_profile(eng);
+  eng.profile = false;
+  write_g4v(image, rows, n_tok, vis.n_out, img::resize_bicubic(im, W, H));
+  const char* lm = getenv("ARC_VIS_LM");
+  if (!lm && !g_compare) return 0;
+  if (eng.hp.arch != "gemma4" || vis.n_out != eng.hp.n_embd)
+    throw std::runtime_error("ARC_VIS_LM: not this projector's model");
+  if (eng.media_joined() && n_tok > eng.max_chunk)
+    throw std::runtime_error("the picture's " + std::to_string(n_tok) + " tokens do not fit one prompt chunk of " +
+                             std::to_string(eng.max_chunk));
+  if (const char* ef = getenv("ARC_VIS_EMB")) {
+    FILE* f = fopen(ef, "rb");
+    int hd[3] = {0, 0, 0};
+    const bool ok = f && fread(hd, 4, 3, f) == 3 && hd[0] == n_tok && hd[1] == vis.n_out &&
+                    fread(rows.data(), 4, rows.size(), f) == rows.size();
+    if (f) fclose(f);
+    if (!ok) throw std::runtime_error("ARC_VIS_EMB: not this image's embeddings");
+  }
+  const Tokenizer tok(eng.gguf());
+  const std::vector<int> pre = tok.encode("<bos><|turn>user\n<|image>", true);
+  const std::vector<int> post = tok.encode("<image|>" + g_ask + ".<turn|>\n<|turn>model\n", true);
+  const auto answer = [&](const std::vector<float>& e) {
+    eng.reset();
+    eng.forward(pre.data(), (int)pre.size());
+    for (int o = 0; o < n_tok; o += eng.max_chunk)
+      eng.forward_embd(&e[(size_t)o * vis.n_out], std::min(eng.max_chunk, n_tok - o), false, nullptr,
+                       eng.media_joined());
+    return std::vector<float>(eng.forward(post.data(), (int)post.size()));
+  };
+  if (g_compare)
+    return compare_forms(eng, tok, [&](double& ms) {
+      int n = 0, w = 0, h = 0;
+      std::vector<float> e = vis.encode(im, n, w, h);
+      ms = vis.encode_ms;
+      return e;
+    }, answer);
+  g_prompt_t0 = std::chrono::steady_clock::now();
+  const std::vector<float> l = answer(rows);
+  lm_steps(eng, tok, l, lm);
+  return 0;
+}
+
 static int audio_main(Engine& eng, const char* mmproj, const std::string& clip) {
   AudioQwen3A enc(mmproj, eng);
   const std::vector<float> s16 = audio::decode_16k_file(clip);
@@ -621,13 +702,14 @@ static void check_pair(const GgufFile& model, const GgufFile& proj, bool audio) 
   if (audio ? qwen && sound == "qwen3a"
             : (qwen && VisionQwen3VL::usable(proj)) ||
                   VisionInkling2::usable(proj) ||  // (Inkling's and Glimmer's encoders with any model that loads)
-                  VisionGlimmer::usable(proj))
+                  VisionGlimmer::usable(proj) || VisionGemma4::usable(proj) || VisionGemma4U::usable(proj))
     return;
   const std::string have = audio ? sound : image;
   throw std::runtime_error("vision_testz has no " + std::string(audio ? "audio" : "image") + " test for this model (" +
                            arch + ") with a projector of type \"" + (have.empty() ? "none" : have) +
                            "\". It takes, for images: Qwen3.5, 3.6, 3.8, Qwen4 and "
-                           "Flash Next with their qwen3vl_merger one; an inkling2v one with any model; for audio: "
+                           "Flash Next with their qwen3vl_merger one; an inkling2v, gemma4v or gemma4uv one with any "
+                           "model; for audio: "
                            "Qwen3-ASR with qwen3a");
 }
 
@@ -672,6 +754,8 @@ int main(int argc, char** argv) {
     if (VisionQwen3VL::usable(GgufFile(argv[2])))
       return qwen_main(eng, argv[2], im, argv[3], in_text, no_image, img_max);
     if (VisionInkling2::usable(GgufFile(argv[2]))) return inkling_main(eng, argv[2], im, argv[3], img_max, in_text);
+    if (VisionGemma4::usable(GgufFile(argv[2])) || VisionGemma4U::usable(GgufFile(argv[2])))
+      return gemma4_main(eng, argv[2], im, argv[3], img_max);
     return glimmer_main(eng, argv[2], im, argv[3], img_max);
   } catch (const std::exception& e) {
     zlog::eprintf("error: %s\n", e.what());

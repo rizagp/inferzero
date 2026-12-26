@@ -53,6 +53,7 @@ void sized_float_scores(const Layer& L, int n, int p0) {
   FloatAttnLayer d;
   d.a = {hp.n_head, hp.n_head_kv, hp.head_dim, att_cap(L.att, ctx), L.att.window ? L.att.window - L.att.lag : 0,
          true};
+  if (joined(L)) d.a.span_lo = p0, d.a.span_hi = p0 + n - 1;
   float_scores(L, d, 0, n, p0, qrope_);
 }
 
@@ -74,6 +75,7 @@ void float_launch(const FloatAttnLayer& d, const gemm::AttnFx16& x, cl_mem qf, c
     set_args(k, 0, from(qf, row * 4), kc, vc, cap, nn, pp, MM, from(out, row * 4), w);
   else
     set_args(k, 0, from(qf, row * 4), kc, vc, cap, nn, nk, pp, MM, from(out, row * 4), w);
+  if (d.a.span()) set_args(k, 10, d.a.span_lo, d.a.span_hi);  // (-DFA_SPAN)
   if (l.form == gemm::FloatForm::Split) {
     if (!fa_part_) fa_part_ = buf((size_t)8 * hp.n_head * 64 * (att_hd_max() + 2) * 4);
     int ns = l.splits;

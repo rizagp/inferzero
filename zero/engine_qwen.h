@@ -914,6 +914,7 @@
     //  attention, the sparse masks, up to 8 rows, attn_ps past its start, attn_fx where built, attn_q8)
     gemm::AttnRoute ar = batch_.empty() ? attn_route(qsa, T, pos) : gemm::AttnRoute::Dec;
     const gemm::AttnPlan& ap = attn_plan();
+    if (joined(L) && opt.attn_int8) ar = gemm::AttnRoute::Q8;  // (attn_q8 takes the span, however few the rows)
     // (attn_fx / attn_fxq read one scale a row: Qwen4 KV8's four scale blocks keep to attn_q8 / attn_ps / attn_decode)
     if (kv8_sb(hd) > 1 && ar == gemm::AttnRoute::Fx) ar = gemm::AttnRoute::Q8;
     // (a split's MTP layer, its whole head counts: k_attn_fx_ / k_attn_q8_ hold the shard's; attn_q8 built for its
@@ -964,7 +965,7 @@
     } else if (ar == gemm::AttnRoute::Q8 || ar == gemm::AttnRoute::Q8x) {
       attn_note(ar, T, ar == gemm::AttnRoute::Q8x ? "on XMX, checked" : "DP4a");
       int p0 = pos, cx = lcap;
-      int win = lwin, nlo = -1, nhi = -1;
+      int win = lwin, nlo = joined(L) ? pos : -1, nhi = joined(L) ? pos + T - 1 : -1;
       const bool mtp = attn_hpg_differs() && k_attn_q8_mtp_;  // (k_attn_q8_mtp_ is null only in a dry load)
       const int tpw = mtp ? attn_q8_mtp_tpw_ : attn_tpw(), lsz = 16 * attn_nsp() * tpw;
       cl_kernel kq8 = mtp ? k_attn_q8_mtp_ : k_attn_q8_;

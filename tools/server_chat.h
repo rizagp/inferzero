@@ -474,6 +474,7 @@
         if (client_gone()) return false;
         const int width = (int)(sp->embd->size() / sp->n);
         for (int o = 0; o < sp->n;) {
+          const bool joined = sp->image && eng_.media_joined();  // (a picture in one pass: max_tokens fits a chunk)
           const int k = std::min(eng_.max_chunk, sp->n - o);
           std::vector<int> rp;
           if (sp->gw > 0) {  // (t, h, w) = start + shift + (0, row, column) over the merged-token grid
@@ -487,7 +488,7 @@
             }
           }
           logits = eng_.forward_embd(sp->embd->data() + (size_t)o * width, k, sp->start + o + k >= P.size(),
-                                     rp.empty() ? nullptr : rp.data());
+                                     rp.empty() ? nullptr : rp.data(), joined);
           o += k;
         }
         cached_.insert(cached_.end(), P.begin() + sp->start, P.begin() + sp->start + sp->n);

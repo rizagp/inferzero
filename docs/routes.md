@@ -231,6 +231,11 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops_vit.cl` | `vit_attn_rows` | Phase 3: encoders | the encoders' attention (`strategies/vit_attn.h`) since 2026-12-16, Whisper's since 2026-12-25 | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_bias_act` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`) | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_gemm_f16` | Phase 3: encoders | the `f16_encoder` strategy (`strategies/f16.h`) since 2026-12-16 | contributor with vision models | old default |
+| `ops_vit.cl` | `vit_rms_step` | Phase 3: encoders | a block's output norm and the next block's input norm in one launch, for layers normed on both sides (`Desc::sandwich`) | contributor with vision / audio models | none (new with Gemma 4's encoders) |
+| `ops_vit.cl` | `vit_clamp` | Phase 3: encoders | the attention output clamped to the file's range before its product (E2B / E4B only) | contributor with vision / audio models | none (new with Gemma 4's encoders) |
+| `ops_vit.cl` | `vit_qkv_norm` | Phase 3: encoders | the attention's input for `Desc::sandwich`: a norm a head, 2-D rotary positions, f16 | contributor with vision / audio models | none (new with Gemma 4's encoders) |
+| `ops_vit.cl` | `vit_geglu` | Phase 3: encoders | the gated FFN of `Desc::sandwich` | contributor with vision / audio models | none (new with Gemma 4's encoders) |
+| `ops_vit.cl` | `vit_pool_rms` | Phase 3: encoders | the mean of a token's patches and its norm (Gemma 4) | contributor with vision / audio models | none (new with Gemma 4's encoders) |
 | `ops_vit.cl` | `vit_ln` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`) | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_qkv_rope` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`) | contributor with vision / audio models | old default |
 | `ops_vit.cl` | `vit_quant_pad` | Phase 3: encoders | stays the vision / audio tower's own kernel (`vit_*`) | contributor with vision / audio models | old default |

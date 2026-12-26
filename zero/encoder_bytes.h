@@ -2,6 +2,7 @@
 // (EngineOptions::stream_reserve, --ctx auto), as they are uploaded on the first image or clip. The server's and
 // vision_testz's.
 #pragma once
+#include "vision_gemma4.h"
 #include "vision_glimmer.h"
 #include "vision_inkling2.h"
 #include "vision_qwen3vl.h"
@@ -19,5 +20,9 @@ inline size_t encoder_gpu_bytes(const std::string& arch, const GgufFile& g, int 
     b += VisionInkling2::gpu_bytes(g, img_max > 0 ? img_max : 2048);
   if (arch == "muse-glimmer" && VisionGlimmer::usable(g))
     b += VisionGlimmer::gpu_bytes(g, img_max > 0 ? img_max : 1024);
+  if (arch == "gemma4" && VisionGemma4::usable(g))
+    b += VisionGemma4::gpu_bytes(g, img_max > 0 ? img_max : 1120);
+  if (arch == "gemma4" && VisionGemma4U::usable(g))
+    b += VisionGemma4U::gpu_bytes(g, img_max > 0 ? img_max : 2048);
   return b ? b + ((size_t)64 << 20) : 0;  // (+ kernels and slack)
 }

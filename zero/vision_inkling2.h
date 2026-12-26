@@ -144,6 +144,7 @@ class VisionInkling2 : public ImageGridEncoder {
   // the GPU kind's default for the XMX forms (products and attention) holds here as for Qwen's encoders: the same
   // kernels, heads of 64 (vision_testz --compare measures it against today's forms on a card with XMX)
   bool kind_xmx() const override { return true; }
+  bool rows128() const override { return true; }
   bool loaded_ = false;
   float mean_[3] = {0.5f, 0.5f, 0.5f}, std_[3] = {0.5f, 0.5f, 0.5f};
   FW patch_w_, mm1_, mm2_;

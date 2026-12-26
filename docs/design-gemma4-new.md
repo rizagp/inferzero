@@ -114,6 +114,21 @@ and a one-row product waits for memory, not for arithmetic. The file is found ne
 `--mtp-model`; one that does not fit is said in one line and the model runs without it. Counted from the code: 53 to
 61 launches a draft. Two drafts a step (three on the 26B), as before; to be measured again.
 
+**Images** (step 11's first part, branch `feat/gemma4-images`, untested on a GPU): the two encoders of
+`zero/vision_gemma4.h` on the shared encoder. The ViT of the 26B, 31B, E2B and E4B is a layer the shared code describes
+(`Encoder::Desc::sandwich`: a norm on both sides of each block, a gated FFN, the small models' clamp ranges): q, k and v
+one product, gate and up one, and a block's output norm in one launch with the next block's input norm. That is 9
+launches a layer (10 with clamp ranges; a product on XMX or in H8 adds one that packs its rows), against 15 to 17 in
+the old code. The 12B's has no layers and now runs on the GPU too, 8 launches a picture; it was on the CPU. In the text model an image's rows see each other in the
+sliding-window layers (not on E2B and E4B), so such a picture goes in as one pass (`forward_embd`, `joined`) through
+`attn_q8`, or the shared float attention in precise mode. `tools/gemma4v_ref.cpp` is the f32 reference of both.
+
+**The encoders' products in H8 wide** (`ARC_VIT_H8`, `zero/gemm/strategies/enc_h8.h`): a third form beside the f16 one
+and its DPAS form, for the layers of every image encoder, not Gemma's alone. The weights are rotated and rounded to int8
+as they load, the rows as they come, and the product runs on the text model's wide tile: 16 lanes, or 8 with DPASW on
+Alchemist, after the same start check, whatever the text model itself runs on. One pass, so its KL decides; off until
+measured.
+
 On Alchemist every XMX product takes the split form (DPASW, only on cards with fused EU pairs), the B-series the
 16-lane wide tile: the dense products through `gemm_xw8.cl`, the experts and the attention through the shared kernels as
 those get it, never through a kernel of Gemma's own. DPASW gave wrong results on an A770 in two kernels in November
