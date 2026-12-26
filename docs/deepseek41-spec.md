@@ -35,7 +35,7 @@ tokenize differently there; inferzero follows the reference tokenizer and llama.
 | Test model | What it covers | KL against f32 (mean over the positions) |
 |---|---|---|
 | tiny, `--nu 16` (10 layers, 8 heads, window 16, top-k 8, 16 experts all used) | every layer role, window wrap, top-k, the candidate pool, Engram | 100 tokens 0.0030 prompt / 0.0032 token by token; 300 tokens 0.0037 / 0.0037 |
-| tiny, `--nu 16 --heads 16` | the 16-head prompt attention (`ds_attn_gh`) | 300 tokens 0.0031 |
+| tiny, `--nu 16 --heads 16` | the 16-head prompt attention (`attn_fa_gh -DFA_SETS`) | 300 tokens 0.0031 |
 | tiny (4 of 16 experts) | the routing | 0.003-0.05: expert near-ties flip under int8 rounding (traced layer by layer) |
 | `--real` (4 layers at the real widths: 5120, 64 heads, top-k 512, a 2048-block pool, 32 indexer heads, 384 experts) | kernel and buffer limits at the real sizes | median 0.001 at every depth over 1,200 positions; mean 0.05 from a random router's expert ties |
 
@@ -61,13 +61,8 @@ Switches (all default on; each one's off value restores the earlier kernel):
 | Switch | What it turns off |
 |---|---|
 | `ARC_DS_KV32=1` | f16 key caches (window ring, compressed rows, index keys): f32 |
-| `ARC_DS_MIX1=1` | the hyper-connection mixes over 16 work-groups a token: one work-group |
 | `ARC_DS_ATTN1=1` | the split attention of 1-8 rows and the 16-head prompt attention: one sub-group per (row, head) |
-| `ARC_DS_ATTN_GH=0` | the 16-head prompt attention only |
-| `ARC_FA_SETS=0` | the shared float attention for prompt chunks (`attn_fa_gh -DFA_SETS`) and the shared ring store: `ds_attn_gh`, `ds_ring_store`, the same bits |
-| `ARC_DS_STREAMS=0` | the shared stream kernels (`stream_read`, `stream_write -DSTREAM_W=4`): `ds_collapse`, `ds_expand`, the same bits |
 | `ARC_DS_IX1=1` | the lane-per-row indexer scores: one work-item per score |
-| `ARC_DS_FOLD=0` | the folded launches of a layer, 24 for 35 with one token (`docs/design-ds41-shared.md`) |
 
 New forms, off until their KL and speed are measured on GPUs (`docs/design-ds41-shared.md`):
 

@@ -380,7 +380,7 @@ int main(int argc, char** argv) {
     };
     if (a == "--seed") seed = strtoull(next(), nullptr, 10);
     else if (a == "--real") real = true;
-    else if (a == "--heads") heads = atoi(next());  // (q heads; 16 or more for the 16-head prompt attention, ds_attn_gh)
+    else if (a == "--heads") heads = atoi(next());  // (q heads; 16 or more for the 16-head prompt form, float_sets)
     else if (a == "--nu") nu = atoi(next());  // (experts per token; --nu 16 = every expert, no selection to flip on near-ties)
     else if (a == "--unsloth") uns = true;
     else if (a == "--q5_1-down") q51 = true;

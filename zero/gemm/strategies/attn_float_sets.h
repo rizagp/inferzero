@@ -18,14 +18,14 @@ struct FloatSets {
   int groups = 1;              // the output [groups][Mp][heads of a group][hd]
 };
 
-// ARC_FA_SETS=0: the model's own kernels; 1 (the default): prompt chunks here, the same bits; 2: up to 8 rows too, by
+// ARC_FA_SETS=1 (the default): prompt chunks here, up to 8 rows by the model's own kernels; 2: those too, by
 // the split form (attn_fa_g -DFA_SPLIT, attn_fa_gc), and any head count: the sums in another order, KL-checked
 static int fa_sets_env() {
-  static const int e = getenv("ARC_FA_SETS") ? std::clamp(atoi(getenv("ARC_FA_SETS")), 0, 2) : 1;
+  static const int e = getenv("ARC_FA_SETS") ? std::clamp(atoi(getenv("ARC_FA_SETS")), 1, 2) : 1;
   return e;
 }
 bool float_sets_ok(const gemm::FloatAttn& a, int T) const {
-  if (!fa_sets_env() || (fa_sets_env() < 2 && (T <= 8 || a.nh % 16))) return false;
+  if (fa_sets_env() < 2 && (T <= 8 || a.nh % 16)) return false;
   return gemm::plan_float_attn_sets(a, T, gemm::FloatAttnEnv{}, {T <= 8 ? 1 : 0, false}).form != gemm::FloatForm::Plain;
 }
 cl_mem fa_set_part_ = nullptr;  // (the split form's partials: [8][heads][kSetSplits][hd + 2])

@@ -30,7 +30,7 @@ On top: an index layer 5 (`ix_proj`, `ix_q_b`, the queries' RoPE, scores, top-k)
 **The floor** (design-shared-gemm.md 3.7) is 10 launches a plain layer with the MoE's 3, so 7 for this part: the mix
 product, q_a + kv, q_b, the attention, the output groups, out_b, the FFN's mix product.
 
-**After step 4** (`ARC_DS_FOLD`, bit for bit): 24 launches with one token, 26 for a chunk.
+**After step 4** (bit for bit): 24 launches with one token, 26 for a chunk.
 
 | Fold | One token | A chunk |
 |---|---|---|
@@ -84,7 +84,8 @@ but not equal. So it is a new form behind a switch, checked by KL.
 3. New forms, off until measured: 1-8 rows on the shared split form, int8 key rows, the chunk's mix product on the f32
    strategy.
 4. Fewer launches, bit for bit.
-5. The replaced kernels deleted, after the GPU runs.
+5. The replaced kernels deleted, after the GPU runs: `ds_attn_gh`, `ds_ring_store`, `ds_collapse`, `ds_expand`,
+   `ds_mix`. `ds_attn_split`, `ds_attn_comb` and `ds_attn` stay until `ARC_FA_SETS=2` has its KL.
 
 What was checked without a GPU: the old and the new kernels of steps 2 and 4 in an emulation of their work-groups and
 sub-groups on the CPU, equal bit for bit; step 3's attention forms there within 5e-7 of f64. The compiler may fuse a

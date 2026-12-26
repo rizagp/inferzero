@@ -39,69 +39,12 @@
 #endif
 #define DS_MIX ((2 + DS_HC) * DS_HC)
 
-// The mixes of one site for each token: m = fn . x (24 rows of HC*E) * rsqrt(mean(x^2) + eps), then
-// pre = sigmoid(m * s0 + b) + 1e-6, post = 2 sigmoid(m * s1 + b), comb = Sinkhorn(m * s2 + b) (row softmax + eps,
-// a column step, then iters - 1 row / column steps). grid (256, T), local (256, 1).
-__kernel void ds_mix(__global const float* x, int HCD, __global const float* fn, __global const float* base,
-                     __global const float* scale, float eps, float hc_eps, int iters, __global float* mix) {
-  const int t = get_group_id(1), l = get_local_id(0);
-  __global const float* xr = x + (size_t)t * HCD;
-  float acc[DS_MIX];
-#pragma unroll
-  for (int j = 0; j < DS_MIX; ++j) acc[j] = 0.0f;
-  float ss = 0.0f;
-  for (int i = l; i < HCD; i += 256) {
-    const float v = xr[i];
-    ss += v * v;
-#pragma unroll
-    for (int j = 0; j < DS_MIX; ++j) acc[j] += fn[(size_t)j * HCD + i] * v;
-  }
-  __local float red[DS_MIX + 1];
-  ss = work_group_reduce_add(ss);
-#pragma unroll
-  for (int j = 0; j < DS_MIX; ++j) {
-    const float s = work_group_reduce_add(acc[j]);
-    if (l == 0) red[j] = s;
-  }
-  if (l != 0) return;
-  const float rs = rsqrt(ss / HCD + eps);
-  __global float* o = mix + (size_t)t * DS_MIX;
-  for (int j = 0; j < DS_HC; ++j) {
-    o[j] = 1.0f / (1.0f + exp(-(red[j] * rs * scale[0] + base[j]))) + 1e-6f;
-    o[DS_HC + j] = 2.0f / (1.0f + exp(-(red[DS_HC + j] * rs * scale[1] + base[DS_HC + j])));
-  }
-  float c[DS_HC * DS_HC];
-  for (int j = 0; j < DS_HC; ++j) {
-    float mx = -INFINITY;
-    for (int k = 0; k < DS_HC; ++k) {
-      const int q = 2 * DS_HC + j * DS_HC + k;
-      c[j * DS_HC + k] = red[q] * rs * scale[2] + base[q];
-      mx = fmax(mx, c[j * DS_HC + k]);
-    }
-    float z = 0.0f;
-    for (int k = 0; k < DS_HC; ++k) z += c[j * DS_HC + k] = exp(c[j * DS_HC + k] - mx);
-    for (int k = 0; k < DS_HC; ++k) c[j * DS_HC + k] = c[j * DS_HC + k] / z + hc_eps;
-  }
-  for (int it = 0; it < iters; ++it) {
-    if (it > 0)
-      for (int j = 0; j < DS_HC; ++j) {
-        float s = 0.0f;
-        for (int k = 0; k < DS_HC; ++k) s += c[j * DS_HC + k];
-        for (int k = 0; k < DS_HC; ++k) c[j * DS_HC + k] /= s + hc_eps;
-      }
-    for (int k = 0; k < DS_HC; ++k) {
-      float s = 0.0f;
-      for (int j = 0; j < DS_HC; ++j) s += c[j * DS_HC + k];
-      for (int j = 0; j < DS_HC; ++j) c[j * DS_HC + k] /= s + hc_eps;
-    }
-  }
-  for (int i = 0; i < DS_HC * DS_HC; ++i) o[2 * DS_HC + i] = c[i];
-}
-
-// ds_mix in two steps, so that a single token keeps the whole GPU busy (one work-group read the 2 MB of a site's
-// weights alone: 0.78 ms a site, ~2.5 GB/s): ds_mix_part, DS_MIXS work-groups per token, each the 24 sums and the sum of
-// squares over its slice of the HC * E inputs (strided by work-item, then a work-group sum), into part[t][s][25];
-// ds_mix_fin, one work-item per token: the slices' sums in order, then the same pre / post / Sinkhorn as ds_mix.
+// The mixes of one site for each token: m = fn . x (24 rows of HC*E) * rsqrt(mean(x^2) + eps), then the weights of
+// stream_mix_row (ops.cl). In two steps, so that a single token keeps the whole GPU busy (one work-group read the 2 MB
+// of a site's weights alone: 0.78 ms a site, ~2.5 GB/s): ds_mix_part, DS_MIXS work-groups per token, each the 24 sums
+// and the sum of squares over its slice of the HC * E inputs (strided by work-item, then a work-group sum), into
+// part[t][s][25]; ds_mix_fin (-DSTREAM_W=4), one work-item per token: the slices' sums in order, then the weights. Up
+// to 8 rows do that second step inside stream_write (-DSTREAM_MIXP).
 // grid (256 * DS_MIXS, T), local (256, 1); grid (T).
 #define DS_MIXS 16
 __kernel void ds_mix_part(__global const float* x, int HCD, __global const float* fn, __global float* part) {
@@ -127,6 +70,7 @@ __kernel void ds_mix_part(__global const float* x, int HCD, __global const float
   }
   if (l == 0) o[DS_MIX] = ss;
 }
+#ifdef STREAM_W
 __kernel void ds_mix_fin(__global const float* part, int HCD, int T, __global const float* base,
                          __global const float* scale, float eps, float hc_eps, int iters, __global float* mix) {
   const int t = get_global_id(0);
@@ -140,96 +84,11 @@ __kernel void ds_mix_fin(__global const float* part, int HCD, int T, __global co
     for (int j = 0; j < DS_MIX; ++j) red[j] += p[j];
     ss += p[DS_MIX];
   }
-  const float rs = rsqrt(ss / HCD + eps);
-  __global float* o = mix + (size_t)t * DS_MIX;
-  for (int j = 0; j < DS_HC; ++j) {
-    o[j] = 1.0f / (1.0f + exp(-(red[j] * rs * scale[0] + base[j]))) + 1e-6f;
-    o[DS_HC + j] = 2.0f / (1.0f + exp(-(red[DS_HC + j] * rs * scale[1] + base[DS_HC + j])));
-  }
-  float c[DS_HC * DS_HC];
-  for (int j = 0; j < DS_HC; ++j) {
-    float mx = -INFINITY;
-    for (int k = 0; k < DS_HC; ++k) {
-      const int q = 2 * DS_HC + j * DS_HC + k;
-      c[j * DS_HC + k] = red[q] * rs * scale[2] + base[q];
-      mx = fmax(mx, c[j * DS_HC + k]);
-    }
-    float z = 0.0f;
-    for (int k = 0; k < DS_HC; ++k) z += c[j * DS_HC + k] = exp(c[j * DS_HC + k] - mx);
-    for (int k = 0; k < DS_HC; ++k) c[j * DS_HC + k] = c[j * DS_HC + k] / z + hc_eps;
-  }
-  for (int it = 0; it < iters; ++it) {
-    if (it > 0)
-      for (int j = 0; j < DS_HC; ++j) {
-        float s = 0.0f;
-        for (int k = 0; k < DS_HC; ++k) s += c[j * DS_HC + k];
-        for (int k = 0; k < DS_HC; ++k) c[j * DS_HC + k] /= s + hc_eps;
-      }
-    for (int k = 0; k < DS_HC; ++k) {
-      float s = 0.0f;
-      for (int j = 0; j < DS_HC; ++j) s += c[j * DS_HC + k];
-      for (int j = 0; j < DS_HC; ++j) c[j * DS_HC + k] /= s + hc_eps;
-    }
-  }
-  for (int i = 0; i < DS_HC * DS_HC; ++i) o[2 * DS_HC + i] = c[i];
+  float o[DS_MIX];
+  stream_mix_row(red, rsqrt(ss / HCD + eps), base, scale, hc_eps, iters, o);
+  for (int j = 0; j < DS_MIX; ++j) mix[(size_t)t * DS_MIX + j] = o[j];
 }
-
-// A site's input: y = rmsnorm(sum_j pre[j] x[j]) * w for rows row_off + m (pre from mix row m, offset 0; first = 1:
-// stream 0 alone, layer 0's attention), as f32 into h[m] and quantized for the next GEMM (rmsnorm_quant's layout).
-// grid (256, M), local (256, 1); rows m >= M_valid as zeros.
-__attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void ds_collapse(__global const float* x, int row_off, __global const float* mix, int first, int E,
-                          __global const float* w, float eps, int M, int M_valid, __global char* aq,
-                          __global float* asc, __global ushort* absum, __global float* h, int act32) {
-  const int m = get_group_id(1);
-  const bool valid = m < M_valid;
-  __global const float* xr = x + (size_t)(m + row_off) * DS_HC * E;
-  __global float* hr = h + (size_t)m * E;
-  float pw[DS_HC];
-#pragma unroll
-  for (int j = 0; j < DS_HC; ++j) pw[j] = first ? (j == 0 ? 1.0f : 0.0f) : valid ? mix[(size_t)(m + row_off) * DS_MIX + j] : 0.0f;
-  float ss = 0.0f;
-  if (valid)
-    for (int i = get_local_id(0); i < E; i += get_local_size(0)) {
-      float y = 0.0f;
-#pragma unroll
-      for (int j = 0; j < DS_HC; ++j) y += pw[j] * xr[(size_t)j * E + i];
-      hr[i] = y;
-      ss += y * y;
-    }
-  ss = work_group_reduce_add(ss);
-  barrier(CLK_GLOBAL_MEM_FENCE);
-  const float r = rsqrt(ss / E + eps);
-  const int lane = get_sub_group_local_id();
-  for (int s = get_sub_group_id(); s < E / 256; s += get_num_sub_groups()) {
-    const int b = s * 256 + 16 * lane;
-    float v[16];
-#pragma unroll
-    for (int i = 0; i < 16; ++i) v[i] = valid ? hr[b + i] * r * w[b + i] : 0.0f;
-#pragma unroll
-    for (int i = 0; i < 16; ++i) hr[b + i] = v[i];
-    quant_store16(v, s, m, M, E, aq, asc, absum, act32);
-  }
-}
-
-// x[t][k] = post[k] f[t] + sum_j comb[j][k] x[t][j] (in place: one work-item owns element i of every stream).
-// grid (E, T).
-__kernel void ds_expand(__global float* x, __global const float* f, __global const float* mix, int E) {
-  const int i = get_global_id(0), t = get_global_id(1);
-  __global float* xr = x + (size_t)t * DS_HC * E + i;
-  __global const float* mx = mix + (size_t)t * DS_MIX;
-  float xs[DS_HC];
-#pragma unroll
-  for (int j = 0; j < DS_HC; ++j) xs[j] = xr[(size_t)j * E];
-  const float fv = f[(size_t)t * E + i];
-#pragma unroll
-  for (int k = 0; k < DS_HC; ++k) {
-    float a = mx[DS_HC + k] * fv;
-#pragma unroll
-    for (int j = 0; j < DS_HC; ++j) a += mx[2 * DS_HC + j * DS_HC + k] * xs[j];
-    xr[(size_t)k * E] = a;
-  }
-}
+#endif
 
 // A lane's per = K / 16 values of a row: those of the last R rotated as adjacent pairs by table row prow
 inline void ds_rope_lane(float* v, int per, int l, int K, __global const float2* tab, int R, int prow, float sign) {
@@ -684,123 +543,6 @@ __kernel void ds_attn_comb(__global const float* part, int S, __global const flo
   const int g = h / hpg;
   __global float* out = att + ((size_t)g * Mp + t) * (hpg * D) + (h % hpg) * D + l * 32;
   for (int i = 0; i < 32; ++i) out[i] = o[i];
-}
-
-// Prompt chunks: ds_attn's arithmetic arranged as Gemma's attn_fa_gh (ops_attn_g.cl), for 16 heads at once: a
-// work-group = one row x 16 heads, GH_FS sub-groups. Per step each sub-group takes a block of 16 keys of the row's
-// list (window then selected rows, ds_attn's order), lane = key: its score for the 16 heads (each head's query
-// broadcast from a block read), into local memory; then every sub-group runs the blocks' softmax updates in order for
-// the 16 heads and P.V (V = K) for its 512 / GH_FS dims. The sink starts each head's running max and lane 0's sum.
-// One sub-group per (row, head) re-read the keys for each head and paid a 16-lane reduction and an exp per key and
-// head (ds_attn: 0.23 TFLOPS at the real widths on the laptop). grid (16 * GH_FS, H / 16, T), local (16 * GH_FS, 1, 1).
-#define GH_FS 8
-#define GH_GD (512 / GH_FS / 16)  // output dims per lane and head (4)
-inline __global const DSKV_T* ds_keyrow(int i, int nw, int s0, int p, int pos, int W, __global const DSKV_T* kv,
-                                     __global const DSKV_T* ring, __global const DSKV_T* cc, __global const int* selr) {
-  const int D = 512;
-  if (i < nw) {
-    const int kk = s0 + i;
-    return kk >= pos ? kv + (size_t)(kk - pos) * D : ring + (size_t)(kk % W) * D;
-  }
-  return cc + (size_t)selr[i - nw] * D;
-}
-__attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void ds_attn_gh(__global const float* q, __global const DSKV_T* kv, __global const DSKV_T* ring, int W,
-                         __global const DSKV_T* cc, __global const int* sel, __global const int* nsel, int use_sel,
-                         int ldsel, __global const float* sinks, __global const float2* tab, int R, int poff, int pos,
-                         int H, int hpg, int Mp, __global float* att) {
-  __local float sc[GH_FS][16][16];  // [block of the step][head][key]
-  const int lane = get_sub_group_local_id(), sgi = get_sub_group_id(), hg = get_group_id(1), t = get_group_id(2);
-  const int D = 512, p = pos + t, s0 = max(0, p - W + 1), nw = p - s0 + 1;
-  const int n = nw + (use_sel ? nsel[t] : 0), nb = (n + 15) / 16;
-  __global const int* selr = sel + (size_t)t * ldsel;
-  __global const float* qb = q + ((size_t)t * H + hg * 16) * D;
-  const float scale = rsqrt((float)D);
-  float mx[16], lp[16];
-  float4 o[16];
-#pragma unroll
-  for (int h = 0; h < 16; ++h) {
-    mx[h] = sinks[hg * 16 + h];
-    lp[h] = lane == 0 ? 1.0f : 0.0f;  // (the sink's exp(sink - mx) = 1, scaled with the rest from here on)
-    o[h] = 0.0f;
-  }
-  for (int bs = 0; bs < nb; bs += GH_FS) {
-    {  // scores of block bs + sgi, lane = key
-      const int b = bs + sgi, i = b * 16 + lane;
-      const bool valid = b < nb && i < n;
-      __global const DSKV_T* kr = valid ? ds_keyrow(i, nw, s0, p, pos, W, kv, ring, cc, selr) : kv;
-      float s[16];
-#pragma unroll
-      for (int h = 0; h < 16; ++h) s[h] = 0.0f;
-      if (b < nb)
-        for (int c = 0; c < D / 16; ++c) {
-          const float16 kk = valid ? DSKV_LD16(kr, c) : (float16)0.0f;
-#pragma unroll
-          for (int h = 0; h < 16; ++h) {
-            const float qc = as_float(intel_sub_group_block_read((__global const uint*)(qb + (size_t)h * D + 16 * c)));
-            float a = s[h];
-            a = fma(BC16(qc, 0), kk.s0, a);  a = fma(BC16(qc, 1), kk.s1, a);
-            a = fma(BC16(qc, 2), kk.s2, a);  a = fma(BC16(qc, 3), kk.s3, a);
-            a = fma(BC16(qc, 4), kk.s4, a);  a = fma(BC16(qc, 5), kk.s5, a);
-            a = fma(BC16(qc, 6), kk.s6, a);  a = fma(BC16(qc, 7), kk.s7, a);
-            a = fma(BC16(qc, 8), kk.s8, a);  a = fma(BC16(qc, 9), kk.s9, a);
-            a = fma(BC16(qc, 10), kk.sa, a); a = fma(BC16(qc, 11), kk.sb, a);
-            a = fma(BC16(qc, 12), kk.sc, a); a = fma(BC16(qc, 13), kk.sd, a);
-            a = fma(BC16(qc, 14), kk.se, a); a = fma(BC16(qc, 15), kk.sf, a);
-            s[h] = a;
-          }
-        }
-#pragma unroll
-      for (int h = 0; h < 16; ++h) sc[sgi][h][lane] = valid ? s[h] * scale : -INFINITY;
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    for (int ib = 0; ib < GH_FS && bs + ib < nb; ++ib) {
-      const int b = bs + ib;
-      const bool valid = b * 16 + lane < n;
-      float pr[16];
-#pragma unroll
-      for (int h = 0; h < 16; ++h) {
-        const float sv = sc[ib][h][lane];
-        const float mn = fmax(mx[h], sub_group_reduce_max(sv));  // (mx starts at the sink: always finite)
-        const float corr = exp(mx[h] - mn);
-        pr[h] = valid ? exp(sv - mn) : 0.0f;
-        lp[h] = lp[h] * corr + pr[h];
-        o[h] *= corr;
-        mx[h] = mn;
-      }
-      for (int j = 0; j < 16; ++j) {
-        const int i = b * 16 + j;
-        if (i >= n) break;  // (the same for every lane)
-        const float4 vv = DSKV_LD4(ds_keyrow(i, nw, s0, p, pos, W, kv, ring, cc, selr) + sgi * (D / GH_FS), lane);
-#pragma unroll
-        for (int h = 0; h < 16; ++h) o[h] = fma((float4)sub_group_broadcast(pr[h], j), vv, o[h]);
-      }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-  }
-  const int r0 = D - R, e0 = sgi * (D / GH_FS) + GH_GD * lane;  // (this lane's 4 dims)
-#pragma unroll
-  for (int h = 0; h < 16; ++h) {
-    const float L = sub_group_reduce_add(lp[h]);
-    float4 v = o[h] / L;
-    if (e0 >= r0) {  // (the inverse RoPE of the rotated dims: pairs (e0, e0+1), (e0+2, e0+3))
-      const float2 c0 = tab[(size_t)(t + poff) * (R / 2) + (e0 - r0) / 2], c1 = tab[(size_t)(t + poff) * (R / 2) + (e0 - r0) / 2 + 1];
-      const float a0 = v.s0, b0 = v.s1, a1 = v.s2, b1 = v.s3;
-      v.s0 = a0 * c0.x + b0 * c0.y;
-      v.s1 = -a0 * c0.y + b0 * c0.x;
-      v.s2 = a1 * c1.x + b1 * c1.y;
-      v.s3 = -a1 * c1.y + b1 * c1.x;
-    }
-    const int hh = hg * 16 + h, g = hh / hpg;
-    vstore4(v, 0, att + ((size_t)g * Mp + t) * (hpg * D) + (hh % hpg) * D + e0);
-  }
-}
-
-// The window ring after a chunk: positions max(pos, pos + T - W) .. pos + T - 1 into slots p % W. grid (D, n).
-__kernel void ds_ring_store(__global const DSKV_T* kv, __global DSKV_T* ring, int W, int D, int pos, int T) {
-  const int d = get_global_id(0), q = get_global_id(1);
-  const int p = max(pos, pos + T - W) + q;
-  ring[(size_t)(p % W) * D + d] = kv[(size_t)(p - pos) * D + d];
 }
 
 // Engram on the streams of row t: per stream s, g = sigmoid(signed sqrt(sum_d x[s][d] k[s][d] gate[s][d] *
