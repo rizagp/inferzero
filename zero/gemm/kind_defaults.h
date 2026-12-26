@@ -290,9 +290,6 @@ struct KindEntry {
   //  VitAttnIn::kind_xmx, as above. The B-series since 2026-12-18: with the products a B60 727 -> 260 ms (#121),
   //  a B580 640 -> 226 (#123), KL at most 0.0007; slower on 8 lanes, the 140T and the A770)
   bool vit_attn_xmx = false;
-  // (the float attention's prompt chunks on XMX, attn_fx16.cl: strategies/attn_float.h, ARC_FA_XMX; KL-checked, not
-  //  bit for bit. Off on every kind until measured)
-  bool fa_xmx = false;
   // (the lean expert tile on 16-lane XMX, zero/gemm/strategies/expert.h moe_lean_form, ARC_MOE_LEAN; the same bits as
   //  today's tile, the start check its guard. The B-series since 2026-12-18: a Pro B70, Qwen4 fast pp4096 3,863 ->
   //  4,163 tok/s (+7.7 %, #122); a B580's kit 1.13-1.54x a matrix (#123))
@@ -310,6 +307,9 @@ struct KindEntry {
   //  ARC_MOE_LEAN=0 +0.8 % / +1.9 % (WitcherWanderer, #122), ~0 on another B70 and a B60 (#122, #121); its layouts
   //  100 / 101 keep the lean tile: Inkling GSQ IQ3_S on a B60 +5.5 % / +5.3 % with it (#121))
   bool moe_lean_q8 = false;
+  // (the float attention's prompt chunks on XMX, attn_fx16.cl: strategies/attn_float.h, ARC_FA_XMX; KL-checked, not
+  //  bit for bit. Off on every kind until measured)
+  bool fa_xmx = false;
 };
 
 // (one row a kind, in Kind's order)
