@@ -15,6 +15,9 @@
 #   OVER    above the row: a launch was added. The test fails (exit 1)
 #   UNDER   below the row: a gain. The row is to be lowered in the same commit (the test passes and says so)
 #   ok      equal
+# A token's launches and host time move with the experts its run had to read (Flash Next on a B580: 1,120 launches with
+# 2,788 misses, 1,142 with 3,749), so they are checked on a run without misses only: the first such of the token runs;
+# with misses in all of them the count is printed as not checked.
 # -Models takes paths or bare file names; a bare name is looked up in the Hugging Face cache, and a name found in
 # neither stops the test with "model not found".
 # A model whose file is not in the Hugging Face cache, or that has no row for this card, is said and skipped (its
@@ -81,7 +84,8 @@ foreach ($l in (Get-Content $Budget -Encoding UTF8)) {
     continue
   }
   if ($c.Count -lt 7) { throw "launch_budget.txt: a row with fewer than 7 columns: $l" }
-  $rows += [pscustomobject]@{ model = $c[0]; card = $c[1]; tok = [int]$c[2]; floor = $c[3]; chunk = [int]$c[4]; ways = $c[6]
+  $rows += [pscustomobject]@{ model = $c[0]; card = $c[1]; tok = [int](Get-Col $c 2)
+                              floor = $c[3]; chunk = [int]$c[4]; ways = $c[6]
                               abtok = (Get-Col $c 7); abchunk = (Get-Col $c 8); hostus = (Get-Col $c 9) }
 }
 foreach ($k in $Feature) {
@@ -119,6 +123,11 @@ function Get-HostUs([string]$o) {
                           [double]::Parse($matches[2], [Globalization.CultureInfo]::InvariantCulture)) * 1000)
   }
   return -1
+}
+# a run's expert-cache misses in generation (no such line, no expert cache: 0)
+function Get-Misses([string]$o) {
+  if ($o -match 'experts: generation \d+ hits / (\d+) misses') { return [long]$matches[1] }
+  return 0
 }
 # the card a run's output names, "NAME 0xID"; "" if none
 # (the platform's name has parentheses of its own, "Intel(R) OpenCL Graphics": the device's follow its closing quote)
@@ -206,12 +215,25 @@ try {
     # (the host time: the lowest of -HostRuns token runs; the first above is one of them. Each other run's launches a
     #  token must be the first's)
     $hostAll = @($hostus)
+    $miss = Get-Misses $o1
     $env:ARC_LAUNCH_STATS = "1"
     for ($k = 2; $k -le $HostRuns -and $c1 -eq 0; $k++) {
       $ok = Invoke-Runz @($m, "--bench-pp", "512", "--n", "32")
       if ($script:code -ne 0) { $c1 = $script:code; break }
       $tk = if ($ok -match 'launches: (\d+) per token') { [int]$matches[1] } else { -1 }
-      if ($tk -ne $tok) { Write-Host "ERROR    $name : host run $k gave $tk launches a token, the first $tok"; $errors++ }
+      $ms = Get-Misses $ok
+      if ($ms -gt 0 -and $miss -eq 0) { continue }  # (a run with misses beside one without: left out)
+      if ($ms -eq 0 -and $miss -gt 0) {  # (the first run without misses: the token run from here on)
+        $tok = $tk
+        $miss = 0
+        $hostus = Get-HostUs $ok
+        $hostAll = @($hostus)
+        continue
+      }
+      if ($miss -eq 0 -and $tk -ne $tok) {
+        Write-Host "ERROR    $name : host run $k gave $tk launches a token, the first $tok"
+        $errors++
+      }
       $h = Get-HostUs $ok
       $hostAll += $h
       if ($h -ge 0 -and ($hostus -lt 0 -or $h -lt $hostus)) { $hostus = $h }
@@ -230,10 +252,19 @@ try {
     }
     $checked++
     foreach ($p in @(@{ what = "a token"; now = $tok; row = $r.tok }, @{ what = "a 512 chunk"; now = $chunk; row = $r.chunk })) {
+      if ($p.what -eq "a token" -and $miss -gt 0) {
+        Write-Host "-        $name : $tok launches a token, not checked ($miss expert misses)"
+        continue
+      }
+      if ($p.row -lt 0) { Write-Host "-        $name : $($p.now) launches $($p.what) (no row)"; continue }
       $st = if ($p.now -gt $p.row) { "OVER" } elseif ($p.now -lt $p.row) { "UNDER" } else { "ok" }
       if ($st -eq "OVER") { $over++ }
       if ($st -eq "UNDER") { $under++ }
-      $gap = if ($p.what -eq "a token" -and $r.floor -match '^\d+$') { ", floor $($r.floor) ($([math]::Round($p.now / [double]$r.floor, 1))x; ways $($r.ways))" } else { "" }
+      $gap = ""
+      if ($p.what -eq "a token" -and $r.floor -match '^\d+$') {  # (as the .sh prints it, "2.0x")
+        $x = ($p.now / [double]$r.floor).ToString("0.0", [Globalization.CultureInfo]::InvariantCulture)
+        $gap = ", floor $($r.floor) (${x}x; ways $($r.ways))"
+      }
       Write-Host ("{0,-8} {1} : {2} launches {3}, row {4}{5}" -f $st, $name, $p.now, $p.what, $p.row, $gap)
     }
     # the activation bytes: exact, where the row has them (a row without them: the measured values printed, to add)
@@ -246,7 +277,8 @@ try {
       Write-Host ("{0,-8} {1} : {2} activation bytes {3}, row {4}" -f $st, $name, $p.now, $p.what, $p.row)
     }
     # the host's time a token: measured, OVER only past the tolerance
-    if ($r.hostus -lt 0) { Write-Host ("-        {0} : host {1} us a token (no row)" -f $name, $hostus) }
+    if ($miss -gt 0) { Write-Host "-        $name : host $hostus us a token, not checked ($miss expert misses)" }
+    elseif ($r.hostus -lt 0) { Write-Host ("-        {0} : host {1} us a token (no row)" -f $name, $hostus) }
     elseif ($hostus -lt 0) { Write-Host "ERROR    $name : no host time printed"; $errors++ }
     else {
       $st = if ($hostus -gt $r.hostus * $hostTol) { "OVER" } else { "ok" }
@@ -320,6 +352,11 @@ try {
       continue
     }
     $card = $c
+    $miss = Get-Misses $o
+    if ($r.line -ceq "token" -and $miss -gt 0) {
+      Write-Host "-        $label : $now launches, not checked ($miss expert misses)"
+      continue
+    }
     $row = $frows[($r.key, $r.model, $card, $r.mode) -join "`t"]
     if (-not $row) {
       Write-Host "skipped  $label : no row for this card ($card); measured $now launches"

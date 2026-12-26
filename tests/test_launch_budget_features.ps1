@@ -35,19 +35,24 @@ $run = @(
   "nocard$t<M>$t-${t}a$t-$t-${t}runz {m} nocard", "mode$t<M>${t}fast${t}mode$t-$t-${t}runz {m} vars",
   "vars$t<M>$t-${t}vars$t-${t}LBF_VAR=7${t}runz {m} vars", "side$t<M>$t-${t}a$t-$t-${t}runz {m} {f:side.gguf} side",
   "noside$t<M>$t-${t}a$t-$t-${t}runz {m} {f:absent.gguf}", "noprog$t<M>$t-${t}a$t-$t-${t}absentz {m}",
-  "nomodel${t}absent-model.gguf$t-${t}a$t-$t-${t}runz {m} plain", "wav$t<M>$t-${t}wav$t-$t-${t}runz {wav} {dir} {tmp}/x"
+  "nomodel${t}absent-model.gguf$t-${t}a$t-$t-${t}runz {m} plain",
+  "wav$t<M>$t-${t}wav$t-$t-${t}runz {wav} {dir} {tmp}/x",
+  "tokmiss$t<M>$t-${t}token$t-$t-${t}runz {m} missing", "tokhit$t<M>$t-${t}token$t-$t-${t}runz {m} hits",
+  "othermiss$t<M>$t-${t}c$t-$t-${t}runz {m} missing"
 ) | ForEach-Object { "@run$t" + $_.Replace("<M>", "tiny.gguf") }
 $row = @("over$t<M>$t<C>$t-${t}11", "under$t<M>$t<C>$t-${t}21", "same$t<M>$t<C>$t-${t}30", "noline$t<M>$t<C>$t-${t}1",
          "fails$t<M>$t<C>$t-${t}1", "nocard$t<M>$t<C>$t-${t}1", "mode$t<M>$t<C>${t}fast${t}100",
          "mode$t<M>$t<C>$t-${t}5",
          "vars$t<M>$t<C>$t-${t}207", "side$t<M>$t<C>$t-${t}12", "wav$t<M>$t<C>$t-${t}960044",
+         "tokmiss$t<M>$t<C>$t-${t}50", "tokhit$t<M>$t<C>$t-${t}50", "othermiss$t<M>$t<C>$t-${t}30",
          "norow$t<M>${t}Another card 0x1$t-${t}12") | ForEach-Object {
   "@row$t" + $_.Replace("<M>", "tiny.gguf").Replace("<C>", $card)
 }
 # (a row of the model's own two runs: read as before, beside the features)
 $base = "tiny.gguf$t$card${t}40${t}20${t}9$t-${t}1 2"
 $budget = Join-Path $work "tests\launch_budget.txt"
-Write-Text $budget ("# a comment`n" + ((@($base) + $run + $row) -join "`n") + "`n")
+$full = "# a comment`n" + ((@($base) + $run + $row) -join "`n") + "`n"
+Write-Text $budget $full
 foreach ($x in "ps1", "sh") { Copy-Item (Join-Path $tests "test_launch_budget.$x") (Join-Path $work "tests") }
 Write-Text (Join-Path $models "tiny.gguf") "x"
 Write-Text (Join-Path $models "side.gguf") "x"
@@ -61,12 +66,21 @@ if ($last -ne "nocard") { "inferzero: $card" }
 if ($last -like "*side.gguf*" -and -not (Test-Path $last)) { exit 9 }
 if ($last -eq "--prof") { "  k  1.0 ms  5.0%  (9 launches)" }
 if ($last -eq "32") {
-  "launches: 40 per token, host waits 1.0; host 0.10 ms appending + 0.10 ms setting arguments per token (1 us)"
+  $mf = Join-Path (Split-Path $PSScriptRoot -Parent) "misses"
+  $left = if (Test-Path $mf) { [int][IO.File]::ReadAllText($mf) } else { 0 }
+  if ($left -gt 0) {
+    [IO.File]::WriteAllText($mf, "$($left - 1)")
+    "experts: generation 90 hits / 7 misses (92.8 % hit) | x"
+  }
+  $n = if ($left -gt 0) { 44 } else { 40 }
+  "launches: $n per token, host waits 1.0; host 0.10 ms appending + 0.10 ms setting arguments per token (1 us)"
 }
 if ($last -eq "vars") {
   "launches, mode: $(100 + [int]$env:ARC_FN_PRECISE) (x)"
   "launches, vars: $(200 + [int]$env:LBF_VAR) (x)"
 }
+if ($last -eq "missing") { "launches, token: 55 (x)", "experts: generation 90 hits / 7 misses (92.8 % hit) | x" }
+if ($last -eq "hits") { "launches, token: 50 (x)", "experts: generation 97 hits / 0 misses (100.0 % hit) | x" }
 if ($last -like "*/x") { "launches, wav: $((Get-Item $a[$a.Count - 3]).Length) (x)" }
 "launches, a: 12 (x)"
 "launches, b: 20 (x)"
@@ -81,9 +95,17 @@ card='kernels compiled by OpenCL platform "Intel(R) OpenCL Graphics" (Intel(R) A
 [ "$last" = nocard ] || echo "inferzero: $card" >&2
 case "$last" in
   --prof) echo "  k  1.0 ms  5.0%  (9 launches)" ;;
-  32) echo "launches: 40 per token, host waits 1.0; host 0.10 ms appending + 0.10 ms setting arguments per token" ;;
+  32) left=$(cat misses 2> /dev/null || echo 0) n=40  # (it starts in the checkout's root)
+      if [ "$left" -gt 0 ]; then
+        printf '%s' $((left - 1)) > misses
+        n=44
+        echo 'experts: generation 90 hits / 7 misses (92.8 % hit) | x'
+      fi
+      echo "launches: $n per token, host waits 1.0; host 0.10 ms appending + 0.10 ms setting arguments per token" ;;
   vars) echo "launches, mode: $((100 + ${ARC_FN_PRECISE:-0})) (x)"
         echo "launches, vars: $((200 + ${LBF_VAR:-0})) (x)" ;;
+  missing) printf 'launches, token: 55 (x)\nexperts: generation 90 hits / 7 misses (92.8 %% hit) | x\n' ;;
+  hits) printf 'launches, token: 50 (x)\nexperts: generation 97 hits / 0 misses (100.0 %% hit) | x\n' ;;
   */x) echo "launches, wav: $(wc -c < "$1" | tr -d ' ') (x)" ;;
 esac
 printf 'launches, a: 12 (x)\nlaunches, b: 20 (x)\nlaunches, c: 30 (x)\n'
@@ -132,6 +154,9 @@ $lines = @{
   noprog = "skipped  $n [noprog] : no bin/absentz: build it"
   nomodel = "skipped  absent-model.gguf [nomodel] : model not found"
   wav = "ok       $n [wav] : 960044 launches, row 960044"
+  tokmiss = "-        $n [tokmiss] : 55 launches, not checked (7 expert misses)"
+  tokhit = "ok       $n [tokhit] : 50 launches, row 50"
+  othermiss = "ok       $n [othermiss] : 30 launches, row 30"
 }
 $sum = { param($m, $f, $o, $u, $e)
   "launch_budget: $m model(s) and $f feature(s) checked, $o over, $u under, $e errors" }
@@ -148,6 +173,8 @@ $cases = @(
   @{ f = "fails,nocard"; want = @($lines.fails, $lines.nocard, (& $sum 0 0 0 0 2), "exit 1") },
   @{ f = "noside,noprog,nomodel,same"
      want = @($lines.same, $lines.noside, $lines.noprog, $lines.nomodel, (& $sum 0 1 0 0 0), "exit 0") },
+  @{ f = "tokmiss,tokhit,othermiss"
+     want = @($lines.tokmiss, $lines.tokhit, $lines.othermiss, (& $sum 0 2 0 0 0), "exit 0") },
   @{ f = "base"; want = @((& $sum 1 0 0 0 0), "exit 0") },
   # (no option: the model's own two runs, then every feature with a row; the card known by then, so norow does not run)
   @{ f = ""; want = @($lines.over, $lines.under, $lines.same,
@@ -157,7 +184,8 @@ $cases = @(
                       "skipped  $n [noprog] : no row for this card ($ctl), not run; -Feature noprog measures it",
                       ("skipped  absent-model.gguf [nomodel] : no row for this card ($ctl), not run; " +
                        "-Feature nomodel measures it"),
-                      $lines.wav, $lower, (& $sum 1 7 1 1 3), "exit 1") }
+                      $lines.wav, $lines.tokmiss, $lines.tokhit, $lines.othermiss, $lower,
+                      (& $sum 1 9 1 1 3), "exit 1") }
 )
 $bad = 0
 $saved = @{ USERPROFILE = $env:USERPROFILE; HOME = $env:HOME; INFERZERO_MODELS = $env:INFERZERO_MODELS }
@@ -176,6 +204,34 @@ try {
       }
     }
   }
+  # the model's own runs: misses in the first one, in every one, then a row of "-" (the file `misses`: how many token
+  # runs from now on have them, each at 44 launches)
+  $mf = Join-Path $work "misses"
+  $baseWant = @(
+    @{ n = 1; row = "40"; want = @("ok       $n : 40 launches a token, row 40, floor 20 (2.0x; ways 1 2)", 0) },
+    @{ n = 9; row = "40"; want = @("-        $n : 44 launches a token, not checked (7 expert misses)", 0) },
+    @{ n = 0; row = "-"; want = @("-        $n : 40 launches a token (no row)", 0) }
+  )
+  foreach ($c in $baseWant) {
+    foreach ($w in "ps1", "sh") {
+      Write-Text $budget ("tiny.gguf$t$card$t$($c.row)${t}20${t}9$t-${t}1 2`n")
+      Write-Text $mf "$($c.n)"
+      $eap = $ErrorActionPreference
+      $ErrorActionPreference = "Continue"
+      $s = Join-Path $work "tests\test_launch_budget.$w"
+      $o = if ($w -eq "ps1") { & $ps -NoProfile -ExecutionPolicy Bypass -File $s -HostRuns 3 2>&1 | Out-String }
+           else { & $bash $s.Replace("\", "/") --host-runs 3 2>&1 | Out-String }
+      $code = $LASTEXITCODE
+      $ErrorActionPreference = $eap
+      $got = @($o -split "`r?`n" | Where-Object { $_ -match 'launches a token|^ERROR' }) -join "`n"
+      if ($got -cne $c.want[0] -or $code -ne $c.want[1]) {
+        $bad++
+        Write-Host "FAIL test_launch_budget.$w, token runs with misses $($c.n), row $($c.row): exit $code`n$got"
+      }
+    }
+  }
+  Remove-Item $mf
+  Write-Text $budget $full
   # --write: a feature's row replaced, a new one added, the other lines as they were
   $before = @([IO.File]::ReadAllLines($budget))
   [void](Invoke-Budget "sh" "over,norow" "write")
@@ -190,5 +246,5 @@ try {
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 if ($bad) { Write-Host "test_launch_budget_features: $bad FAILED"; exit 1 }
-Write-Host "test_launch_budget_features: $($cases.Count) cases, both scripts, and --write: OK"
+Write-Host "test_launch_budget_features: $($cases.Count) cases, both scripts, the misses and --write: OK"
 exit 0

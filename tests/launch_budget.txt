@@ -111,6 +111,9 @@ Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0x
 # {wav} 30 s of silence, {tmp} a temporary folder. One model a feature where the code is shared; a model with a path of
 # its own gets @run lines of its own. The rows come from test_launch_budget.sh --write, never by hand; a feature with no
 # @row for a card is said and skipped there.
+# A token's launches (a model's row, a feature's "token" line) are checked on a run whose generation had no expert
+# misses: the count moves with them (Flash Next on a B580: 1,120 with 2,788 misses, 1,142 with 3,749). A "-" in a
+# model's row: no run without misses there yet.
 # The floors are 3.7's table summed, "-" where it has none:
 #   a picture      27 layers x 5 = 135 (Qwen4's encoder; the patches' embedding and the merger are not in the table)
 #   30 s of audio  24 layers x 5 = 120 (Qwen3-ASR's; its convolutions and projector are not in the table)

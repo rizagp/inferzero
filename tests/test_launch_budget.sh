@@ -15,6 +15,9 @@
 # Each count against its row: OVER above it (exit 1), UNDER below it (a gain: lower the row in the same commit), ok;
 # the host time OVER only above 1.5x its row, never UNDER. A model with no row for this card is said and skipped (its
 # counts printed); no model checked at all is NOTHING CHECKED and fails, but with --allow-none.
+# A token's launches and host time move with the experts its run had to read (Flash Next on a B580: 1,120 launches with
+# 2,788 misses, 1,142 with 3,749), so they are checked on a run without misses only: the first such of the token runs;
+# with misses in all of them the count is printed as not checked, and --write writes "-" for both.
 # The features (tests/launch_budget.txt says what each column of an @run line is): each one's run prints "launches, KEY:
 # N (WHAT)" under ARC_LAUNCH_STATS=1; N is compared with its @row for this card, by the same rules. With models given:
 # the features of those models. A feature whose model, side file or program (./build.sh vision_testz asr_testz
@@ -126,6 +129,11 @@ card_of() {  # (OUT's card, "NAME 0xID"; empty if not printed)
   i=$(one 'kernels compiled by OpenCL platform "[^"]*" \(.+?, driver [^,)]+, PCI id \K0x[0-9a-fA-F]+' | tr 'A-F' 'a-f')
   [ -n "$n" ] && [ -n "$i" ] && printf '%s %s' "$n" "$i"
 }
+misses() {  # (OUT's expert-cache misses in generation; no such line, no expert cache: 0)
+  local n
+  n=$(one 'experts: generation \d+ hits / \K\d+(?= misses)')
+  printf '%s' "${n:-0}"
+}
 host_us() {  # (OUT's host time a token in us, -1 if not printed)
   local l
   l=$(grep -aoP 'host [\d.]+ ms appending \+ [\d.]+ ms setting arguments per token' <<< "$OUT" | head -n 1)
@@ -153,15 +161,22 @@ for m in ${base[@]+"${base[@]}"}; do
   abchunk=$(one 'activation bytes: \K\d+(?= a 512-row prompt)')
   hostus=$(host_us)
   host_all="$hostus"
+  miss=$(misses)
   for ((k = 2; k <= HOST_RUNS && c1 == 0; k++)); do
     run_runz stats "$m" --bench-pp 512 --n 32
     if [ "$CODE" -ne 0 ]; then c1=$CODE; break; fi
     tk=$(one 'launches: \K\d+(?= per token)')
-    if [ "${tk:--1}" != "${tok:--1}" ]; then
+    ms=$(misses)
+    h=$(host_us)
+    if [ "$ms" -gt 0 ] && [ "$miss" -eq 0 ]; then continue; fi  # (a run with misses beside one without: left out)
+    if [ "$ms" -eq 0 ] && [ "$miss" -gt 0 ]; then  # (the first run without misses: the token run from here on)
+      tok=$tk miss=0 hostus=$h host_all=$h
+      continue
+    fi
+    if [ "$miss" -eq 0 ] && [ "${tk:--1}" != "${tok:--1}" ]; then
       echo "ERROR    $name : host run $k gave ${tk:--1} launches a token, the first ${tok:--1}"
       errors=$((errors + 1))
     fi
-    h=$(host_us)
     host_all="$host_all / $h"
     if [ "$h" -ge 0 ] && { [ "$hostus" -lt 0 ] || [ "$h" -lt "$hostus" ]; }; then hostus=$h; fi
   done
@@ -188,15 +203,19 @@ for m in ${base[@]+"${base[@]}"}; do
     [ "$ab1" -lt 0 ] && ab1="-"
     [ "$ab2" -lt 0 ] && ab2="-"
     [ "$hu" -lt 0 ] && hu="-"
-    line=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$name" "$card" "$tok" "${floor:--}" "$chunk" \
+    tk=$tok
+    [ "$miss" -gt 0 ] && tk="-" hu="-"  # (it moves with the misses)
+    line=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$name" "$card" "$tk" "${floor:--}" "$chunk" \
            "${cfloor:--}" "${ways:--}" "$ab1" "$ab2" "$hu")
     tmp=$(mktemp)
     awk -F'\t' -v m="$name" -v c="$card" -v l="$line" \
       'BEGIN { done = 0 } $1 == m && $2 == c { if (!done) print l; done = 1; next } { print }
        END { if (!done) print l }' "$BUDGET" > "$tmp" && cat "$tmp" > "$BUDGET"
     rm -f "$tmp"
+    note=""
+    [ "$miss" -gt 0 ] && note="; $miss expert misses: no token count or host time written"
     echo "written  $name ($card): $tok a token, $chunk a 512 chunk; activation bytes $ab1 / $ab2; host $hu us" \
-         "(lowest of $host_all)"
+         "(lowest of $host_all)$note"
     written=$((written + 1))
     continue
   fi
@@ -223,7 +242,13 @@ for m in ${base[@]+"${base[@]}"}; do
     fi
     printf '%-8s %s : %s %s, row %s%s\n' "$st" "$name" "$1" "$3" "$2" "$gap"
   }
-  cmp_row "$tok" "$r_tok" "launches a token" "$r_floor" "$r_ways"
+  if [ "$miss" -gt 0 ]; then
+    echo "-        $name : $tok launches a token, not checked ($miss expert misses)"
+  elif ! [[ "$r_tok" =~ ^[0-9]+$ ]]; then
+    echo "-        $name : $tok launches a token (no row)"
+  else
+    cmp_row "$tok" "$r_tok" "launches a token" "$r_floor" "$r_ways"
+  fi
   cmp_row "$chunk" "$r_chunk" "launches a 512 chunk"
   for p in "a token:$abtok:$r_abtok" "a 512 chunk:$abchunk:$r_abchunk"; do
     IFS=: read -r what now rw <<< "$p"
@@ -235,7 +260,9 @@ for m in ${base[@]+"${base[@]}"}; do
     fi
     cmp_row "$now" "$rw" "activation bytes $what"
   done
-  if [ "$r_host" -lt 0 ]; then
+  if [ "$miss" -gt 0 ]; then
+    echo "-        $name : host $hostus us a token, not checked ($miss expert misses)"
+  elif [ "$r_host" -lt 0 ]; then
     echo "-        $name : host $hostus us a token (no row)"
   elif [ "$hostus" -lt 0 ]; then
     echo "ERROR    $name : no host time printed"
@@ -325,6 +352,11 @@ while IFS=$'\t' read -r -u 4 key name mode line floor envs cmd; do
     continue
   fi
   card=$c
+  miss=$(misses)
+  if [ "$line" = token ] && [ "$miss" -gt 0 ]; then
+    echo "-        $label : $now launches, not checked ($miss expert misses)"
+    continue
+  fi
   if [ "$WRITE" -eq 1 ]; then
     new=$(printf '@row\t%s\t%s\t%s\t%s\t%s' "$key" "$name" "$card" "$mode" "$now")
     awk -F'\t' -v k="$key" -v m="$name" -v c="$card" -v o="$mode" -v l="$new" \
