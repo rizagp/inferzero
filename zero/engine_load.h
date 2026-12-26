@@ -120,17 +120,17 @@
     // (a gate of its own, -DGATE_SEP: q's rows without it, and attn_gate_quant reads it after k and v)
     const std::string gate_sep = sized && hp.attn_gate_sep ? " -DGATE_SEP" : "";
     // (no gate, with q's and k's norms: q's rows as with a gate of its own)
-    const auto build_prep = [&](bool ff, bool vk) {
+    const auto build_prep = [&](bool vk) {
       const std::string prep_defs = sized ? " -DPREP_HD=" + std::to_string(hp.head_dim) +
                                                 (hp.rope_norm ? " -DROPE_NORM" : "") +
-                                                (hp.rope_halves ? " -DROPE_HALVES" : "") + (ff ? " -DROPE_FF" : "") +
+                                                (hp.rope_halves ? " -DROPE_HALVES" : "") +
                                                 (ring ? " -DPREP_RING" : "") + (hp.attn_plain ? " -DPREP_PLAIN" : "") +
                                                 (hp.attn_no_gate ? " -DGATE_SEP" : gate_sep) +
                                                 (hp.v_norm ? " -DV_NORM" : "") + (vk ? " -DV_IS_K" : "")
                                           : hp.attn_plain ? " -DPREP_PLAIN" : "";
       k_attn_prep_ = kernel("ops", sb_opt(256) + kv8_ring_opt() + v4r_opt() + prep_defs, "attn_prep");
     };
-    build_prep(false, false);
+    build_prep(false);
     // (ARC_ROPE_TAB=1 / 0, else the kind's, gemm::GpuDefaults::rope_tab: the rotary angles from one table a pass,
     //  qrope_table, in place of every layer's own cos / sin / pow; bit-identical. Not for a batched pass's rows or an
     //  image's, which have their own positions. Only where n_rot is a multiple of 32 up to 256: attn_prep -DROPE_TAB
@@ -178,7 +178,7 @@
     build_q8();
     for (AttnSet& s : attn_sets_) {
       const AttnDims dims(*this, s.a);
-      build_prep(s.a.rope_ff, s.a.v_is_k), build_gate(), build_q8();
+      build_prep(s.a.v_is_k), build_gate(), build_q8();
     }
     k_attn_comb_ = kernel("ops", "", "attn_combine");
     k_mtp_concat_ = kernel("ops", "", "mtp_concat");
@@ -820,6 +820,24 @@
                                ", the model's dimensions give " + std::to_string(N) + " x " + std::to_string(K));
   }
   // a vector of n values (a norm's weights; the kernels read n of them)
+  // attn_prep -DROPE_HALVES's frequencies of a layer: base^(-2 i / hd) in double, over the file's factor where the
+  // layer has them (rope_freqs.weight); one table for the layers of one kind
+  cl_mem rope_freqs(const gemm::AttnLayer& a) {
+    const int hd = att_hd(a), n = hd / 2;
+    const double base = a.rope_base > 0.0f ? a.rope_base : hp.rope_base;
+    for (const RopeFreqs& r : rope_f_)
+      if (r.hd == hd && r.base == base && r.ff == a.rope_ff) return r.buf;
+    std::vector<float> ff(n, 1.0f), f(n);
+    if (a.rope_ff) {
+      const GgufTensor& t = T("rope_freqs.weight");
+      if (t.nelements() != (uint64_t)n || (!t.data && t.nbytes))
+        throw std::runtime_error("unexpected tensor shape: rope_freqs.weight");
+      if (!opt.dry) dequant_row(t.type, t.data, n, ff.data());
+    }
+    for (int i = 0; i < n; ++i) f[i] = (float)(std::pow(base, -2.0 * i / hd) / ff[i]);
+    rope_f_.push_back({hd, base, a.rope_ff, buf(f.size() * 4, f.data())});
+    return rope_f_.back().buf;
+  }
   cl_mem load_vec(const std::string& name, int n) {
     if (T(name).nelements() != (uint64_t)n)  // (this shard's part on a split, by its rules: zero/mgpu/tp_rules.h)
       throw std::runtime_error("unexpected tensor shape: " + name + " (" + std::to_string(n) + " values expected)");
@@ -1340,13 +1358,12 @@
     if (hp.n_ple) load_ple_inputs();
     if (hp.ds41) return load_weights_ds41();
     if (hp.inkling) return load_weights_inkling();
-    if (std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(), [](const gemm::AttnLayer& a) { return a.rope_ff; }))
-      rope_ff_ = load_f32("rope_freqs.weight");  // (attn_prep -DROPE_FF)
     layers_.resize(le - lb);
     for (int il = lb; il < le; ++il) {
       Layer& L = layers_[il - lb];
       L.il = il;
       L.att = attn_layer(il);  // (its window, ring and RoPE: layer_attn's)
+      if (hp.rope_halves) L.rope_f = rope_freqs(L.att);
       L.ffn = il < (int)hp.ffn_kind.size() ? hp.ffn_kind[il] : 0;
       const std::string p = "blk." + std::to_string(il) + ".";
       if (hp.hc) {

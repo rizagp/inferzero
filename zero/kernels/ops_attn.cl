@@ -94,8 +94,9 @@ __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta
 // theta_scale^i over the first n_rot dims (LLAMA_ROPE_TYPE_NORM); n_rot 0: none, a layer without RoPE. The text
 // rows' positions only (no use_rpos); NeoX's halves are for 256-dim heads.
 // -DROPE_HALVES: RoPE over the whole head on (e, e + n / 2), NeoX's halves (Gemma 4), at any head size: the partner
-// value is in lane l ^ 8. The text rows' positions only; n_rot 0: none. -DROPE_FF: each pair's angle divided by its
-// factor (rope_freqs.weight, n / 2 values), a buffer in rpos's place
+// value is in lane l ^ 8. The text rows' positions only; n_rot 0: none. Pair i's angle is the position times rfr[i], a
+// table of n / 2 frequencies in rpos's place (Engine::rope_freqs: made in double, a layer's factors in it), not
+// theta_scale^i: theta_scale's own rounding grows with i there, at 512 dims to 8 times the table's error
 // -DV_NORM: v RMS-normed over the head without weights (Gemma 4). -DV_IS_K: v is k's row before its norm (its global
 // layers, without a V matrix)
 // -DPREP_RING: K / V at slot pos % ctx, a ring of ctx positions (a layer with a window)
@@ -134,8 +135,8 @@ __kernel void rope_table_q(__global float* rt, int n_half, int pos0, float theta
 #endif
 #ifdef ROPE_TAB
 #define PREP_RPOS __global const float* rt
-#elif defined(ROPE_FF)
-#define PREP_RPOS __global const float* rff
+#elif defined(ROPE_HALVES)
+#define PREP_RPOS __global const float* rfr
 #else
 #define PREP_RPOS __global const int* rpos
 #endif
@@ -190,10 +191,7 @@ __kernel void attn_prep(__global const float* qkv, int ldq, int nh, int nkv, __g
     for (int i = 0; i < PREP_VPL; ++i) {
       const float pvi = intel_sub_group_shuffle_xor(v[i], 8);
       const int fi = PREP_VPL * (lane & 7) + i;
-      float theta = (float)rp_text * pow(theta_scale, (float)fi);
-#ifdef ROPE_FF
-      theta /= rff[fi];
-#endif
+      const float theta = (float)rp_text * rfr[fi];
       const float c = cos(theta), sn = sin(theta);
       v[i] = lane < 8 ? v[i] * c - pvi * sn : v[i] * c + pvi * sn;
     }

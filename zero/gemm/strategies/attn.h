@@ -208,12 +208,12 @@ int att_ldq_max(int nh, int nkv) const {
     if (a.hd > 0 || a.nkv > 0) m = std::max(m, (nh * 2 + 2 * att_nkv(a)) * att_hd(a));
   return m;
 }
-// The attention kernels of one geometry (AttnLayer: head size, kv heads, frequency factors, no V matrix), as
+// The attention kernels of one geometry (AttnLayer: head size, kv heads, no V matrix), as
 // build_kernels and the XMX forms' set-up leave them in the k_attn_* members
 struct AttnSet {
   gemm::AttnLayer a;
   bool is(const gemm::AttnLayer& b) const {
-    return a.nkv == b.nkv && a.hd == b.hd && a.rope_ff == b.rope_ff && a.v_is_k == b.v_is_k;
+    return a.nkv == b.nkv && a.hd == b.hd && a.v_is_k == b.v_is_k;
   }
   cl_kernel prep = nullptr, gate = nullptr, q8 = nullptr, fx = nullptr;
   std::string q8_defs;

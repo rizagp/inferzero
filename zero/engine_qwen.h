@@ -879,7 +879,7 @@
         o_ = from(o0, (size_t)q.row * nh * hd * 4);
         set_args(k_attn_prep_, 0, from(big_, (size_t)q.row * ldq * 4), ldq, nh, nkv, qnw, knw, Tq, p0, eps,
                  theta_scale, nr, kq_scale, qrope_, L.kc, L.vc, cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs,
-                 L.att.rope_ff ? rope_ff_ : qsc_, ur, sect);
+                 L.rope_f ? L.rope_f : qsc_, ur, sect);
         size_t gws[2] = {prep_g, (size_t)Tq}, lws[2] = {16, 1};
         v4w_arg(k_attn_prep_, L);
         run("attn_prep", k_attn_prep_, 2, gws, lws);
@@ -899,7 +899,7 @@
       struct alignas(16) Int4 { int x, y, z, w; } sect = {hp.rope_sect[0], hp.rope_sect[1], hp.rope_sect[2], hp.rope_sect[3]};
       const bool tab = k_attn_prep_t_ && !ur;  // (ARC_ROPE_TAB: the angles' table in rpos's place)
       cl_kernel kp = tab ? k_attn_prep_t_ : k_attn_prep_;
-      const cl_mem rp = tab ? qrope_table(p0 + rs, T, theta_scale) : L.att.rope_ff ? rope_ff_ : rpos_ ? rpos_ : qsc_;
+      const cl_mem rp = tab ? qrope_table(p0 + rs, T, theta_scale) : L.rope_f ? L.rope_f : rpos_ ? rpos_ : qsc_;
       set_args(kp, 0, big_, ldq, nh, nkv, qnw, knw, T, p0, eps, theta_scale, nr, kq_scale, qrope_, L.kc, L.vc,
                cx, qi_, qsc_, L.kq, L.ksc, L.vq, L.vsc, f32a, rs, rp, ur, sect);
       size_t gws[2] = {prep_g, (size_t)T}, lws[2] = {16, 1};

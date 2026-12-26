@@ -112,9 +112,8 @@ inline float relu2(float x) {
 #endif
   return r * r;
 }
-#ifdef FFN_GELU  // (Hparams::ffn_gelu, Gemma 4: gelu(gate) * up, GELU's tanh form)
+// GELU's tanh form (-DFFN_GELU, Hparams::ffn_gelu, Gemma 4: gelu(gate) * up; ple_gate_quant)
 inline float gelu_tanh(float x) { return 0.5f * x * (1.0f + tanh(0.7978845608f * (x + 0.044715f * x * x * x))); }
-#endif
 // superblock s of row m of y = silu(gate) * up (with `fused` gr holds y already), quantized:
 // swiglu_quant's body, and moe_gateup_q's -DGU_SWQ row (decode_moe.cl). gr: the row, [gate | up] (2F) or y (F)
 inline void swiglu_sb(__global const float* gr, int F, int s, int m, int M, bool valid, int fused,

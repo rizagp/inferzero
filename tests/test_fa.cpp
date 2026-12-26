@@ -233,8 +233,9 @@ int main(int argc, char** argv) {
   // blocks), at the position or with -DPREP_RING at slot pos % ctx (positions past a ring of 64); one or two scales a
   // row (SB); the blocks of slots not written stay zero. With -DGATE_SEP the gate is a matrix of its own: q's rows
   // without it (the row q | k | v | gate). gm: Gemma 4's forms, q's rows without a gate: 1 -DROPE_HALVES (NeoX's
-  // halves over the whole head) and -DV_NORM (v RMS-normed without weights), q as it is; 2 those with -DROPE_FF (each
-  // angle divided by its factor) and -DV_IS_K (v is k's row)
+  // halves over the whole head) and -DV_NORM (v RMS-normed without weights), q as it is; 2 with each
+  // angle divided by a factor and -DV_IS_K (v is k's row). Their angles come from a table of frequencies, so they are
+  // tried 32,768 positions on as well (rope 2: by rope_shift)
   for (int gm : {0, 1, 2})
   for (int HD : {128, 256, 512}) {
     if (gm == 0 && HD == 512) continue;
@@ -242,24 +243,32 @@ int main(int argc, char** argv) {
       for (int form = 0; form < 4; ++form) {  // (SB 2 / 1, then the same with a gate of its own)
         const int sb = form % 2 ? 1 : 2, gs = form / 2;
         if (gm && !gs) continue;
-        const int Mr = 4, pos0 = 100, rs = 3, cap = ring ? 64 : 128, ldq = (2 * nh + 2 * nkv) * HD;
+        const int Mr = 4, pos0 = 100, cap = ring ? 64 : 128, ldq = (2 * nh + 2 * nkv) * HD;
         const size_t qs = gs ? HD : 2 * HD, kvoff = (size_t)nh * qs;
         cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -DSB=" + std::to_string(sb) + " -DPREP_HD=" +
                                           std::to_string(HD) + (gm ? " -DROPE_HALVES -DV_NORM" : " -DROPE_NORM") +
-                                          (gm == 2 ? " -DROPE_FF -DV_IS_K" : "") + (ring ? " -DPREP_RING" : "") +
+                                          (gm == 2 ? " -DV_IS_K" : "") + (ring ? " -DPREP_RING" : "") +
                                           (gs ? " -DGATE_SEP" : ""));
-        for (int rope : {1, 0}) {
+        for (int rope : {1, 2, 0}) {
+          if (rope == 2 && !gm) continue;
+          const int rs = rope == 2 ? 32768 : 3;
+          // (at 32,768 the position times a float is off by up to 1e-3 rad, 1.5e-4 on average: what any f32 RoPE has)
+          const double lim = rope == 2 ? 3e-4 : 1e-5, lim8 = rope == 2 ? 3e-3 : 1e-5;
           const float eps = 1e-6f, ts = std::pow(10000.0f, -2.0f / HD),
                       q_scale = gm ? 1.0f : 1.0f / std::sqrt((float)HD);
           std::vector<float> ff(HD / 2);  // (Gemma 4's file: 1 for a quarter of the head's dims, then 1e30)
-          for (int i = 0; i < HD / 2; ++i) ff[i] = i < HD / 8 ? 1.0f + 0.01f * i : 1e30f;
+          std::vector<float> fr(HD / 2);
+          for (int i = 0; i < HD / 2; ++i) {
+            ff[i] = i < HD / 8 ? 1.0f + 0.01f * i : 1e30f;
+            fr[i] = (float)(std::pow(10000.0, -2.0 * i / HD) / (gm == 2 ? ff[i] : 1.0f));
+          }
           std::vector<float> qkv((size_t)Mr * ldq), qn(HD), kn(HD);
           for (auto& x : qkv) x = nd(rng);
           for (auto& x : qn) x = 1.0f + 0.3f * nd(rng);
           for (auto& x : kn) x = 1.0f + 0.3f * nd(rng);
           auto in = [&](const std::vector<float>& v) { return cl.buffer(CL_MEM_READ_ONLY, v.size() * 4, v.data()); };
           auto rw = [&](size_t n, const void* init = nullptr) { return cl.buffer(CL_MEM_READ_WRITE, n, init); };
-          cl_mem bqkv = in(qkv), bqn = in(qn), bkn = in(kn), bff = in(ff);
+          cl_mem bqkv = in(qkv), bqn = in(qn), bkn = in(kn), bfr = in(fr);
           cl_mem bqf = rw((size_t)Mr * nh * HD * 4);
           cl_mem bkc = rw((size_t)nkv * cap * HD * 2), bvc = rw((size_t)nkv * cap * HD * 2);
           // (the int8 copies, zeroed: the blocks of slots not written must stay zero)
@@ -275,7 +284,7 @@ int main(int argc, char** argv) {
             int ur = 0;
             float ep = eps, tsc = ts, q_s = q_scale;
             set_args(k, 0, bqkv, ld, nn, nk, bqn, bkn, MM, pp, ep, tsc, nr, q_s, bqf, bkc, bvc, cp, bqi, bqsc, bkq,
-                     bksc, bvq, bvsc, fa, rsh, gm == 2 ? bff : bqsc, ur, sect);
+                     bksc, bvq, bvsc, fa, rsh, gm ? bfr : bqsc, ur, sect);
             size_t gws[2] = {(size_t)(nh + nkv) * 16, (size_t)Mr}, lws[2] = {16, 1};
             CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 2, nullptr, gws, lws, 0, nullptr, nullptr));
           }
@@ -319,9 +328,9 @@ int main(int argc, char** argv) {
               double amax = 0;
               for (int d = b * n; d < (b + 1) * n; ++d) amax = std::max(amax, std::fabs(ref[d]));
               const double sc = scale(b);
-              if (std::fabs(sc - amax / 127.0) > 1e-5 * amax) ++i8_bad;
+              if (std::fabs(sc - amax / 127.0) > lim8 * amax) ++i8_bad;
               for (int d = b * n; d < (b + 1) * n; ++d)
-                if (std::fabs(byte(d) * sc - ref[d]) > 0.5 * sc + 1e-5 * amax) ++i8_bad;
+                if (std::fabs(byte(d) * sc - ref[d]) > 0.5 * sc + lim8 * amax) ++i8_bad;
             }
           };
           std::vector<float> gq, gk, gv;
@@ -373,12 +382,12 @@ int main(int argc, char** argv) {
             }
           // (K's float rows are f16: within its rounding)
           const double eq = rel_err(gq, rq), ek = rel_err(gk, rk), ev = rel_err(gv, rv);
-          const bool ok = eq < 1e-5 && ek < 1e-3 && (gm ? ev < 1e-3 : ev == 0.0) && i8_bad == 0 && stray == 0;
+          const bool ok = eq < lim && ek < 1e-3 && (gm ? ev < 1e-3 : ev == 0.0) && i8_bad == 0 && stray == 0;
           printf("attn_prep PREP_HD %d %-15s %-4s SB %d %-8s %-8s q rel err %.2e, k %.2e, v %.2e, int8 %d off, "
                  "%d stray "
                  "%s\n",
                  HD, gm == 2 ? "halves, factors" : gm ? "halves" : "NORM", ring ? "ring" : "flat", sb,
-                 gs ? "gate own" : "q|gate", rope ? "RoPE" : "no RoPE", eq, ek, ev,
+                 gs ? "gate own" : "q|gate", rope == 2 ? "RoPE 32K" : rope ? "RoPE" : "no RoPE", eq, ek, ev,
                  i8_bad, stray, ok ? "OK" : "FAIL");
           fails += !ok;
         }

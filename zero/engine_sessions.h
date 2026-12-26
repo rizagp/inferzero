@@ -198,6 +198,7 @@
     uint32_t ex_type[3] = {};  // (standard expert tensors: their GGUF types; ex_q = the GPU raw form)
     std::vector<cl_mem> ex_sub[3];  // views of ex_q per group of moe_group_ experts (prompt GEMM path, made on use)
     gemm::AttnLayer att;  // (its window, ring and RoPE, Hparams::attn_layers: layer_attn passes them on)
+    cl_mem rope_f = nullptr;  // (its rotary frequencies where the prep reads a table: rope_freqs)
     GpuWeight wg;       // (the attention's output gate as a matrix of its own, Hparams::attn_gate_sep)
     // (the attention's and the FFN's output norms before the residual add, Hparams::post_norms: block_out)
     cl_mem attn_out_norm = nullptr, ffn_out_norm = nullptr;
@@ -547,7 +548,13 @@
             k_gdn_recur_ = nullptr, k_gnorm_ = nullptr, k_attn_prep_ = nullptr, k_attn_ = nullptr,
             k_attn_gate_ = nullptr, k_gdn_gates_ = nullptr, k_attn_q8_ = nullptr,
             k_attn_comb_ = nullptr;
-  cl_mem rope_ff_ = nullptr;  // (rope_freqs.weight: AttnLayer::rope_ff's layers)
+  struct RopeFreqs {
+    int hd;
+    double base;
+    bool ff;
+    cl_mem buf;
+  };
+  std::vector<RopeFreqs> rope_f_;  // (attn_prep -DROPE_HALVES's tables, a kind of layer each: rope_freqs)
   cl_kernel k_post_norm_s_ = nullptr;  // (post_norm_add -DPNA_SCALE: Layer::out_scale)
   cl_kernel k_conv_upd_c_ = nullptr, k_gnorm_c_ = nullptr;  // (over 8 rows: engine.h chunk_grf)
   // (DeltaNet with fewer launches, bit-identical, ARC_GDN_FUSE=0 off: gdn_conv storing the conv history for one
