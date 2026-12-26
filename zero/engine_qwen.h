@@ -826,6 +826,7 @@
     return qrope_tab_;
   }
   void layer_attn(Layer& L, int T, int Mp) {
+    h8_il_ = L.il;
     qsa_ix_for_ = nullptr;  // (no indexer rows carried in from another layer, qsa_prepare)
     if (float_attn_model()) return layer_float_attn(L, T, Mp);
     const AttnDims dims(*this, L.att);  // (its own kv heads, head size and kernels, where the layers differ)
@@ -1039,6 +1040,7 @@
     run("post_norm_add", k, 2, gws, lws);
   }
   void layer_ffn(Layer& L, int T, int Mp) {
+    h8_il_ = L.il;
     // (ARC_NPU=1: a share of gate / up on the NPU, zero/npu/engine_npu.h; its output added as tp_out's, so not with
     //  the output norms)
     if (!hp.post_norms && npu_ffn(L, T, Mp)) return;

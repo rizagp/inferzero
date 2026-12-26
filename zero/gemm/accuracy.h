@@ -29,9 +29,11 @@ struct AccuracyEnv {
 inline Accuracy accuracy_of(const AccuracyModel& m) {
   return m.qwen3 ? Accuracy::TwoPass : Accuracy::OnePass;
 }
-// Whether H8 (one pass by construction) may run at all: not on Qwen3 dense nor Gemma 4, whatever ARC_H8 or a test
-// switch says (Gemma 4 12B's KL in one H8 pass: 0.155, also over the fast mode's 0.05)
-inline bool h8_model_ok(const AccuracyModel& m) { return !m.qwen3 && !m.gemma4; }
+// Whether H8 (one pass by construction) may run at all: not on Qwen3 dense, whatever ARC_H8 or a test switch says
+inline bool h8_model_ok(const AccuracyModel& m) { return !m.qwen3; }
+// Whether a GPU kind's defaults may take it: not on Gemma 4 either, where only ARC_H8=1 or ARC_H8_DENSE=1 ask for it
+// until a form holds (the 12B's KL in one H8 pass: 0.053-0.155 on 480 tokens, over the fast mode's 0.05)
+inline bool h8_default_ok(const AccuracyModel& m) { return h8_model_ok(m) && !m.gemma4; }
 
 // The test switch that puts a two-pass model on one pass, by name; null: none set (every model as its class says)
 inline const char* accuracy_test(const AccuracyModel& m, const AccuracyEnv& e) {

@@ -80,7 +80,7 @@
   //  names, where a matrix of 1,024 x 2,048 or more is staged)
   void h8_w2_reserve() {
     if (!h8_w2()) return;
-    for (int r = 0; r <= 6; ++r)
+    for (int r = 0; r <= h8p_last_role(); ++r)
       if (stage_need_q_[r] >= (size_t)1024 * 2048) stage_r_[r] = buf(stage_r_bytes_[r] = h8_res_bytes(r));
   }
   cl_mem h8_res_plane(const GpuWeight& w) {
@@ -124,7 +124,7 @@
     }
     if (h8_env() && (q2mm_ || !h8_model_ok()) && !opt.dry)
       zlog::eprintf("inferzero: ARC_H8 is not for %s: its prompt GEMMs stay as they are\n",
-                    q2mm_ ? "a two-pass model" : hp.gemma4 ? "Gemma 4" : "Qwen3 dense");
+                    q2mm_ ? "a two-pass model" : "Qwen3 dense");
     if (h8_env() && !q2mm_ && h8_model_ok() && npu_wanted() && !opt.dry)
       zlog::eprintf("inferzero: ARC_H8 is off with ARC_NPU (both convert the same weights)\n");
     // (H8 is this GPU's default, and the NPU turns it off: a B390's 27B 4K prompt 628 tok/s alone, 194-330 with the
@@ -307,9 +307,28 @@
   // ([rows][F] f32), those are the values swiglu_quant would only copy to aq_ + H8F (fused: v = the GEMM's value, the
   // same row stride F), and an H8 GEMM reads neither aq_'s int8 rows nor asc_ / absum_ (no weight minimum): the
   // rotation reads big_ itself and swiglu_quant is left out. Bit-identical; ARC_H8_SWI=0 as before.
+  // ARC_H8_ROLES=mask, ARC_H8_LAYERS=a-b (tests: a model's KL read part by part): H8 only on these matrices (bits:
+  // 3 attn_q, 4 attn_k, 5 attn_v, 6 attn_output, 7 ffn_gate, 8 ffn_up, 9 ffn_down; weight_role) and in these layers,
+  // the others as without H8. Not for resident weights, which H8 rotates in place. Unset: all of them
+  int h8_il_ = -1;  // (the layer running, set by layer_attn and layer_ffn)
+  struct H8Part {
+    int roles = -1, from = 0, to = INT32_MAX;
+    H8Part() {
+      if (const char* r = getenv("ARC_H8_ROLES")) roles = (int)strtol(r, nullptr, 0);
+      if (const char* l = getenv("ARC_H8_LAYERS")) {
+        const char* dash = strchr(l, '-');
+        from = atoi(l), to = dash ? atoi(dash + 1) : from;
+      }
+    }
+  };
+  bool h8_part_ok(const GpuWeight& w) const {
+    static const H8Part p;
+    return w.wq || ((p.roles >> w.role & 1) && h8_il_ >= p.from && h8_il_ <= p.to) ||
+           (p.roles == -1 && p.from == 0 && p.to == INT32_MAX);
+  }
   // h8_takes: matmul1's prompt path takes the H8 GEMM for w (its first branch past the GEMVs)
   bool h8_takes(const GpuWeight& w, int Mp) const {
-    return cur_T_ > 8 && (!q2mm_ || (h8p_ && !q2_off_)) && h8_ok(w) &&
+    return cur_T_ > 8 && h8_part_ok(w) && (!q2mm_ || (h8p_ && !q2_off_)) && h8_ok(w) &&
            (!p140_ || h8_env() || p140_take(w, Mp) || p140_q8_take(w, Mp)) &&
            (!h8p_ || h8p_take(w, Mp)) && (w.wq || h8_igpu_rows_ok(Mp));
   }

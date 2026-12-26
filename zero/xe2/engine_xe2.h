@@ -125,11 +125,13 @@
   // Xe-LPG only (zrt::xe_lpg: Meteor Lake, Arrow Lake-S), not Xe-LP (Iris Xe, UHD: #76, #77), unmeasured there and its
   // compiler spills H8's rotation (ocloc 26.40 tgllp: h8r_act at HB=1024 350 scratch messages, none on mtl; the
   // Researcher's audit, 2026-11-26). ARC_H8=0: off; ARC_H8=1 still forces H8 anywhere
-  bool h8_model_ok() const { return gemm::h8_model_ok(accuracy_model()); }  // (no Qwen3 dense, no Gemma 4)
+  bool h8_model_ok() const { return gemm::h8_model_ok(accuracy_model()); }  // (no Qwen3 dense)
+  // (by the kinds' defaults below; Gemma 4 only with ARC_H8=1)
+  bool h8_default_ok() const { return gemm::h8_default_ok(accuracy_model()) || (h8_env() && h8_model_ok()); }
   bool h8_dp4a_ = false;
   bool h8_dp4a_wanted() const {
     if (getenv("ARC_H8")) return false;  // (=0 off; =1 H8 as before, which is the same path)
-    if (cl_.xmx || !zrt::integrated() || !zrt::xe_lpg() || hp.moe || !h8_model_ok() || hp.hc || hp.ds41 ||
+    if (cl_.xmx || !zrt::integrated() || !zrt::xe_lpg() || hp.moe || !h8_default_ok() || hp.hc || hp.ds41 ||
         hp.inkling || !h8_row())
       return false;
     if (w8_resident) return true;
@@ -138,7 +140,7 @@
   }
   bool h8_auto_wanted() const {
     if (getenv("ARC_H8") && atoi(getenv("ARC_H8")) == 0) return false;
-    return cl_.xmx && !cl_.sg8 && !hp.moe && !hp.hc && h8_model_ok();
+    return cl_.xmx && !cl_.sg8 && !hp.moe && !hp.hc && h8_default_ok();
   }
   // the H8 GEMM's column groups: 4 with h8_auto_ on a discrete card (unless ARC_GEMM_CG is set), else tile_cg_for (the
   // B390's measured H8 run had 1: iGPUs keep it; audit 2026-11-17)
@@ -158,14 +160,14 @@
     //  The start-time checks still turn it off if its kernels differ or do not build)
     // (the models it was measured on: Qwen dense, as h8_auto_; not MoE, Flash Next or Qwen3 dense, and not with
     //  ARC_H8_SB=1, whose staged form it does not track. Self audit 2026-11-08)
-    return (cl_.xmx || test) && cl_.sg8 && (!w8_resident || p140_res_) && !hp.moe && !hp.hc && h8_model_ok() &&
+    return (cl_.xmx || test) && cl_.sg8 && (!w8_resident || p140_res_) && !hp.moe && !hp.hc && h8_default_ok() &&
            h8_row();
   }
   // (the preset would apply but for the resident weights: the reason the log gives, hansong80's A770, issue #35)
   bool p140_off_resident() const {
     const char* e = getenv("ARC_140T");
     return !(e && atoi(e) == 0) && cl_.xmx && cl_.sg8 && w8_resident && !p140_res_ && !hp.moe && !hp.hc &&
-           h8_model_ok() && h8_row();
+           h8_default_ok() && h8_row();
   }
   // ---- ARC_H8_DENSE=1 (2026-12-16; QUEUE, Qwen4 and Inkling 2 on the A770 and the B390, A1): the larger dense
   // products of a Qwen4 / Flash Next fast-mode or an Inkling 2 prompt in H8 on the 8-lane wide tile (gemm_xw8), on
@@ -193,20 +195,24 @@
     return e >= 0 ? e : (d.h8_dense && q4_forms()) || (d.h8_dense_ink && hp.inkling) ? 1 : 0;
   }
   // (the precise mode's two int8 passes in H8: asked for, or Qwen4's default there, with the weights in two planes)
+  // (Gemma 4: only asked for, in its two-pass modes, the feed-forward's products too)
+  int h8p_last_role() const { return hp.gemma4 ? 9 : 6; }
+  bool h8p_gemma4() const { return hp.gemma4 && h8p_set() > 0; }
   bool h8p_precise() const {
-    return hp.hc && (h8p_set() > 0 || (h8p_set() < 0 && q4_forms() && gemm_defaults().precise_one && h8_w2_env() != 0));
+    return h8p_gemma4() || (hp.hc && (h8p_set() > 0 || (h8p_set() < 0 && q4_forms() && gemm_defaults().precise_one &&
+                                                        h8_w2_env() != 0)));
   }
   // (what plan_weights asks, before the rest is set up: this model and GPU take the switch, so the dense weights are
   //  planned just in time, without their W8 copies)
   bool h8p_xmx() const { return cl_.xmx || (cl_.sg8 && h8p_env() == 2); }
   bool h8p_gpu() const {
-    return h8p_env() > 0 && (hp.inkling || (hp.hc && (!fn_precise() || h8p_precise()))) && h8p_xmx() &&
+    return h8p_env() > 0 && (hp.inkling || h8p_gemma4() || (hp.hc && (!fn_precise() || h8p_precise()))) && h8p_xmx() &&
            opt.tp_size <= 1 && !getenv("ARC_H8") && h8_row();
   }
   bool h8p_wanted() const {
     const int e = h8p_env();
     if (e <= 0) return false;
-    const char* no = !hp.hc && !hp.inkling                  ? "for Qwen4 / Flash Next and Inkling 2 only"
+    const char* no = !hp.hc && !hp.inkling && !hp.gemma4    ? "for Qwen4 / Flash Next, Inkling 2 and Gemma 4 only"
                      : !h8p_xmx()                           ? "for GPUs with XMX only"
                      : q2mm_ && !h8p_precise()              ? "not for the precise mode (two int8 passes)"
                      : getenv("ARC_H8") || !h8_row()        ? "not with ARC_H8 or ARC_H8_SB set"
@@ -221,8 +227,8 @@
   //  tile's six measured shapes and the DeltaNet gate's 4,096 x 2,048 between them, not 512 x 2,048, 2,048 x 512 or
   //  384 x 2,304, where it gained little; from the preset's chunk length, ARC_140T_MIN)
   bool h8p_take(const GpuWeight& w, int Mp) const {
-    return h8p_ && xw_ && !w.wq && w.role >= 0 && w.role <= 6 && w.N >= 1024 && w.K >= 2048 && Mp >= p140_min(false) &&
-           Mp % 32 == 0 && xw_takes_n(w.N);
+    return h8p_ && xw_ && !w.wq && w.role >= 0 && w.role <= h8p_last_role() && w.N >= 1024 && w.K >= 2048 &&
+           Mp >= p140_min(false) && Mp % 32 == 0 && xw_takes_n(w.N);
   }
   // (gemm_xw8 as the preset runs it: its operands' order and work-groups)
   bool xw8_preset() const { return p140_ || h8p_; }
