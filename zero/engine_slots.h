@@ -574,6 +574,13 @@
     static const bool on = !getenv("ARC_HC_Q8EXACT") || atoi(getenv("ARC_HC_Q8EXACT")) != 0;
     return on;
   }
+  // ARC_HC_EXACT=1 (2026-12-26, opt-in; the Arc 140T / 130T only, the other kinds have them): the mixers' Q4_K rows as
+  // their own steps, exact, where that kind requantizes them to Q8_0 (engine_load.h hc_f32_rows_refused, hc_rows.h
+  // requantized, and the --ctx auto key)
+  static bool hc_exact_env() {
+    static const bool on = getenv("ARC_HC_EXACT") && atoi(getenv("ARC_HC_EXACT")) != 0;
+    return on;
+  }
   static double driver_slack() {
     static const double v = [] {
       const char* e = getenv("ARC_DRIVER_RESERVE_GB");

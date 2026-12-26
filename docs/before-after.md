@@ -94,6 +94,39 @@ That property is what every speed change is held to:
   Keys and values take about half the memory, and conversations and system prompts are saved as with the other models.
   `--mode precise` is the mode of before.
 
+- **2026-12-27, Qwen4's mixer rows in their file's own steps on the Arc 140T / 130T** (`ARC_HC_EXACT=1`, opt-in; #127).
+  This kind requantizes the mixers' Q4_K matrices to Q8_0, since a prompt could hand them to the f32 product
+  (`hc_gemm_f32`), which lost the GPU there. With the switch all 80 keep Q4_K's own steps, as on the other GPUs, and
+  only the int8 products take them. It matters for files like UD-IQ2_XXS. UD-IQ4_XS has no such matrices: with the
+  140T's defaults its answer rows are the A770's own, digit for digit.
+
+  Measured on the A770 taken as a 140T, not on a 140T. Qwen4 UD-IQ2_XXS, KL against f32 / same top token without
+  near-ties; with the switch every line is the A770's own result:
+
+  | | Off | On |
+  |---|---|---|
+  | precise, code, 480 | 0.01356 / 96.2 % | 0.00438 / 98.9 % |
+  | precise, code / prose, 2,048 | 0.00933 / 97.7 %, 0.00698 / 97.7 % | 0.00503 / 98.2 %, 0.00407 / 98.6 % |
+  | balanced, code, 480 | 0.01756 / 96.0 % | 0.01047 / 96.4 % |
+  | balanced, code / prose, 2,048 | 0.00981 / 97.5 %, 0.00724 / 97.3 % | 0.00667 / 98.1 %, 0.00503 / 98.1 % |
+  | fast, code, 480 | 0.01695 / 94.7 % | 0.01605 / 93.3 % |
+  | fast, code / prose, 2,048 | 0.01244 / 96.5 %, 0.01046 / 97.1 % | 0.01169 / 96.2 %, 0.00958 / 97.8 % |
+
+  Model and buffers take 3.96 GiB, not 4.01. `ARC_HC_W8=0`, which asks for the f32 product, is not taken with the
+  switch: the same logits with and without it, and 2 launches of `hc_gemm_f32` (the PLE pair), where it makes 162
+  without the switch.
+
+  Speed on the same card, off / on / on / off, every expert on the card, the best of three passes over a prompt of
+  4,096 tokens, and 64 tokens generated:
+
+  | | Off | On |
+  |---|---|---|
+  | precise, prompt | 1,680 / 1,747 tok/s | 1,711 / 1,734 tok/s |
+  | balanced, prompt | 1,967 / 2,002 tok/s | 1,924 / 1,954 tok/s (-2 %) |
+  | precise, generation | 37.9 / 57.5 tok/s | 45.1 / 59.2 tok/s |
+  | balanced, generation | 47.6 / 58.0 tok/s | 38.1 / 40.2 tok/s |
+
+  The box ran other programs meanwhile, and generation scatters too much for a verdict; balanced may lose some there.
 - **2026-12-26, the split DPAS works in the 8-lane expert kernels, still opt-in** (`ARC_MOE_DPASW=1` with
   `ARC_MOE_X8=1` or `ARC_MOE_RG_XMX=1`). The tile loop of `gemm_x8.cl` and of `moe_rg` was bounded by the work-group's
   own id, so the compiler turned the fused pair off (`require_disable_eufusion`) and each sub-group got its own four

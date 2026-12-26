@@ -170,10 +170,18 @@
     return env;
   }
   bool hc_w8_ok(const GpuWeight& down, const GpuWeight& up) const {
-    return (hc_w8_env() >= 0 ? hc_w8_env() == 1 : gemm_defaults().hc_w8) && hc_bf16() && down.type == GGML_Q8_0 &&
-           (up.type == kHcQ8S || up.type == kHcQ6S || up.type == kHcQ4S || up.type == GGML_Q8_0) &&
-           hp.hce() % 256 == 0 &&
-           hc_lr_pad() % 256 == 0;
+    const bool can = hc_bf16() && down.type == GGML_Q8_0 &&
+                     (up.type == kHcQ8S || up.type == kHcQ6S || up.type == kHcQ4S || up.type == GGML_Q8_0) &&
+                     hp.hce() % 256 == 0 && hc_lr_pad() % 256 == 0;
+    const bool on = hc_w8_env() >= 0 ? hc_w8_env() == 1 : gemm_defaults().hc_w8;
+    // (the Arc 140T / 130T with ARC_HC_EXACT=1: Q4_K's own steps never reach hc_gemm_f32, #127; loaded only where the
+    //  int8 GEMMs can take them, hc_int8_pair)
+    const bool refused = up.type == kHcQ4S && hc_f32_rows_refused();
+    static std::atomic<bool> said{false};
+    if (can && refused && !on && !said.exchange(true))
+      zlog::eprintf("inferzero: ARC_HC_W8=0 not taken on this GPU (Arc 140T / 130T) with ARC_HC_EXACT=1: the int8 "
+                    "GEMMs, as hc_gemm_f32 lost the GPU there (#127)\n");
+    return hcrows::int8_route(can, on, refused);
   }
   // cmb_ld >= 0: the combine before this mixer (hc_combine(cmb_ld, T)) is still to do; done inside the mixer where it
   // can be (ARC_HC_CFUSE), else first, as hc_combine
