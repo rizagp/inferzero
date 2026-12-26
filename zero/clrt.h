@@ -18,8 +18,10 @@
 #pragma comment(lib, "dxgi.lib")
 #endif
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -196,6 +198,7 @@ struct Dev {
   // (ARC_LAUNCH_STATS: kernels appended since the immediate list's last cut, zrt::cut_note; atomic: the expert cache's
   //  prefetch thread waits on this GPU too)
   std::atomic<uint32_t> ls_k{0};
+  std::atomic<uint64_t> ln_n{0};  // (ARC_LAUNCH_STATS: this GPU's launches in all, a split model's count a card)
   // (host syncs of `cl` that finished: everything appended before one has run. Engine::write_nowait uses its staging
   //  again only once this has moved on since its copy; design-step-waits.md step 2)
   std::atomic<uint64_t> sync_gen{0};
@@ -1439,8 +1442,31 @@ inline bool grf_256_ok() {
     zlog::eprintf("inferzero: ARC_GRF: 256 ignored on this GPU (Xe-LP has no 256-register mode)\n");
   return false;
 }
+// ARC_HW_THREADS=N (a developer-only setting, 2026-12-26): report N hardware threads from hw_threads() on every
+// GPU, as on a card with N GPU threads (an A380's 1,024 on an A750, say). Only what the engine plans from the
+// reported count changes (GEMM defaults, GEMV thresholds, launch grids); the GPU's EUs, clocks, memory and work
+// are its own, so its times are not another card's. One line says the override; unset, or not 1 to 65,536:
+// the GPU's own.
+inline uint32_t hw_threads_override() {
+  static const uint32_t n = [] {
+    const char* e = getenv("ARC_HW_THREADS");
+    if (!e || !*e) return 0u;
+    errno = 0;
+    char* end = nullptr;
+    const long v = strtol(e, &end, 10);
+    if (errno || end == e || *end || v <= 0 || v > 65536) {
+      LOG_WRN("inferzero: ARC_HW_THREADS=%s ignored (1 to 65536): the GPU's own hardware threads\n", e);
+      return 0u;
+    }
+    LOG_INF("inferzero: ARC_HW_THREADS=%ld (developer-only setting): reported hardware threads only, not the GPU's "
+            "work or speed\n", v);
+    return (uint32_t)v;
+  }();
+  return n;
+}
 // this thread's GPU's hardware threads (EUs x threads per EU: a Pro B70 2,048, a B60 1,280); 0 if not known
 inline uint32_t hw_threads() {
+  if (const uint32_t override_n = hw_threads_override()) return override_n;
   Dev& d = D();
   if (d.hw_thr < 0) {
     ze_device_properties_t dp{};
@@ -2257,6 +2283,11 @@ inline void dep_launch(const ZKernel* k) {
   else dep_steps.launch(uses);
 }
 inline std::atomic<uint64_t> launch_n{0}, launch_ns{0}, setarg_ns{0};
+// (the launches of one step of a feature, a picture, a draft, a card of a split: "launches, KEY: N (WHAT)", the lines
+//  tests/test_launch_budget.ps1 and .sh read; nothing without ARC_LAUNCH_STATS)
+inline void print_launches(const std::string& key, double n, const std::string& what) {
+  if (launch_stats) printf("launches, %s: %.0f (%s)\n", key.c_str(), n, what.c_str());
+}
 struct LaunchTimer {
   std::atomic<uint64_t>& acc;
   std::chrono::steady_clock::time_point t0 = launch_stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -2551,7 +2582,10 @@ inline cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel k, cl_uint dim,
     return -54;  // (CL_INVALID_WORK_GROUP_SIZE)
   }
   if (zrt::launch_dry.load(std::memory_order_relaxed)) return CL_SUCCESS;  // (runz --spill-dry: made, not run)
-  if (zrt::launch_stats) zrt::D().ls_k.fetch_add(1, std::memory_order_relaxed);  // (a segment has a kernel: the next cut ends it)
+  if (zrt::launch_stats) {
+    zrt::D().ls_k.fetch_add(1, std::memory_order_relaxed);  // (a segment has a kernel: the next cut ends it)
+    zrt::D().g().ln_n.fetch_add(1, std::memory_order_relaxed);  // (a sum thread's: its GPU's)
+  }
   zrt::last_k = k;
   if (zrt::dep_stats) zrt::dep_launch(k);
   gpufail::last_kernel.store(k->name.c_str(), std::memory_order_relaxed);  // (the failsafe's messages)

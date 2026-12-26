@@ -297,6 +297,10 @@ class VisionGemma4;
 class VisionGemma4U;
 struct TpComm;
 class TpEngine;
+class Engine;
+inline bool pp_pipe_wanted(const Engine& last, const int* tokens, int n);
+inline const std::vector<float>* pp_forward_served(Engine& last, const int* tokens, int n);
+inline size_t pp_pipe_seg_for(const Engine& last);
 #include "mgpu/tp_mirror.h"  // (serverz --gpus: shard 0's calls run on every shard)
 
 class Engine {
@@ -313,6 +317,7 @@ class Engine {
   friend class AudioGemma4U;
   friend class WhisperEngine;  // (an engine without a language model, Bare)
   friend struct TpMirror;
+  friend class PpEngine;
 
  public:
   int mtp_global_argmax(float local_max, int local_id, bool reduced);
@@ -1291,6 +1296,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   }
   const float* pp_in_ = nullptr;
   std::vector<float>* pp_out_ = nullptr;
+  bool pp_chunked_ = false, pp_no_head_ = false;  // (PpEngine pipeline: one chunk per call, head on final chunk)
+  bool pp_pipe_input_ok(const int* tokens, int n) const { return !use_rpos_ && !keep_rows && !media_rows(tokens, n); }
   // (Inkling 2, whose token visits its loop core's layers several times: a call runs the segment of visits
   //  [pp_seg_lo_, pp_seg_hi_), set by PpEngine's schedule; a stage may get several segments of one forward, the first
   //  and the last said by pp_seg_first_ / pp_seg_final_. Every other model: one call a stage, its whole range)
@@ -1332,6 +1339,9 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   //  the drafter overfills, each context pass pages its weights in and the model's out: ~13 s a call)
   bool dfl_later = false;
   const std::vector<float>& forward(const int* tokens, int n) {
+    if (pp_front_ && tp_depth_ == 0 && !pp_chunked_ && pp_pipe_wanted(*this, tokens, n)) {
+      if (const std::vector<float>* out = pp_forward_served(*this, tokens, n)) return *out;
+    }
     deferred_ = false;  // (engine_compact.h: this call's head, if deferred, sets it again)
     TP_MIRROR_ROWS(forward(tokens, n), TpMirror::kLogits, 0);
     const int more = std::exchange(prompt_more, 0);  // (after the mirror: a layer split's earlier stages copy it there)
@@ -1369,7 +1379,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // matmuls, whose passes cost more (a 12B, ~11 / 22 / 27 tokens 1.1 / 1.2 / 1.25 -> 0.6 / 0.85 / 1.1 s; ~40: 1.25 ->
     // 1.4)
     const int few = q2mm_ ? 32 : 40;
-    const int step = !keep_rows && !w8_resident && !stream_ && n <= few && max_chunk >= 64 ? 8 : max_chunk;
+    const int step = !pp_chunked_ && !keep_rows && !w8_resident && !stream_ && n <= few && max_chunk >= 64 ? 8
+                                                                                                            : max_chunk;
     // (progress inside a chunk, from the layers the GPU has finished: zrt::mark_add. A 4,096-token chunk is ~22 s on a
     //  125H; not for a short one, nor a layer split's stage, whose layers are not the prompt's share done. A mark
     //  submits the list being recorded (ARC_BATCH), so there one every 8 layers; short is under 1,024 tokens on a
@@ -1414,13 +1425,18 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
         continue;
       }
       if (mtp_block_) mtp_prefill(tokens + c0, T, Mp, pos - T);
-      if (c0 + T >= n) head(T);
+      if (!pp_no_head_ && c0 + T >= n) head(T);
       if (profile) collect_profile();
     }
     if (!pp_end()) {
       static const std::vector<float> none;
       collect_profile();
       return none;
+    }
+    if (pp_no_head_) {
+      zrt::sync();
+      collect_profile();
+      return host_rows(logits_host_);
     }
     if (!skip_logits_read())  // (engine_compact.h: the caller compacts the row on the GPU instead)
       CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)n_logits() * 4, logits_host_.data(), 0,
@@ -2870,7 +2886,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "npu/engine_npu.h"  // (the NPU experiment: a share of the Qwen FFN's gate / up on the NPU, ARC_NPU=1)
 
 #include "xe2/engine_moe_xw.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
-#include "xe2/engine_ink_x.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
+#include "gemm/strategies/ink_attn.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
 #include "engine_moe.h"  // (Mixture-of-experts FFN (qwen35moe, Flash Next))
 #include "engine_moe_seg.h"  // (ARC_MOE_SEG: the experts' gate / up decoded once per layer-major segment)
 
