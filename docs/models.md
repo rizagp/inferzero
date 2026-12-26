@@ -16,8 +16,8 @@
 
 **Gemma 4 (`gemma4`) runs on new code** on the shared layers, still being checked on the cards
 ([design-gemma4-new.md](design-gemma4-new.md)): Google's QAT Q4_0 files of the E2B, E4B, 12B, 26B and 31B, with their
-`mmproj` for images and sound (sound on the E2B, E4B and 12B) and an `mtp-*.gguf` drafter, on one GPU or with
-`--split layer`. A file of other weight types is refused with one line. The releases up to 2026.12.25.01 have the old
+`mmproj` for images and sound (sound on the E2B, E4B and 12B) and an `mtp-*.gguf` drafter, on one GPU or
+several. A file of other weight types is refused with one line. The releases up to 2026.12.25.01 have the old
 code.
 
 **Fine-tunes of these architectures run as they are.** Checked 2026-11-01: Ornith 1.5 35B-A3B (ornith-ai, MIT; a

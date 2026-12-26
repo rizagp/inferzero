@@ -2,8 +2,8 @@
 
 `runz --gpus N` splits a dense Qwen3.5 / 3.6 / 3.8 model (the 27B, the 9B, the 4B), the Qwen3.6 35B-A3B MoE
 (and fine-tunes of it such as Ornith 1.5 35B), Qwen4 35B-A3B, Qwen3.8 Flash Next or DeepSeek-V4.1-Flash over N GPUs with
-tensor parallelism, Inkling 2 and Muse Glimmer 1.5 too; see "Mixture of experts", "Flash Next", "DeepSeek-V4.1-Flash",
-"Inkling 2" and "Muse Glimmer" below. Each GPU reads 1/N of the weights per token, so token generation can get up to N
+tensor parallelism, Inkling 2, Muse Glimmer 1.5 and Gemma 4 too; see "Mixture of experts", "Flash Next", "DeepSeek-V4.1-Flash",
+"Inkling 2", "Muse Glimmer" and "Gemma 4" below. Each GPU reads 1/N of the weights per token, so token generation can get up to N
 times faster. Generation is bound by memory bandwidth, so this is the only kind of split that speeds it up; a layer
 split (`--split layer`) only adds capacity. It takes every model but DeepSeek-V4.1.
 The server uses both: `serverz --gpus N` (see "The server" below).
@@ -843,6 +843,14 @@ against the f32 reference (`--kl-ref`, chunk 512):
 - By layers too (`--split layer`): 2, 3 and 4 stages give one GPU's logits bit for bit, with and without DFlash2.
 
 **Not yet:** the speed, which needs the cards; what Glimmer lacks on one GPU too.
+
+## Gemma 4 (gemma4, 2026-12-26, the tensor split)
+
+Its layers differ: the sliding ones have several kv heads, the global ones few (the 12B's one), of 512 dims instead of
+256. So the split divides the q heads, the same block of them in every layer on a GPU, and a layer's kv heads follow
+from the block (`tp_rules::head_block`, `kv_block`). Over 2 GPUs each has half of the q heads; over 3 the first has
+half, the others a quarter each. `ARC_TP_WEIGHTS` moves the FFN's columns and the vocabulary's rows, not the heads.
+What each part does: [design-gemma4-new.md](design-gemma4-new.md), "The splits". Not measured yet.
 
 ## Experts in RAM (GPUs with memory of their own)
 

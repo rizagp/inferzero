@@ -10,9 +10,14 @@
 //
 // No kernel and no layer code of its own: layer_attn, layer_ffn and the shared GEMVs, within KvdDims, the scope that
 // gives the engine the drafter's width, FFN and q heads. It holds no state, so a rejected draft leaves nothing behind.
+//
+// A model split by tensors: every GPU holds a part of the K / V, so the drafter runs on all of them: its q heads
+// divided as the model (the same share of them, tp_rules::head_block), their outputs summed, its head by vocabulary
+// rows; its FFN and projections, a few MB, whole on every GPU. The GPUs agree on each draft (mtp_global_argmax,
+// mtp_stop_agree).
   bool kvd_ = false;
   struct KvDrafter {
-    int E = 0, F = 0, nh = 0;
+    int E = 0, F = 0, nh = 0;  // (nh: this GPU's of a split)
     std::vector<Layer> layers;
     GpuWeight pre, post, head;
     cl_mem norm = nullptr, in = nullptr, x = nullptr, h = nullptr;  // (in: [embedding | hidden state])
@@ -26,21 +31,23 @@
     Engine& e;
     int E, F, nh, n_ple;
     float cap;
-    bool moe, beside, q2_off;
+    bool moe, beside, q2_off, ffn_whole;
     cl_mem x;
     int T;
     explicit KvdDims(Engine& g)
         : e(g), E(g.hp.n_embd), F(g.hp.n_ff), nh(g.hp.n_head), n_ple(g.hp.n_ple), cap(g.hp.softcap), moe(g.hp.moe),
-          beside(g.hp.moe_beside_ffn), q2_off(g.q2_off_), x(g.x_), T(g.cur_T_) {
+          beside(g.hp.moe_beside_ffn), q2_off(g.q2_off_), ffn_whole(g.tp_ffn_whole_), x(g.x_),
+          T(g.cur_T_) {
       e.hp.n_embd = e.kvd_d_.E, e.hp.n_ff = e.kvd_d_.F, e.hp.n_head = e.kvd_d_.nh, e.hp.n_ple = 0;
       e.hp.softcap = 0.0f, e.hp.moe = e.hp.moe_beside_ffn = false;
+      e.tp_ffn_whole_ = true;
       e.q2_off_ = true;  // (one int8 pass: a draft is checked by the model)
       e.x_ = e.kvd_d_.x, e.cur_T_ = 1;
     }
     ~KvdDims() {
       e.hp.n_embd = E, e.hp.n_ff = F, e.hp.n_head = nh, e.hp.n_ple = n_ple;
       e.hp.softcap = cap, e.hp.moe = moe, e.hp.moe_beside_ffn = beside;
-      e.q2_off_ = q2_off, e.x_ = x, e.cur_T_ = T;
+      e.q2_off_ = q2_off, e.tp_ffn_whole_ = ffn_whole, e.x_ = x, e.cur_T_ = T;
     }
     KvdDims(const KvdDims&) = delete;
     KvdDims& operator=(const KvdDims&) = delete;
@@ -83,6 +90,7 @@
     const zrt::OomThrows oom;
     try {
       kvd_read(path);
+      kvd_mems_.assign(mems_.begin() + m0, mems_.end());
     } catch (const std::exception& e) {
       LOG_WRN("--mtp: the drafter %s: %s; the model runs without it\n", path.c_str(), e.what());
       while (mems_.size() > m0) {
@@ -91,6 +99,24 @@
       }
       kvd_d_ = KvDrafter{};
     }
+  }
+  // (a split where another GPU could not load it: none drafts, TpEngine)
+  std::vector<cl_mem> kvd_mems_;
+  void kvd_drop() {
+    if (!kvd_) return;
+    clFinish(cl_.queue);
+    for (cl_mem m : kvd_mems_)  // (a view goes with the buffer it is of)
+      if (std::find(mems_.begin(), mems_.end(), m) != mems_.end()) free_buf(m);
+    kvd_mems_.clear();
+    kvd_d_ = KvDrafter{};
+    has_mtp = kvd_ = false;
+  }
+  // a drafter's matrix as this GPU holds it: rows r, columns c (empty: all)
+  GpuWeight kvd_weight(const GgufFile& d, const std::string& name, const TpRuns& r, const TpRuns& c) {
+    if (!tp_on()) return gemv_weight(d, name);
+    GgufTensor t = mat(d.get(name));
+    t.name = "drafter." + name;  // (tp_slice keeps its parts by name)
+    return gemv_weight(tp_slice(t, r, c), name);
   }
   void kvd_read(const std::string& path) {
     kvd_d_.file = std::make_unique<GgufFile>(path);
@@ -102,8 +128,15 @@
     const auto* pat = d.get_ints(a + "attention.sliding_window_pattern");
     D.E = I("embedding_length"), D.F = I("feed_forward_length"), D.nh = I("attention.head_count");
     if (nl < 1 || nl > 64 || !pat || (int)pat->size() != nl || D.E < 256 || D.E > hp.n_embd || D.E % 256 || D.F < 256 ||
-        D.F > 65536 || D.F % 256 || D.nh < 1 || D.nh > hp.n_head)
+        D.F > 65536 || D.F % 256 || D.nh < 1 || D.nh > (tp_on() ? tpg_.nh : hp.n_head))
       throw std::runtime_error("unsupported sizes");
+    TpRange qh{0, D.nh};
+    if (tp_on()) {
+      if (D.nh * hp.n_head % tpg_.nh || D.nh * tpq_.first % tpg_.nh)
+        throw std::runtime_error("its " + std::to_string(D.nh) + " heads do not divide over the GPUs");
+      qh = {D.nh * tpq_.first / tpg_.nh, D.nh * tpq_.second / tpg_.nh};
+      D.nh = (int)(qh.second - qh.first);
+    }
     // the model's layers whose K / V it reads: the last sliding one and the last global one
     const Layer *swa = nullptr, *full = nullptr;
     for (const Layer& L : layers_)
@@ -119,8 +152,10 @@
     want(D.pre, D.E, 2 * hp.n_embd, "nextn.pre_projection");
     D.post = gemv_weight(d, "nextn.post_projection.weight");
     want(D.post, hp.n_embd, D.E, "nextn.post_projection");
-    D.head = gemv_weight(d, "token_embd.weight");
-    want(D.head, hp.n_vocab, D.E, "token_embd");
+    if (d.get("token_embd.weight").dims.size() < 2 || d.get("token_embd.weight").dims[1] != (uint64_t)hp.n_vocab)
+      throw std::runtime_error("unexpected tensor shape: token_embd");
+    D.head = kvd_weight(d, "token_embd.weight", {tpv_}, {});
+    want(D.head, n_logits(), D.E, "token_embd");
     D.norm = vec("output_norm.weight", D.E);
     D.layers.resize(nl);
     for (int il = 0; il < nl; ++il) {
@@ -140,9 +175,10 @@
       L.att.lag = 1;
       L.rope_f = S->rope_f;
       L.kq = S->kq, L.vq = S->vq, L.ksc = S->ksc, L.vsc = S->vsc, L.kc = S->kc, L.vc = S->vc, L.vwin = S->vwin;
-      L.wq = gemv_weight(d, p + "attn_q.weight");
+      const TpRuns heads{{qh.first * hd, qh.second * hd}};
+      L.wq = kvd_weight(d, p + "attn_q.weight", heads, {});
       want(L.wq, D.nh * hd, D.E, "attn_q");
-      L.wo = gemv_weight(d, p + "attn_output.weight");
+      L.wo = kvd_weight(d, p + "attn_output.weight", {}, heads);
       want(L.wo, D.E, D.nh * hd, "attn_output");
       L.gate = gemv_weight(d, p + "ffn_gate.weight");
       want(L.gate, D.F, D.E, "ffn_gate");
@@ -191,7 +227,7 @@
     rmsnorm_quant(x_, 0, D.norm, D.E, 16, 1, 1);
     std::optional<zrt::LaunchGroup> lg;  // (the head and the next hidden state read the same row)
     if (dense_group_ok(1, {&D.head, &D.post})) dense_group(lg);
-    linear("draft_head", D.head, 16, logits_, hp.n_vocab, 0, 0, true);
+    linear("draft_head", D.head, 16, logits_, D.head.N, 0, 0, true);
     linear("draft_out", D.post, 16, D.h, Em, 0, 0, true);
   }
   std::vector<int> kvd_draft(int tok, int max_drafts) {
@@ -200,15 +236,18 @@
     max_drafts = std::clamp(max_drafts, 1, std::clamp(opt.mtp_drafts, 1, kMaxDrafts));
     if (pos + 1 + max_drafts > ctx) max_drafts = std::max(1, ctx - pos - 1);
     cl_mem h = hlast_;
+    const size_t nl = (size_t)kvd_d_.head.N;
     for (int t = tok;;) {
       kvd_step(t, h);
-      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, (size_t)hp.n_vocab * 4, mtp_logits_host_.data(), 0,
-                                   nullptr, nullptr));
-      t = (int)logit_scan::first_max(mtp_logits_host_.data(), mtp_logits_host_.size());
+      CL_CHECK(clEnqueueReadBuffer(cl_.queue, logits_, CL_TRUE, 0, nl * 4, mtp_logits_host_.data(), 0, nullptr,
+                                   nullptr));
+      const size_t at = logit_scan::first_max(mtp_logits_host_.data(), nl);
+      const float mx = mtp_logits_host_[at];
+      t = mtp_global_argmax(mx, (int)at, false);  // (a split: the best of every GPU's rows)
       drafts.push_back(t);
       if ((int)drafts.size() >= max_drafts) break;
-      const double z = logit_scan::exp_sum(mtp_logits_host_.data(), mtp_logits_host_.size(), mtp_logits_host_[t]);
-      if (1.0 / z < opt.mtp_min_p) break;  // (not confident: fewer drafts to verify)
+      const double z = logit_scan::exp_sum(mtp_logits_host_.data(), nl, mx);
+      if (tp_on() ? mtp_stop_agree(mx, z) : 1.0 / z < opt.mtp_min_p) break;  // (not confident: fewer drafts to verify)
       h = kvd_d_.h;
     }
     collect_profile();

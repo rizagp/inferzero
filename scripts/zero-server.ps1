@@ -566,8 +566,8 @@ Common options for start / restart:
   -Npu on|off        part of each prompt on the NPU (27B)
   -Whisper auto|off  speech to text (Transcripts / Meetings tabs)
   -Slots <N>         conversations at once          -Host 0.0.0.0   reachable from other computers
-  -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, DeepSeek-V4.1;
-                     Gemma 4 by layers)
+  -Gpus <N>          one model split over N GPUs (Qwen3.5 / 3.6 / 3.8, Qwen4, Flash Next, Inkling 2, Gemma 4,
+                     DeepSeek-V4.1)
   -Mode fast|balanced|precise   speed against accuracy (Qwen4, Flash Next; NemoChonk: fast or precise)
   -DryRun           check the options, print the server's command line and a GPU memory estimate; start nothing
 

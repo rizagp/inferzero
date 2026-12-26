@@ -88,4 +88,28 @@ inline const Rule* find(Block b, const std::string& s) {
   return nullptr;
 }
 
+// Layers of several geometries (Gemma 4: 256-dim heads with many kv-heads, 512-dim ones with few): one block of q-heads
+// a GPU, the same in every layer. Each block a power of two long and starting at a multiple of its length, the longer
+// ones first (16 heads over 3: 8 / 4 / 4), so that in a layer of any kv count it is whole kv-heads with their q-heads
+// or a power of two of one kv-head's q-heads: the kernels see an ordinary attention. {0, 0}: nh is no power of two, or
+// fewer heads than GPUs
+struct Heads { int begin = 0, end = 0; };
+inline Heads head_block(int nh, int n, int r) {
+  if (nh < 1 || (nh & (nh - 1)) || n < 1 || n > nh || r < 0 || r >= n) return {};
+  int len = nh, big = 1;  // (big blocks of len heads, then n' - big of len / 2)
+  for (int have = 1; have < n; ++have) {
+    if (big == 0) len /= 2, big = have;
+    --big;
+  }
+  const int half = len / 2;
+  if (r < big) return {r * len, (r + 1) * len};
+  const int at = big * len + (r - big) * half;
+  return {at, at + half};
+}
+// the kv-heads of a layer of nkv that the block's q-heads read
+inline Heads kv_block(Heads q, int nh, int nkv) {
+  const int hpg = nh / nkv;
+  return {q.begin / hpg, (q.end + hpg - 1) / hpg};
+}
+
 }  // namespace tp_rules

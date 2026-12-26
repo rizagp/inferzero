@@ -3,10 +3,14 @@
 ## Unreleased
 
 - **Gemma 4 anew: in the server.** Chats with reasoning and tool calls, pictures, sound, the three modes and the drafter,
-  on one GPU or with `--split layer`, for Google's QAT Q4_0 files (E2B, E4B, 12B, 26B, 31B); another Gemma 4 file is
+  on one GPU or over several, for Google's QAT Q4_0 files (E2B, E4B, 12B, 26B, 31B); another Gemma 4 file is
   listed with the reason it cannot load. A tool call follows its tool's schema token by token. Tool rounds of earlier
   turns keep their reasoning, so a new message does not have the tools' results read again. Its E4B writes transcripts
   again (`model: e4b`), and the launchers and `setup` download all five sizes with their drafter and projector.
+- **Gemma 4 anew: over several GPUs, by tensors and by layers, every size, with its drafter.** The tensor split is new
+  for Gemma 4 (the old code refused it): each GPU takes the same share of the query heads in every layer and the key /
+  value heads they read, over any number of GPUs up to the model's heads. E2B and E4B also split by layers, up to the
+  layers that read another layer's keys and values, which stay on the GPU that holds them.
 - **Gemma 4 anew: its drafter, its pictures and its audio.** Google's assistant drafter (`mtp-*.gguf`)
   runs on the shared layers and reads the model's own K / V in every mode. Both picture encoders run on the GPU: the ViT
   of the 26B, 31B, E2B and E4B with 9 launches a layer, and the 12B's embedder, which was on the CPU. So do both audio

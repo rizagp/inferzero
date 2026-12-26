@@ -145,7 +145,22 @@ rows are read in order, as text. `tools/gemma4a_ref.cpp` is the f32 reference of
   `--chunk` the pictures are made smaller, which the log says.
 - The three modes in the model list and as `-fast` / `-precise`; slots, saved chats, the prompt cache and
   `--split layer` are the shared ones. A file that is not Google's Q4_0 is listed with the reason it cannot load.
-- Missing: the tensor split, DFlash2, the E4B as a transcript model, the launchers' entries, the web UI's checks.
+- The E4B as a transcript model (`model: e4b`, `tools/server_whisper_asr.h`) and the launchers' entries (branch
+  `feat/gemma4-launchers`).
+- Missing: DFlash2, the web UI's choice of the E4B for transcripts and its checks.
+
+**The splits** (step 10, not run on a GPU yet).
+- By tensors (`zero/mgpu/engine_tp_shard.h`): one block of q heads a GPU, the same in every layer, each a power of two
+  long and the longer ones first (16 heads over 3 GPUs: 8 / 4 / 4; `tp_rules::head_block`). A layer's kv heads are the
+  ones its block reads: whole ones in the sliding layers, a part of one in the 12B's global layers, where the GPUs that
+  share a kv head each keep its K / V. So every kernel sees an ordinary attention. The dense FFN by columns; the 26B's
+  dense FFN whole on every GPU beside its divided experts, the per-layer values of E2B and E4B whole too.
+- Its sums a layer: the attention's and the FFN's outputs before their norms; the 26B's attention and experts.
+- The drafter runs on every GPU, as each holds a part of the K / V it reads: its q heads by the same blocks, its head by
+  vocabulary rows, one sum a layer; the GPUs agree on each draft.
+- By layers, E2B and E4B: a later stage makes the per-layer values itself from the tokens, and no cut comes after the
+  second last layer with K / V of its own (`PpEngine::cut_before_shared`).
+- `tests/test_split_sim` compares the three small models split with one GPU's logits, on one card.
 
 **The encoders' products in H8 wide** (`ARC_VIT_H8`, `zero/gemm/strategies/enc_h8.h`): a third form beside the f16 one
 and its DPAS form, for the layers of every image encoder, not Gemma's alone. The weights are rotated and rounded to int8

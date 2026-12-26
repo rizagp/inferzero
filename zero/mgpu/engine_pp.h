@@ -91,19 +91,31 @@ class PpEngine {
         }
     }
   }
+  // Gemma 4's E2B and E4B: the last `shared` layers read the K / V of the last two that have their own, so no cut comes
+  // after the first of those two; each stage before still a layer
+  static void cut_before_shared(std::vector<int>& c, int NL, int shared) {
+    const int n = (int)c.size() - 1, at = NL - shared - 2;  // (the last cut's latest place)
+    if (shared <= 0) return;
+    if (at < n - 1)
+      throw std::runtime_error("--split layer: this model's shared K / V leave room for " +
+                               std::to_string(std::max(1, at + 1)) + " GPUs");
+    for (int i = n - 1; i >= 1; --i) c[i] = std::min(c[i], at - (n - 1 - i));
+  }
   // the layers' cut over n stages: stage r has the layers [cut[r], cut[r + 1]); shares by GPU (empty: auto VRAM
   // shares); core_ends: a loop core's cuts moved to its ends (the automatic shares: no shares given)
   static std::vector<int> cut(const std::string& path, int n, const std::vector<double>& shares, bool core_ends) {
     if (n < 2 || n > 64) throw std::runtime_error("--split layer: 2 to 64 GPUs");
-    int NL = 0;
+    int NL = 0, shared = 0;
     Loop l;
     {
       GgufFile g(path);
       const std::string a = g.get_str("general.architecture");
       NL = (int)g.get_int(a + ".block_count", 0) - (int)g.get_int(a + ".nextn_predict_layers", 0);  // (not the MTP layer)
       l = loop_of(g);
+      shared = (int)g.get_int(a + ".attention.shared_kv_layers", 0);
     }
     std::vector<int> c = cut_layers(NL, n, shares.empty() ? auto_shares(n) : shares);
+    cut_before_shared(c, NL, shared);
     if (core_ends && l.start < l.end) cut_at_core_ends(c, l);
     return c;
   }

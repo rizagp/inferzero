@@ -710,6 +710,7 @@
     const int Mp = 16;
     if (pp_first()) embed(toks.data(), B, Mp);
     else {
+      pp_ple_inputs(toks.data(), B, Mp);
       pp_enter(0, B, Mp);  // (a layer split's later stage: the stage before's rows, zero/mgpu/engine_pp.h)
       if (has_ple()) ple_embed(toks.data(), B);
     }

@@ -1313,6 +1313,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   }
   // A later stage's rows into x_, from row t0 of the call, and what its first layer finds ready on one GPU.
   void pp_enter(int t0, int T, int Mp) { pp_load(t0, T, Mp, x_); }
+  // Per-layer embeddings (Gemma 4's E2B and E4B) on a later stage: every layer reads values made from the tokens and
+  // their embeddings, so a later stage makes them itself, as embed() does, and then takes the stage before's rows
+  void pp_ple_inputs(const int* tokens, int T, int Mp) {
+    if (hp.n_ple) embed(tokens, T, Mp);
+  }
   void pp_save(int t0, int T, cl_mem src) {
     if (hp.inkling) return ink_pp_io(pp_seg_hi_, t0, T, false);  // (the hand-off after this segment)
     const size_t W = hp.hce();
@@ -1387,6 +1392,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       att_guard(T);  // (a snapshot's rings' window copied before this chunk overwrites it: engine_rings.h)
       if (pp_emb()) embed(tokens + c0, T, Mp);
       else {
+        pp_ple_inputs(tokens + c0, T, Mp);
         pp_enter(c0, T, Mp);  // (a layer split's later stage: the stage before's rows)
         if (has_ple()) ple_embed_tokens(tokens + c0, T);
       }
@@ -1623,7 +1629,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     const int Mp = n >= 128 ? std::min((n + 127) / 128 * 128, max_chunk) : (n + 15) / 16 * 16;
     cur_T_ = n;
     const bool own = pp_emb();  // (else a layer split's later stage: the stage before's rows)
-    if (!own) {  // (the PLE layer's ids when it is here)
+    if (!own && !hp.n_ple) {  // (the PLE layer's ids when it is here)
       pp_load(0, n, Mp, x_);
       if (has_ple()) ple_embed(std::vector<int>(n, hp.ple_img >= 0 ? hp.ple_img : (int)hp.ple_eos).data(), n);
     } else if (hp.hc) {
@@ -1645,7 +1651,10 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       CL_CHECK(clEnqueueWriteBuffer(cl_.queue, x_, CL_TRUE, 0, (size_t)Mp * hp.n_embd * 4, x_host_.data(), 0, nullptr,
                                     nullptr));
     }
-    if (hp.n_ple) ple_inputs(nullptr, nullptr, n, Mp);
+    if (hp.n_ple) {
+      ple_inputs(nullptr, nullptr, n, Mp);
+      if (!own) pp_load(0, n, Mp, x_);  // (the rows above gave this stage's per-layer values: pp_ple_inputs)
+    }
     att_guard(n);
     {
       struct Joined { bool& j; ~Joined() { j = false; } } span{joined_};  // (also on a throw)

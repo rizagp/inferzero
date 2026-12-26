@@ -12,6 +12,8 @@
 //    K / V of the last sliding or global layer that has its own (AttnLayer::kv_from);
 //  - the 26B: experts beside each layer's dense FFN (moe_beside_ffn, zero/engine_streams.h experts_beside);
 //  - the head: output_norm, the embeddings as the output matrix, a tanh softcap.
+// A split by tensors: zero/mgpu/engine_tp_shard.h. By layers: PpEngine::cut keeps the layers that read another's K / V
+// on the GPU that holds it.
 // llama.cpp's graph is the reference; tools/ref_forward.cpp's gemma4_layers follows it in f32 for the KL.
 
  public:
@@ -34,8 +36,6 @@
  private:
   void load_hparams_gemma4() {
     if (const std::string no = gemma4_refusal(f_); !no.empty()) throw std::runtime_error(no);
-    if (opt.tp_size > 1)
-      throw std::runtime_error("Gemma 4 does not run split by tensors yet: one GPU, or --split layer");
     const std::string a = hp.arch;
     auto I = [&](const std::string& k, int64_t def = -1) {
       int64_t v = f_.get_int(a + "." + k, def);
@@ -73,8 +73,6 @@
     hp.n_ple = (int)f_.get_int(a + ".embedding_length_per_layer_input", 0);
     if ((hp.n_ple != 0 && hp.n_ple != 256) || n_kv < 1 || n_kv > hp.n_layer)
       throw std::runtime_error("unsupported Gemma 4 per-layer embedding size or shared layers");
-    if (hp.n_ple && (opt.pp_begin > 0 || opt.pp_end >= 0))
-      throw std::runtime_error("Gemma 4's E2B and E4B run on one GPU: their layer split is not written yet");
     if (hp.n_expert = (int)f_.get_int(a + ".expert_count", 0); hp.n_expert > 0) {
       hp.moe = hp.moe_std = hp.moe_beside_ffn = true;
       hp.n_embd_exp = hp.n_embd;  // (by the latent experts' path, on the residual's own width)

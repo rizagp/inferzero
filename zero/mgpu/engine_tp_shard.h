@@ -41,6 +41,12 @@
 // columns of attn_output; FFN columns as above. The output norms (post_norms) need the whole output: block_out sums
 // the partial outputs into big_ and every GPU norms the sum into x_. Each shard keeps its own sliding-window rings
 // and their snapshots' windows through the mirrored calls (zero/engine_rings.h). docs/multi-gpu.md, "Muse Glimmer".
+//
+// Gemma 4 (gemma4, 2026-12-26): one block of q-heads a GPU, the same in every layer (tp_rules::head_block), and in each
+// layer the kv-heads they read (tp_rules::kv_block): the sliding layers' several, the global layers' few, of which GPUs
+// may share one. The dense models' FFN by columns; the 26B's dense FFN whole on every shard beside its divided experts
+// (tp_ffn_whole_: it would add a sum a layer for a few MB); E2B's and E4B's per-layer values whole. The drafter that
+// reads the model's K / V (engine_draft_kv.h) divides its attention by the same blocks and its head by vocabulary rows.
 
  public:
   TpComm* tp_ = nullptr;  // (set by TpEngine before the first forward)
@@ -91,7 +97,14 @@
   //  attention compute. 35B over 3: each of 2 GPUs reads half the K / V where each of 3 read all of it, for 10 more
   //  sums per token)
   bool tp_att_kv_ = false, tp_att_idle_ = false;
-  TpRange tpq_{0, 0};  // (this shard's q-heads, global ids; with tp_att_qsplit_ only)
+  TpRange tpq_{0, 0};  // (this shard's q-heads, global ids; with tp_att_qsplit_ and tp_att_blk_ only)
+  bool tp_att_blk_ = false;    // (Gemma 4: q-heads by tp_rules::head_block, kv-heads by the layer: tp_layer_kv)
+  std::vector<int> tpg_lkv_;   // (its layers' kv-heads in the whole model; hp.attn_layers holds the shard's)
+  bool tp_ffn_whole_ = false;  // (the dense FFN whole on every shard, the attention divided)
+  TpRange tp_layer_kv(int il) const {
+    const tp_rules::Heads g = tp_rules::kv_block({(int)tpq_.first, (int)tpq_.second}, tpg_.nh, tpg_lkv_[il]);
+    return {g.begin, g.end};
+  }
   cl_kernel k_tp_moe_mask_ = nullptr, k_tp_moe_scatter_ = nullptr, k_tp_moe_tiles1_ = nullptr,
             k_tp_moe_combine_ = nullptr, k_tp_moe_combine_vec_ = nullptr;
   // ARC_TP_WEIGHTS is rank ordered. An unset value deliberately keeps the old integer partition exactly.
@@ -291,17 +304,18 @@
     // (latent experts, NemoChonk, 2026-12-23: the routed experts split, their sum in the latent space added over the
     //  GPUs; everything else whole on every shard, tp_dense_whole_: about a tenth of its weights)
     // (Nemotron-H MoE the same: its experts work at the model's own width, their sum goes into the residual)
-    const bool lat = hp.n_embd_exp > 0 && moe;
+    const bool g4 = hp.gemma4;  // (the top of this file)
+    const bool lat = hp.n_embd_exp > 0 && moe && !g4;
     tp_dense_whole_ = lat;
     if (hp.inkling && !ink)
       throw std::runtime_error("multi-GPU (--gpus): Inkling 2 splits with its experts streamed (the default); "
                                "ARC_INK_RESIDENT=1 and ARC_ZERO_NO_STREAM run on one GPU");
-    if ((hp.arch != "qwen35" && !(hp.arch == "qwen35moe" && moe) && !fn && !ds && !ink && !glim && !lat) ||
+    if ((hp.arch != "qwen35" && !(hp.arch == "qwen35moe" && moe) && !fn && !ds && !ink && !glim && !lat && !g4) ||
         (hp.hc && !fn) ||
         hp.qwen3)
       throw std::runtime_error("multi-GPU (--gpus) runs Qwen3.5 / 3.6 / 3.8 models (dense, the 35B-A3B MoE, Flash "
-                               "Next), DeepSeek-V4.1, Inkling 2 (its experts streamed), Muse Glimmer, NemoChonk "
-                               "and Nemotron-H MoE only for now (this is " + hp.arch + ")" +
+                               "Next), DeepSeek-V4.1, Inkling 2 (its experts streamed), Muse Glimmer, Gemma 4, "
+                               "NemoChonk and Nemotron-H MoE only for now (this is " + hp.arch + ")" +
                                (""));
     if (r < 0 || r >= N) throw std::runtime_error("tensor parallel: bad rank");
     tpg_ = {hp.ssm_nk, hp.ssm_nv, hp.n_head, hp.n_head_kv, hp.n_ff, hp.n_ff_shexp, hp.n_vocab};
@@ -311,14 +325,28 @@
                                  "); try " + (N > 2 ? "2" : "1"));
     };
     // (k-heads in pairs: a pair's 2 x 128 v-values are one 256-value block of ssm_out's columns)
-    if (!ds && !ink && !glim && !lat)
+    if (!ds && !ink && !glim && !lat && !g4)
       need(hp.ssm_nk > 0 && hp.ssm_nk % 2 == 0 && hp.ssm_nk / 2 >= N && hp.ssm_nv % hp.ssm_nk == 0, "DeltaNet heads");
     // (MoE: fewer kv-heads than GPUs keeps the attention whole on every shard, it is a small part of the weights; or
     //  divides it by q-head where that splits evenly, see tp_att_qsplit_)
     // (latent experts: always whole, as tp_dense_whole_ says: tp_out adds nothing up for them. Nemotron-H's 2 kv-heads
     //  were divided over 2 GPUs and their halves never summed, until 2026-12-24)
-    tp_att_whole_ = moe && (hp.n_head_kv < N || lat);
-    {
+    tp_att_whole_ = moe && !g4 && (hp.n_head_kv < N || lat);
+    if (g4) {
+      const tp_rules::Heads q = tp_rules::head_block(hp.n_head, N, r);
+      need(q.end > q.begin, "attention heads");
+      tp_att_blk_ = true;
+      tpq_ = {q.begin, q.end};
+      tpg_lkv_.clear();
+      for (gemm::AttnLayer& a : hp.attn_layers) {
+        const int nkv = att_nkv(a);
+        tpg_lkv_.push_back(nkv);
+        const tp_rules::Heads g = tp_rules::kv_block(q, hp.n_head, nkv);
+        a.nkv = g.end - g.begin;
+        if (nkv == hp.n_head_kv) tpkv_ = {g.begin, g.end};  // (the model's own count, a sliding layer's)
+      }
+      tp_ffn_whole_ = moe;
+    } else {
       const int nkv = hp.n_head_kv, hpg_g = nkv > 0 ? hp.n_head / nkv : 0;
       // (opt-in until B60s measure it: it adds a sum per attention layer, which costs more than it saves at short
       //  contexts, and saves K / V reads and attention work at long ones)
@@ -370,7 +398,7 @@
     // (Inkling's dense matrices are BF16, Q8_0 on load: attn_output's columns cut in whole 32-value blocks, 3 q-heads
     //  of 128 a kv-head; and its attention divided, never whole: the sums after it are its own)
     const int ocols = ink ? 32 : 256;
-    need(tp_att_whole_ || tp_att_qsplit_ || tp_att_kv_ ||
+    need(tp_att_whole_ || tp_att_qsplit_ || tp_att_kv_ || tp_att_blk_ ||
              (hp.n_head_kv >= N && hp.n_head % hp.n_head_kv == 0 &&
               (hp.n_head / hp.n_head_kv * hp.head_dim) % ocols == 0),
          "attention heads");
@@ -402,10 +430,10 @@
     }
     tpkv_ = tp_att_whole_ ? TpRange{0, hp.n_head_kv}
             : tp_att_kv_ ? TpRange{tp_att_idle_ ? 0 : r, tp_att_idle_ ? 1 : r + 1}
-            : tp_att_qsplit_ ? tpkv_  // (set with tpq_ above)
+            : tp_att_qsplit_ || tp_att_blk_ ? tpkv_  // (set with tpq_ above)
                              : tp_range(hp.n_head_kv, 1, N, r);
-    // (latent experts: the dense layers' FFN whole)
-    tpf_ = lat ? TpRange{0, hp.n_ff} : moe ? TpRange{0, 0} : tp_range(hp.n_ff, 256, N, r);
+    // (latent experts, and experts beside a dense FFN: the FFN whole)
+    tpf_ = lat || tp_ffn_whole_ ? TpRange{0, hp.n_ff} : moe ? TpRange{0, 0} : tp_range(hp.n_ff, 256, N, r);
     if (moe) tpe_ = tp_range(hp.n_expert, 1, N, r);
     tpv_ = tp_range(hp.n_vocab, 16, N, r);
     const int hpg = hp.n_head / hp.n_head_kv;
@@ -414,17 +442,22 @@
     hp.ssm_nv = tpg_.nk > 0 ? hp.ssm_nk * (tpg_.nv / tpg_.nk) : 0;  // (DeepSeek-V4.1: no DeltaNet)
     hp.ssm_d_inner = hp.ssm_nv * vd;
     hp.n_head_kv = (int)(tpkv_.second - tpkv_.first);
-    hp.n_head = tp_att_qsplit_ ? (int)(tpq_.second - tpq_.first) : hp.n_head_kv * hpg;
+    hp.n_head = tp_att_qsplit_ || tp_att_blk_ ? (int)(tpq_.second - tpq_.first) : hp.n_head_kv * hpg;
     hp.n_ff = (int)(tpf_.second - tpf_.first);
-    mtp_pin_ = moe && opt.mtp;
-    if (r == 0 && opt.mtp) mtp_g_nh_ = tpg_.nh, mtp_g_nkv_ = tpg_.nkv, mtp_g_ff_ = tpg_.ff;
+    mtp_pin_ = moe && opt.mtp && !g4;  // (Gemma 4: no MTP layer, a drafter of its own)
+    if (r == 0 && opt.mtp && !g4) mtp_g_nh_ = tpg_.nh, mtp_g_nkv_ = tpg_.nkv, mtp_g_ff_ = tpg_.ff;
     // (DFlash2, 2026-12-21: the drafter and its features on GPU 0, every shard the head over its vocabulary rows,
     //  Engine::dfl_select_split. The MTP block follows the main layers' tensor ranges, each shard its own state)
     opt.npu = 0;  // (slots stay: batched decoding over a split model, TpEngine::forward_batch)
     if (moe)
       zlog::eprintf("inferzero: GPU %d of %d (tensor split weights %s): %d of %d DeltaNet k-heads, %d of %d kv-heads%s, experts %lld-%lld of %d, %lld of %d vocabulary rows\n",
               r, N, tp_weights_label(N).c_str(), hp.ssm_nk, tpg_.nk, hp.n_head_kv, tpg_.nkv,
-              tp_att_whole_ ? " (whole on every GPU)" : tp_att_idle_ ? " (not used here: the attention runs on the first GPUs)" : tp_att_qsplit_ ? (" (q-heads " + std::to_string(tpq_.first) + "-" + std::to_string(tpq_.second - 1) + " of " + std::to_string(tpg_.nh) + ")").c_str() : "",
+              tp_att_whole_ ? " (whole on every GPU)"
+              : tp_att_idle_ ? " (not used here: the attention runs on the first GPUs)"
+              : tp_att_qsplit_ || tp_att_blk_
+                  ? (" (q-heads " + std::to_string(tpq_.first) + "-" + std::to_string(tpq_.second - 1) + " of " +
+                     std::to_string(tpg_.nh) + ")").c_str()
+                  : "",
               (long long)tpe_.first, (long long)tpe_.second - 1, hp.n_expert, (long long)(tpv_.second - tpv_.first), tpg_.vocab);
     else {
       // (Muse Glimmer: no DeltaNet, no k-heads to name)
@@ -434,8 +467,10 @@
       const std::string kv = tp_att_qsplit_ ? "kv-head " + std::to_string(tpkv_.first) + " of " +
                                                   std::to_string(tpg_.nkv) + " (q-heads " + std::to_string(tpq_.first) +
                                                   "-" + std::to_string(tpq_.second - 1) + ")"
-                                            : std::to_string(hp.n_head_kv) + " of " + std::to_string(tpg_.nkv) +
-                                                  " kv-heads";
+                             : tp_att_blk_ ? "q-heads " + std::to_string(tpq_.first) + "-" +
+                                                 std::to_string(tpq_.second - 1) + " of " + std::to_string(tpg_.nh)
+                                           : std::to_string(hp.n_head_kv) + " of " + std::to_string(tpg_.nkv) +
+                                                 " kv-heads";
       zlog::eprintf("inferzero: GPU %d of %d (tensor split weights %s): %s%s, %d of %d FFN columns, "
                     "%lld of %d vocabulary rows\n",
                     r, N, tp_weights_label(N).c_str(), dn.c_str(), kv.c_str(), hp.n_ff, tpg_.ff,
@@ -588,16 +623,18 @@
     }
     return std::max(1, most);
   }
-  // a rule's ranges on this shard (rows or columns of tensor t, by the rule's axis)
-  TpRuns tp_runs(const tp_rules::Rule& r, const GgufTensor& t) const {
+  // a rule's ranges on this shard (rows or columns of layer il's tensor t, by the rule's axis)
+  TpRuns tp_runs(const tp_rules::Rule& r, const GgufTensor& t, int il) const {
     using U = tp_rules::Unit;
     using P = tp_rules::Per;
     const int64_t per = r.per == P::State  ? hp.ssm_d_state
-                        : r.per == P::Head ? hp.head_dim
+                        : r.per == P::Head ? att_hd(attn_layer(il))
                         : r.per == P::Conv ? ink_.nc
                                            : 1;
-    const int64_t g0 = tpkv_.first, g1 = tpkv_.second, hpg = tpg_.nkv ? tpg_.nh / tpg_.nkv : 0;
-    const int64_t q0 = tp_att_qsplit_ ? tpq_.first : g0 * hpg, q1 = tp_att_qsplit_ ? tpq_.second : g1 * hpg;
+    const TpRange kv = tp_att_blk_ ? tp_layer_kv(il) : tpkv_;
+    const int64_t g0 = kv.first, g1 = kv.second, hpg = tpg_.nkv ? tpg_.nh / tpg_.nkv : 0;
+    const bool qs = tp_att_qsplit_ || tp_att_blk_;
+    const int64_t q0 = qs ? tpq_.first : g0 * hpg, q1 = qs ? tpq_.second : g1 * hpg;
     switch (r.unit) {
       case U::KQkv: {  // (channels [q | k | v])
         const int64_t nk = tpg_.nk, k0 = tpk_.first, k1 = tpk_.second;
@@ -627,7 +664,7 @@
     if (dot == std::string::npos || il < 0 || il >= hp.n_layer) return t;  // MTP layer stays whole on every shard
     const tp_rules::Rule* r = tp_rule(il, name.substr(dot + 1), false);
     if (!r) return t;
-    const TpRuns runs = tp_runs(*r, t);
+    const TpRuns runs = tp_runs(*r, t, il);
     return r->cols ? tp_slice(t, {}, runs) : tp_slice(t, runs, {});
   }
   // The share of layer matrix `name` this shard holds, by T()'s rules (1: the model is not split, or the matrix is
@@ -667,6 +704,12 @@
         case U::QHeads:
         case U::KvHeads:
         case U::QCols:
+          if (tp_att_blk_) {  // (the first GPU holds the most of every layer)
+            const tp_rules::Heads q = tp_rules::head_block(tpg_.nh, N, std::max(rank, 0));
+            if (r->unit != U::KvHeads) return (double)(q.end - q.begin) / tpg_.nh;
+            const tp_rules::Heads g = tp_rules::kv_block(q, tpg_.nh, tpg_lkv_[il]);
+            return (double)(g.end - g.begin) / tpg_lkv_[il];
+          }
           // (Fewer kv-heads than GPUs: the layout is tpkv_'s, not tp_range's, and tp_range with ARC_TP_WEIGHTS
           //  refuses fewer units than GPUs. KV split: every GPU holds one kv-head, the idle ones too. Q split: one
           //  kv-head each, and the most q-heads any GPU holds (Glimmer over 3: GPU 2's 16 of 32), or the shards plan
@@ -700,7 +743,7 @@
   // (tp_out), Flash Next's block output (tp_out_hc), or any buffer a block reads the whole output from
   void tp_out_to(const char* name, const GpuWeight& w, int Mp, int act32, cl_mem dst, bool add) {
     // (attention kept whole on every shard: its output is the same everywhere, added as in one piece)
-    if (!tp_on() || tp_dense_whole_ || (tp_att_whole_ && !strcmp(name, "gemm_o")))
+    if (!tp_on() || tp_dense_whole_ || (strcmp(name, "gemm_o") ? tp_ffn_whole_ : tp_att_whole_))
       return linear(name, w, Mp, dst, hp.n_embd, 0, add ? 1 : 0, act32);
     if (dst == x_ && add && tpo_ && tpo_out(name, w, Mp, act32)) return;  // (ARC_TP_OVERLAP: the sum on the sum thread)
     if (!tp_part_) tp_part_ = buf((size_t)max_chunk * hp.n_embd * 4);

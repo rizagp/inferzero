@@ -39,6 +39,26 @@ int main() {
   CHECK(!tp_rules::find(Block::DeltaNet, "attn_q.weight"));
   CHECK(!tp_rules::find(Block::DenseFfn, "ffn_gate_exps.weight"));
   CHECK(!tp_rules::find(Block::Attention, "attn_norm.weight"));
+  // the head blocks: every q-head once, powers of two at multiples of their length, the longest first; in a layer of
+  // any kv count whole kv-heads or a part of one
+  for (int nh = 1; nh <= 32; nh *= 2)
+    for (int N = 1; N <= nh; ++N) {
+      int at = 0, last = nh;
+      for (int k = 0; k < N; ++k) {
+        const tp_rules::Heads q = tp_rules::head_block(nh, N, k);
+        const int len = q.end - q.begin;
+        CHECK(q.begin == at && len >= 1 && !(len & (len - 1)) && q.begin % len == 0 && len <= last);
+        at = q.end, last = len;
+        for (int nkv = 1; nkv <= nh; nkv *= 2) {
+          const tp_rules::Heads g = tp_rules::kv_block(q, nh, nkv);
+          const int hpg = nh / nkv, kv = g.end - g.begin;
+          CHECK(kv == (len >= hpg ? len / hpg : 1) && g.begin * hpg <= q.begin && g.end * hpg >= q.end);
+        }
+      }
+      CHECK(at == nh);
+    }
+  CHECK(tp_rules::head_block(16, 3, 0).end == 8 && tp_rules::head_block(16, 3, 2).begin == 12);
+  CHECK(tp_rules::head_block(12, 2, 0).end == 0 && tp_rules::head_block(4, 5, 0).end == 0);
   int n = 0;
   for (const tp_rules::Rule& x : tp_rules::kRules) n += x.block == Block::DeltaNet;
   CHECK(n == 8);

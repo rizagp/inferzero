@@ -321,7 +321,7 @@ static const char* glimmer_note() {
 
 // Gemma 4's, in the same places
 static const char* gemma4_note() {
-  return "Gemma 4: new code (Google's QAT Q4_0 files; text, pictures and sound, one GPU or --split layer)";
+  return "Gemma 4: new code (Google's QAT Q4_0 files; text, pictures and sound, on one GPU or several)";
 }
 
 // Nemotron-H's, in the same places

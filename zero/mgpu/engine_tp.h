@@ -1330,10 +1330,20 @@ class TpEngine {
       if (shards_[r]->dfl_ != e0.dfl_)
         throw std::runtime_error("--gpus: GPU " + std::to_string(r) +
                                  " could not read the DFlash2 drafter that GPU 0 did: give --no-dflash");
-    comm_.mtp_on = e0.mtp_placed() || e0.dsp_on() || e0.dfl_;
+    // (Gemma 4's drafter runs on every GPU, engine_draft_kv.h: on all of them or on none)
+    bool kvd = true;
+    for (int r = 0; r < n; ++r) kvd = kvd && shards_[r]->kv_drafter_on();
+    if (!kvd) {
+      for (int r = 0; r < n; ++r) run_on({r}, [&](int q) { shards_[q]->kvd_drop(); }, false, false);
+    }
+    comm_.mtp_on = e0.mtp_placed() || e0.dsp_on() || e0.dfl_ || kvd;
     for (int r = 0; r < n; ++r) shards_[r]->mtp_split_on_ = comm_.mtp_on;
     comm_.mtp_row.assign((size_t)e0.hp.n_embd, 0.0f);
-    if (o.mtp) zlog::eprintf("inferzero: MTP drafting on the split: %s\n", comm_.mtp_on ? "on (the MTP layer is on GPU 0)" : "off (copy drafting only)");
+    if (o.mtp)
+      zlog::eprintf("inferzero: MTP drafting on the split: %s\n",
+                    kvd            ? "on (the drafter on every GPU)"
+                    : comm_.mtp_on ? "on (the MTP layer is on GPU 0)"
+                                   : "off (copy drafting only)");
     if (e0.dsp_on()) {  // (8 rows of n_embd from GPU 0, or up to 7 rows x 64 candidates' ids and values a shard)
       comm_.dsp_part = std::max((size_t)8 * e0.hp.n_embd, (size_t)2 * 7 * 64);
       comm_.dsp_x.assign((size_t)n * comm_.dsp_part, 0.0f);

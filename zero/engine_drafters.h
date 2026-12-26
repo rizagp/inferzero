@@ -1500,6 +1500,7 @@
     att_guard(T);  // (a snapshot's rings' window, see Engine::forward)
     if (pp_first()) embed(toks.data(), T, 16);
     else {  // (a layer split's later stage: the stage before's rows, as forward)
+      pp_ple_inputs(toks.data(), T, 16);
       pp_enter(0, T, 16);
       if (has_ple()) ple_embed_tokens(toks.data(), T);
     }
