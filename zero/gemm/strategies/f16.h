@@ -27,9 +27,18 @@ int vit_xmx_mode(bool enc = false) const {
   static const int env = getenv("ARC_VIT_XMX") ? atoi(getenv("ARC_VIT_XMX")) : -1;
   return gemm::encoder_xmx_mode(env, vit_forms < 0 ? -1 : vit_forms & 1, gemm_defaults().vit_xmx, enc, cl_.xmx);
 }
+// ARC_VIT_DPASW: vit_gemm_x's DPAS split over a fused EU pair, where a card has them (Alchemist: 8 lanes, discrete).
+// 1 on, 0 off, unset the GPU kind's default; dropped if the first-use check does not pass with it
+bool f16x_split() const {
+  static const int env = getenv("ARC_VIT_DPASW") ? atoi(getenv("ARC_VIT_DPASW")) : -1;
+  return (env < 0 ? gemm_defaults().vit_dpasw : env != 0) && !f16x_split_bad_ && cl_.xmx && cl_.sg8 &&
+         !zrt::integrated() && f16x_lanes() == 8 && vit_xmx_mode() != 2;
+}
+bool f16x_split_bad_ = false;
 // the form for this encoder's line in the log (E0)
 std::string f16_path_name(bool enc = false) {
-  return f16x_ok(enc) ? "f16 GEMMs on XMX" + std::string(vit_xmx_mode() == 2 ? " (DPAS emulated: tests)" : "")
+  return f16x_ok(enc) ? "f16 GEMMs on XMX" + std::string(vit_xmx_mode() == 2 ? " (DPAS emulated: tests)"
+                                                         : f16x_split()    ? " (the split DPAS)" : "")
                    : "f16 GEMMs (vit_gemm_f16, no XMX)";
 }
 gemm::Plan plan_f16(const gemm::F16In& a) {
@@ -45,6 +54,7 @@ gemm::Plan plan_f16(const gemm::F16In& a) {
   if (a.K % 16 == 0 && a.N % 16 == 0 && !f16x_no_room_ && f16x_ok(a.kind_xmx)) {  // (any count of rows)
     f.lanes = f16x_lanes();
     f.rows = 64;
+    f.split = f16x_split();
     p.why = "vit_gemm_x";
   } else {
     p.why = "vit_gemm_f16";
@@ -130,7 +140,8 @@ cl_kernel f16x_kernel(const char* name, const gemm::F16Params& f) {
   // (64 rows fit 128 registers on every XMX kind without a spill: ocloc 26.40; the emulation takes 256)
   const bool emu = vit_xmx_mode() == 2;
   return kernel("vitx", std::string(emu ? "-cl-intel-256-GRF-per-thread -DTILE_EMU " : "") + "-DVX_LANES=" +
-                            std::to_string(f.lanes) + " -DVX_TM=" + std::to_string(f.rows), name);
+                            std::to_string(f.lanes) + " -DVX_TM=" + std::to_string(f.rows) +
+                            (f.split ? " -DVX_DPASW" : ""), name);
 }
 // vit_gemm_x may run here: wanted, and its first-use check passed. The check, once a device: a product of random rows
 // and weights against vit_gemm_f16, stored and added, with rows of very different sizes, one of zeros and some past the
@@ -140,14 +151,21 @@ bool f16x_ok(bool enc = false) {
   static std::mutex mu;
   static std::map<std::string, bool> known;
   std::lock_guard<std::mutex> g(mu);
-  const std::string key = cl_.device_id + "|" + std::to_string(f16x_lanes());
-  auto it = known.find(key);
-  if (it == known.end()) {
-    const bool ok = f16x_check();
-    if (f16x_no_room_) return false;  // (vit_gemm_f16 ran in its place: nothing checked, nothing to remember)
-    it = known.emplace(key, ok).first;
-  }
-  return it->second;
+  const auto check = [&] {
+    const std::string key = cl_.device_id + "|" + std::to_string(f16x_lanes()) + (f16x_split() ? "|split" : "");
+    auto it = known.find(key);
+    if (it == known.end()) {
+      const bool ok = f16x_check();
+      if (f16x_no_room_) return false;  // (vit_gemm_f16 ran in its place: nothing checked, nothing to remember)
+      it = known.emplace(key, ok).first;
+    }
+    return it->second;
+  };
+  if (check()) return true;
+  if (f16x_no_room_ || !f16x_split()) return false;
+  f16x_split_bad_ = true;  // (the plain DPAS, checked for itself)
+  LOG_WRN("inferzero: ARC_VIT_DPASW: the split DPAS failed its check: the plain DPAS\n");
+  return check();
 }
 bool f16x_check() {
   const int K = 1152, N = 48, n = 75, M = 80, ldc = 64, off = 16;
@@ -172,7 +190,7 @@ bool f16x_check() {
     }
     a.C = out, a.acc = round == 1;
     gemm::F16Params f;
-    if (x) f.lanes = f16x_lanes(), f.rows = 64;
+    if (x) f.lanes = f16x_lanes(), f.rows = 64, f.split = f16x_split();
     mm_f16("vit_gemm_check", a, f);
   });
 }

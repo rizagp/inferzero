@@ -197,6 +197,7 @@ struct F16Params {
   int rows = 16;        // rows a sub-group
   int wgy = 8;          // row tiles a work-group, halved until it divides theirs
   bool h8 = false;      // the H8 wide tile (gemm_xw / gemm_xw8) in place of both
+  bool split = false;   // vit_gemm_x at 8 lanes with its DPAS split over a fused EU pair (dpasw)
 };
 
 // The encoders' attention (zero/gemm/strategies/vit_attn.h): out[m][h * hd + d] over n rows that all see each other

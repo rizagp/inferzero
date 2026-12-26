@@ -460,6 +460,7 @@ ARC_VIS_STATE	tests	no	docs	stays hidden: test / log / profile
 ARC_VIS_STEPS	tests	no	none	stays hidden: test / log / profile
 ARC_VIS_TEXT	tests	no	none	stays hidden: test / log / profile
 ARC_VIT_ATTN_XMX	the encoders (vision, audio, speech)	yes	kind	B-series on (Qwen images, 2026-12-18); others to measure (KindEntry::vit_attn_xmx)
+ARC_VIT_DPASW	the encoders (vision, audio, speech)	yes	docs	off until an A770 measures it (KindEntry::vit_dpasw); Alchemist only
 ARC_VIT_H8	the encoders (vision, audio, speech)	yes	docs	off on every kind until measured (KindEntry::vit_h8); 2: emulated DPAS, for tests
 ARC_VIT_Q2	the encoders (vision, audio, speech)	yes	kind	registry row
 ARC_VIT_XMX	the encoders (vision, audio, speech)	yes	kind	B-series on (Qwen images, 2026-12-18), the 140T and Alchemist since 2026-12-22 (the encoder -27 % / -15 %, #127 / #125); others to measure (KindEntry::vit_xmx)

@@ -8,6 +8,9 @@
   encoders: the conformer of E2B and E4B with 16 launches a layer (about 31 before), and the 12B's, also from the CPU.
 - **The encoders' products in H8 on the wide XMX tile, opt-in (`ARC_VIT_H8=1`):** the pictures of Qwen, Inkling 2,
   Muse Glimmer and Gemma 4, and Gemma 4's audio; on Alchemist with DPASW. Off until its speed and accuracy are measured.
+- **The encoders' products on Alchemist with the split DPAS, opt-in (`ARC_VIT_DPASW=1`):** pictures and audio. The two
+  halves of a fused pair of execution units each read half of the rows and exchange them, so the same results come from
+  fewer reads. Off until an A770 measures it.
 - **The float attention's prompt chunks on XMX, opt-in (`ARC_FA_XMX=1`):** Qwen3 dense, Qwen3-ASR's text model and
   Nemotron-H, on 16-lane and 8-lane cards. The kernel is the one Qwen4's and Flash Next's precise mode could already
   use on 16 lanes (`ARC_QSA_FX16=1`); it now takes heads of 64 to 512 dims, sliding windows in a ring cache and

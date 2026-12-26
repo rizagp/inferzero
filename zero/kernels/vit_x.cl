@@ -8,6 +8,9 @@
 // without it they are gathered from plain rows, with the same result (bench/pp_kit.cpp times both).
 // -DVX_W2D=N (16 lanes, GPUs with 2D block reads; bench/pp_kit.cpp only): the product's weights [N][K] in
 // one transposed read.
+// -DVX_DPASW (8 lanes, Alchemist; ARC_VIT_DPASW): the product's DPAS split over a fused EU pair (dpasw). The two
+// sub-groups side by side in a work-group take the same rows and other columns: each reads half of the rows' operand
+// and the hardware exchanges the halves. The same products and sums as the plain DPAS.
 // -DTILE_EMU: the DPAS emulated with shuffles (gemm/tile.h.cl, put in front), for tests on GPUs without XMX.
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 #ifndef VX_LANES
@@ -26,6 +29,10 @@ typedef short8 vx_a;
 #else
 typedef int8 vx_a;
 #define vx_mad tile_f16_sg8
+#endif
+#if defined(VX_DPASW) && VX_LANES == 8 && !defined(TILE_EMU)
+#pragma OPENCL EXTENSION cl_intel_subgroup_split_matrix_multiply_accumulate : enable
+#define VX_SPLIT 1
 #endif
 // a DPAS's B operand in one read: 8 pairs of values for each of VX_LANES columns
 #define VX_B(p) as_int8(intel_sub_group_block_read8((__global const uint*)(p)))
@@ -77,6 +84,10 @@ __kernel void vit_gemm_x(__global const half* P, __global const float* rs, __glo
 #pragma unroll
     for (int i = 0; i < VX_NA; ++i) {
       __global const half* pi = p + (size_t)i * 8 * K + k * 8;
+#ifdef VX_SPLIT  // (rows 0-3 for the pair's first sub-group, 4-7 for its second)
+      const int4 a = as_int4(intel_sub_group_block_read4((__global const uint*)(pi + (n0 & 8) * 8)));
+      s[i] = intel_sub_group_f16_f16_split_matrix_mad_k16(a, b, s[i]);
+#else
 #if VX_LANES == 16
       const vx_a a = as_short8(intel_sub_group_block_read_us8((__global const ushort*)pi));
 #else
@@ -84,6 +95,7 @@ __kernel void vit_gemm_x(__global const half* P, __global const float* rs, __glo
       const vx_a a = as_int8(intel_sub_group_block_read8((__global const uint*)pi));
 #endif
       s[i] = vx_mad(a, b, s[i]);
+#endif
     }
   }
 #pragma unroll

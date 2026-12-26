@@ -139,6 +139,16 @@ as they load, the rows as they come, and the product runs on the text model's wi
 Alchemist, after the same start check, whatever the text model itself runs on. One pass, so its KL decides; off until
 measured.
 
+**The encoders' f16 products with DPASW** (`ARC_VIT_DPASW`, `vit_x.cl -DVX_DPASW`): on Alchemist the two sub-groups of a
+fused pair took the same rows and each read all of them. With the split DPAS each reads half: 2.5 KB instead of 4.5 KB for
+every 16 values a pair's row tile takes (64 rows a sub-group: 8 blocks of rows, 1 of weights). The same sums, so its rows
+must equal the plain form's bit for bit. The encoders' attention keeps the plain DPAS: its rows stay in registers while
+every key passes, so there is no read for the split to save.
+
+**The drafters on XMX.** Gemma's own drafter runs one row at a time (above). DFlash2's products run over a block of 16
+rows with a GEMV that reads each weight once; the tile on DPAS decodes the matrix to int8 in memory first. Which is
+faster on the two cards is to be measured (`ARC_DFL_GEMV`) before a DPAS form of the 16-row product is written.
+
 On Alchemist every XMX product takes the split form (DPASW, only on cards with fused EU pairs), the B-series the
 16-lane wide tile: the dense products through `gemm_xw8.cl`, the experts and the attention through the shared kernels as
 those get it, never through a kernel of Gemma's own. DPASW gave wrong results on an A770 in two kernels in November
