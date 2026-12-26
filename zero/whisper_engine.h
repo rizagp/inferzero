@@ -278,9 +278,6 @@ class WhisperEngine : public whisper::Backend {
   }
   void collect() { e_.collect_profile(); }
 
-  // Whether the decoder's small steps run inside their neighbours' launches (the default) or in ones of their own, as
-  // before 2026-12-26 (ARC_WH_SHARED=0): the same values
-  static bool folds() { return !WhisperEncoder::own_loop(); }
   // ARC_WH_FA=1: the cross-attention on the shared float attention (float_cross_attention), not bit for bit; opt-in
   // until measured. The layers whose scores the word times read stay on wh_cross_part, which writes them
   static bool cross_fa() {
@@ -302,11 +299,10 @@ class WhisperEngine : public whisper::Backend {
     size_t g[2] = {(size_t)N, (size_t)M};
     run("bias", k, 2, g, nullptr);
   }
-  // an attention kernel's output from argument `at` on: the f32 rows out, or (folded) the next product's activations
-  void attn_out(cl_kernel k, int at, cl_mem out, int n, int Mp, bool fold) {
+  // an attention kernel's output from argument `at` on: the next product's activations
+  void attn_out(cl_kernel k, int at, int n, int Mp) {
     int nn = n, mm = Mp;
-    if (fold) set_args(k, at, nn, mm, e_.aq_, e_.asc_, e_.absum_);
-    else set_args(k, at, out);
+    set_args(k, at, nn, mm, e_.aq_, e_.asc_, e_.absum_);
   }
 
   // ---- a decoder layer's two attentions, from their projections to the activations of the output product: n rows
@@ -315,7 +311,7 @@ class WhisperEngine : public whisper::Backend {
   // sequence (each reads the ones before it), one where no two rows share a sequence (a token, beams, samples)
   void self_attention(const DecL& W, int l, const int* seq, int n, int Mp) {
     int d = hp_.d, LL = hp_.dec_layers, c = hp_.n_text_ctx, ll = l;
-    bool alone = folds();
+    bool alone = true;
     for (int i = 1; i < n && alone; ++i) alone = std::find(seq, seq + i, seq[i]) == seq + i;
     if (!alone) {
       cl_kernel k = wk("wh_kv_store");
@@ -323,13 +319,11 @@ class WhisperEngine : public whisper::Backend {
       size_t g[2] = {(size_t)d, (size_t)n};
       run("kv_store", k, 2, g, nullptr);
     }
-    const bool fold = folds();
-    cl_kernel k = wk("wh_self_attn", std::string(fold ? "-DQOUT" : "") + (alone ? " -DKV_ROW" : ""));
+    cl_kernel k = wk("wh_self_attn", alone ? "-DKV_ROW" : "");
     set_args(k, 0, qkv_, W.qkv_b, d, rseq_, rpos_, LL, c, ll, kc_, vc_);
-    attn_out(k, 10, att_, n, Mp, fold);
-    size_t g[2] = {(size_t)64 * hp_.n_head, (size_t)(fold ? Mp : n)}, lw[2] = {64, 1};
+    attn_out(k, 10, n, Mp);
+    size_t g[2] = {(size_t)64 * hp_.n_head, (size_t)Mp}, lw[2] = {64, 1};
     run("self_attn", k, 2, g, lw);
-    if (!fold) e_.quant_rows(att_, d, Mp, n, 1);
   }
   // y_ (the queries, without their bias) -> the attention over the window's A keys. hmap: the slot in save_ of each
   // head whose scores are kept, or -1; keeps: this layer has one
@@ -351,21 +345,17 @@ class WhisperEngine : public whisper::Backend {
     //  ARC_WH_RB=n: up to n. 8 for the word timestamps' 100-row pass moved timestamps a little, and on the
     //  14-minute file that cascaded into windows starting elsewhere and 100 fewer words with beam 5: kept at 5)
     static const int rb_max = getenv("ARC_WH_RB") ? std::clamp(atoi(getenv("ARC_WH_RB")), 1, 8) : 5;
-    const bool fold = folds();
-    if (!fold) bias(y_, d, W.cq_b, 1.0f, n);
     const int S = (A + 191) / 192, rb = std::min(n, rb_max);
-    cl_kernel k = wk("wh_cross_part", "-DRB=" + std::to_string(rb) + (fold ? " -DQBIAS" : ""));
+    cl_kernel k = wk("wh_cross_part", "-DRB=" + std::to_string(rb));
     int s = S;
-    set_args(k, 0, y_, d, nn, ck, cv, a, ap, s, pm_, pl_, po_, hmap, save_ ? save_ : att_);
-    if (fold) set_args(k, 13, W.cq_b);
+    set_args(k, 0, y_, d, nn, ck, cv, a, ap, s, pm_, pl_, po_, hmap, save_ ? save_ : att_, W.cq_b);
     size_t g[3] = {(size_t)256 * hp_.n_head, (size_t)S, (size_t)(n + rb - 1) / rb}, lw[3] = {256, 1, 1};
     run("cross_attn", k, 3, g, lw);
-    cl_kernel kc = wk("wh_cross_comb", fold ? "-DQOUT" : "");
+    cl_kernel kc = wk("wh_cross_comb");
     set_args(kc, 0, d, nn, s, pm_, pl_, po_);
-    attn_out(kc, 6, att_, n, Mp, fold);
-    size_t g2[2] = {(size_t)64 * hp_.n_head, (size_t)(fold ? Mp : n)}, lw2[2] = {64, 1};
+    attn_out(kc, 6, n, Mp);
+    size_t g2[2] = {(size_t)64 * hp_.n_head, (size_t)Mp}, lw2[2] = {64, 1};
     run("cross_comb", kc, 2, g2, lw2);
-    if (!fold) e_.quant_rows(att_, d, Mp, n, 1);
   }
 
   // n decoder rows (token tok[r] of sequence seq[r] at position pos[r]); logits of the last `rows` rows to the host;

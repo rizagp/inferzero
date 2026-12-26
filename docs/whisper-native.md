@@ -134,8 +134,7 @@ transcript: greedy (speed matters there, the accurate pass fixes it afterwards).
   | decoder with `ARC_WH_FA=1`, up to 8 rows | 8 | 17 | 15 |
 
   The decoder's four: the row's key and value stored by its own attention, the queries' bias added inside the
-  cross-attention, and both attentions writing the next product's int8 activations. `ARC_WH_SHARED=0` brings the
-  separate launches and the encoder's former loop back.
+  cross-attention, and both attentions writing the next product's int8 activations.
 
 ## The pipeline
 

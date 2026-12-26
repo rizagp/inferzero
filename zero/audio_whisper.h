@@ -134,20 +134,12 @@ class WhisperEncoder : public Encoder {
       conv_gelu(x_, conv2_b_, A, pos_);
     }
     if (watch_layers()) layer_out(-1, A);
-    if (own_loop()) own_layers(Ap, A);
-    else run_layers(Ap, A, std::vector<Span>(1, Span{0, A}), 4);
+    run_layers(Ap, A, std::vector<Span>(1, Span{0, A}), 4);
     cl_kernel k = wk("wh_layernorm");
     int d = D, mv = A;
     set_args(k, 0, x_, d, mv, ln_w_, ln_b_, hn_);
     size_t g[2] = {256, (size_t)Ap}, l[2] = {256, 1};
     e_.run("layernorm", k, 2, g, l);
-  }
-
-  // ARC_WH_SHARED=0: the encoder's layers through the loop they had before zero/encoder.h's, and the decoder's small
-  // steps in launches of their own (zero/whisper_engine.h): the same values, until the GPUs have shown it
-  static bool own_loop() {
-    static const bool own = getenv("ARC_WH_SHARED") && atoi(getenv("ARC_WH_SHARED")) == 0;
-    return own;
   }
 
  private:
@@ -220,31 +212,5 @@ class WhisperEncoder : public Encoder {
     CL_CHECK(clEnqueueReadBuffer(e_.cl_.queue, x_, CL_TRUE, 0, o.size() * 4, o.data(), 0, nullptr, nullptr));
     std::ofstream(std::string(dump_dir()) + "/L" + std::to_string(il < 0 ? -1 : il + 1) + ".bin", std::ios::binary)
         .write((const char*)o.data(), (std::streamsize)(o.size() * 4));
-  }
-
-  // the layers' loop from before zero/encoder.h ran them (ARC_WH_SHARED=0)
-  void own_layers(int Ap, int A) {
-    const int D = n_embd, F = n_ff;
-    cl_mem pend = nullptr;  // (the FFN's last bias: its residual is added by the next layer's first LayerNorm)
-    for (int il = 0; il < n_layer; ++il) {
-      const Layer& l = L_[il];
-      const bool two = il >= q2_from_;
-      e_.ln_res_quant("ln_quant", x_, pend ? y_ : nullptr, pend, D, Ap, A, l.ln1w, l.ln1b);
-      product(l.qkv, h_, 3 * D, 0, Ap, two);
-      heads(l, Ap, A);
-      gemm::VitAttnIn a;
-      a.q = q_, a.k = k_, a.v = v_, a.out = o_;
-      a.n = A, a.Mp = Ap, a.nh = n_head, a.hd = 64, a.kind_xmx = true;
-      e_.vit_attention("enc_attn", a);
-      e_.quant_rows(o_, D, Ap, A, 1);
-      product(l.out, y_, D, 0, Ap, two);
-      e_.ln_res_quant("ln_quant", x_, y_, l.out_b, D, Ap, A, l.ln2w, l.ln2b);
-      product(l.up, h_, F, 0, Ap, two);
-      e_.bias_gelu_quant("gelu_quant", h_, l.up_b, F, Ap, A);
-      product(l.down, y_, D, 0, Ap, two);
-      pend = l.down_b;
-    }
-    res_b_ = pend;
-    settle(A);
   }
 };
