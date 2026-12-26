@@ -138,7 +138,9 @@ Nemotron-Labs-Cascade-3-30B-A3B.i1-IQ4_XS.gguf	Intel(R) Arc(TM) B580 Graphics 0x
 @run	audio-30s	Qwen3-ASR-1.7B-Q8_0.gguf	-	audio	120	-	asr_testz {m} {f:mmproj-Qwen3-ASR-1.7B-Q8_0.gguf} {wav} --no-text
 @run	audio-h8	Qwen3-ASR-1.7B-Q8_0.gguf	-	audio	120	ARC_VIT_H8=1	asr_testz {m} {f:mmproj-Qwen3-ASR-1.7B-Q8_0.gguf} {wav} --no-text
 @run	whisper-encoder	model.bin	-	whisper-encoder	160	-	transcribez {wav} --model {dir} --lang en --dump-logits {tmp}/whisper.bin
+@run	whisper-encoder-h8	model.bin	-	whisper-encoder	160	ARC_VIT_H8=1	transcribez {wav} --model {dir} --lang en --dump-logits {tmp}/whisper.bin
 @run	whisper-token	model.bin	-	whisper-token	257	-	transcribez {wav} --model {dir} --lang en --dump-logits {tmp}/whisper.bin
+@run	whisper-token-fa	model.bin	-	whisper-token	257	ARC_WH_FA=1	transcribez {wav} --model {dir} --lang en --dump-logits {tmp}/whisper.bin
 @run	mtp-draft	Qwen3.5-4B-UD-Q4_K_XL.gguf	-	draft	-	-	runz {m} --mtp --mtp-min-p 0 --mtp-drafts 1 --text-file tests/draft_prompt_code.txt --ctx 4096 --n 64
 @run	mtp-check-2	Qwen3.5-4B-UD-Q4_K_XL.gguf	-	check-2	161	-	runz {m} --mtp --mtp-min-p 0 --mtp-drafts 1 --text-file tests/draft_prompt_code.txt --ctx 4096 --n 64
 @run	mtp-check-4	Qwen3.5-4B-UD-Q4_K_XL.gguf	-	check-4	161	-	runz {m} --mtp --mtp-min-p 0 --mtp-drafts 3 --text-file tests/draft_prompt_code.txt --ctx 4096 --n 64
