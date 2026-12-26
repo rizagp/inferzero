@@ -72,6 +72,7 @@ __kernel void dfl_attn(__global const float* q, __global const float* kb, __glob
   }
   out[((size_t)i * NH + h) * QD + d] = acc / z;
 }
+// (ARC_DFL_ATTN=2 runs the shared attn_fa_g -DFA_KV instead)
 // dfl_attn split over the keys (2026-12-21, ARC_DFL_ATTN): a work-group per (block row i, KV head g), its 8
 // sub-groups taking every 8th key; a lane holds 8 of a head's QD = 128 dims (lane + 16 j), the G = NH / NKV query
 // heads that read KV head g in registers, an online softmax a head and sub-group, the 8 merged at the end. The same

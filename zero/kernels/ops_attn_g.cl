@@ -186,7 +186,13 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
 // head whose key has no value. The scores times 1 / sqrt(HD). The output: its last nrot values rotated back as
 // adjacent pairs by the row's angles (tab row t + toff: (cos, sin) of nrot / 2 frequencies), stored in groups of hpo
 // heads: out [head / hpo][Mp rows][hpo][HD]. K_I8: the rows in int8.
+// -DFA_KV: the first set alone, K and V in rows of their own, each row the values of its nkv heads side by side
+// (kc / vc the rings, kn / vn this pass's rows), a row inside the span nc_lo .. nc_hi reading up to nc_hi; no sinks,
+// the output as without FA_SETS (the DFlash2 drafter's block)
 #ifdef FA_SETS
+#ifndef FA_KV
+#define FA_SECOND  // (the second set, the sinks, the output's rotation and groups)
+#endif
 // (K_I8: a row is HD int8 values, then HD / 128 floats, the scale of each 128 values)
 #ifdef K_I8
 #define FA_KST (HD + HD / 32)  // (elements from a key row to the next)
@@ -205,6 +211,22 @@ __kernel void attn_prep_g(__global const float* qkv, int ldq, int nh, int nkv, i
 #define FA_LDP(n, row, e) FA_LDN(n, (row) + (e))
 #endif
 #define FA_SC *rsqrt((float)HD)
+#ifdef FA_KV
+#if defined(K_I8) || defined(K_F16)
+#error "FA_KV: f32 rows"
+#endif
+#define FA_SET_ARGS , __global const float* kn, __global const float* vn, int pn
+#define FA_SET_LIST(t)                                                                             \
+  const int set_p = pos0 + (t), set_s0 = win > 0 ? max(0, set_p - win + 1) : 0;                    \
+  const int set_hi = ((set_p >= nc_lo && set_p <= nc_hi) ? nc_hi : set_p) - set_s0;
+inline __global const float* fa_kv_row(int p, int pn, __global const float* ring, int cap, __global const float* rows,
+                                       int nkv, int g) {
+  return (p >= pn ? rows + (size_t)(p - pn) * nkv * HD : ring + (size_t)(p % cap) * nkv * HD) + g * HD;
+}
+#define FA_SET_ROW(i) fa_kv_row(set_s0 + (i), pn, kc, cap, kn, nkv, g)
+#define FA_SET_VROW(i) fa_kv_row(set_s0 + (i), pn, (__global const float*)vc, cap, vn, nkv, g)
+#else
+#define FA_SET_VROW(i) FA_SET_ROW(i)
 #define FA_SET_ARGS                                                                                                 \
   , __global const KC_T* kn, int pn, __global const KC_T* k2, __global const int* sel, __global const int* nsel,    \
       int use2, int ldsel, __global const float* sinks, __global const float2* tab, int nrot, int toff, int hpo,    \
@@ -239,6 +261,7 @@ inline void fa_set_store(const float* o, int n, int e0, int h, int t, __global c
     d[i + 1] = b;
   }
 }
+#endif  // FA_KV
 #else
 #define FA_SET_ARGS
 #define FA_LDP(n, p, e) VLD##n(p)  // (p: the value's place already)
@@ -354,7 +377,7 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
     lp[r] = 0.0f;
 #pragma unroll
     for (int c = 0; c < FDC; ++c) o[r][c] = 0.0f;
-#ifdef FA_SETS  // (the sink: in the first split, exp(sink - mx) = 1 in lane 0's sum)
+#ifdef FA_SECOND  // (the sink: in the first split, exp(sink - mx) = 1 in lane 0's sum)
     if (sp == 0) {
       mx[r] = sinks[hg * GQ + r];
       lp[r] = lane == 0 ? 1.0f : 0.0f;
@@ -433,7 +456,7 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
 #if FA_ROWS > 1
       __local const VC_T* vrow = (__local const VC_T*)sv + j * HD + FVW * lane;
 #elif defined(FA_SETS)
-      __global const KC_T* vrow = FA_SET_ROW(pj);
+      __global const KC_T* vrow = FA_SET_VROW(pj);
 #else
       __global const VC_T* vrow = vb + (size_t)(t0s + j) * HD + FVW * lane;
 #endif
@@ -468,7 +491,7 @@ __kernel void attn_fa_g(__global const float* qf, __global const KC_T* kc, __glo
 // splits in order. grid (HD, nh, M).
 __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_valid, __global float* out, int win,
                          int nc_lo, int nc_hi
-#ifdef FA_SETS
+#ifdef FA_SECOND
                          , __global const int* nsel, int use2, __global const float2* tab, int nrot, int toff,
                          int hpo, int Mp
 #endif
@@ -476,10 +499,13 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
   const int d = get_global_id(0), h = get_global_id(1), m = get_global_id(2);
   if (m >= M_valid) return;
   const int pos = pos0 + m;
-#ifdef FA_SETS
+#ifdef FA_SECOND
   const int lo = 0, hi = pos - max(0, pos - win + 1) + (use2 ? nsel[m] : 0);  // (as FA_SET_LIST)
   const int d2 = d >= HD - nrot ? d ^ 1 : d;  // (the other value of d's rotated pair)
   float num2 = 0.0f;
+#elif defined(FA_KV)
+  FA_SET_LIST(m)
+  const int lo = 0, hi = set_hi;
 #else
   const int lo = win > 0 ? max(0, pos - win + 1) : 0;
   const int hi = (pos >= nc_lo && pos <= nc_hi) ? nc_hi : pos;
@@ -501,11 +527,11 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
     const float w = exp(q[HD + 1] - mx);
     num = fma(q[d], w, num);
     den = fma(q[HD], w, den);
-#ifdef FA_SETS
+#ifdef FA_SECOND
     num2 = fma(q[d2], w, num2);
 #endif
   }
-#ifdef FA_SETS  // (rotated back and grouped, as fa_set_store)
+#ifdef FA_SECOND  // (rotated back and grouped, as fa_set_store)
   float v = num / den;
   if (d2 != d) {
     const float u = num2 / den;
@@ -517,6 +543,40 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
   out[((size_t)m * nh + h) * HD + d] = num / den;
 #endif
 }
+#ifdef FA_KV
+// attn_fa_gc and the quantization of its rows for the next product (ops.cl quant_store16; M rows, those from M_valid
+// on as zeros) in one launch: the same values. grid (256, M), local (256, 1)
+__attribute__((intel_reqd_sub_group_size(SG)))
+__kernel void attn_fa_gcq(__global const float* part, int nh, int pos0, int M_valid, int win, int nc_lo, int nc_hi,
+                          int M, __global char* aq, __global float* asc, __global ushort* absum) {
+  const int m = get_group_id(1), lane = get_sub_group_local_id();
+  FA_SET_LIST(m)
+  for (int s = get_sub_group_id(); s < nh * HD / 256; s += get_num_sub_groups()) {
+    const int at = s * 256 + 16 * lane, h = at / HD, d = at % HD;
+    float16 num = 0.0f;
+    if (m < M_valid) {
+      __global const float* pp = part + ((size_t)m * nh + h) * FA_SMAX * (HD + 2);
+      float mx = -INFINITY, den = 0.0f;
+      int b0, b1, ns = 0;
+      for (; ns < FA_SMAX; ++ns) {
+        fa_split_range(0, set_hi, ns, &b0, &b1);
+        if (b0 >= b1) break;
+        mx = fmax(mx, pp[(size_t)ns * (HD + 2) + HD + 1]);
+      }
+      for (int sp = 0; sp < ns; ++sp) {
+        __global const float* q = pp + (size_t)sp * (HD + 2);
+        const float w = exp(q[HD + 1] - mx);
+        num = fma(vload16(0, q + d), (float16)w, num);
+        den = fma(q[HD], w, den);
+      }
+      num /= den;
+    }
+    const float v[16] = {num.s0, num.s1, num.s2, num.s3, num.s4, num.s5, num.s6, num.s7,
+                         num.s8, num.s9, num.sa, num.sb, num.sc, num.sd, num.se, num.sf};
+    quant_store16(v, s, m, M, nh * HD, aq, asc, absum, 1);
+  }
+}
+#endif
 #undef FDC
 #undef FVW
 #undef FVT
@@ -554,6 +614,9 @@ __kernel void attn_fa_gc(__global const float* part, int nh, int pos0, int M_val
 #endif
 #if (FA_QB != 1 && FA_QB != 2 && FA_QB != 4) || (HD / 16) % FA_QB || (FA_QB > 1 && KB != 1)
 #error "FA_QB: 1, 2 or 4, dividing HD / 16, with KB 1"
+#endif
+#ifdef FA_KV
+#error "attn_fa_gh: -DFA_KV is built for the split form only"
 #endif
 #if defined(FA_SETS) && (GR != 1 || FA_QB != 1)
 #error "FA_SETS: one query row a work-group, FA_QB 1"

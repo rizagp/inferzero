@@ -634,6 +634,7 @@
     dfl_dyn_ = buf(R * 2 * dfl_K_ * (E / dfl_G_) * 4);
     dfl_q_ = buf(R * dfl_nh_ * 128 * 4);
     dfl_o_ = buf(R * dfl_nh_ * 128 * 4);
+    if (dfl_attn_form() == 2) dfl_part_ = buf(R * dfl_nh_ * gemm::kSetSplits * (128 + 2) * 4);
     dfl_k_ = buf(R * dfl_nkv_ * 128 * 4);
     dfl_v_ = buf(R * dfl_nkv_ * 128 * 4);
     dfl_gu_ = buf(R * 2 * dfl_F_ * 4);
@@ -813,11 +814,26 @@
     explicit Mt16(Engine& en, bool on) : e(en), was(en.mt16_) { e.mt16_ = on; }
     ~Mt16() { e.mt16_ = was; }
   };
-  // (the drafter's attention split over the keys, dfl_attn_t: on by default since 2026-12-21; =0 dfl_attn)
-  static bool dfl_attn_tiled() {
-    static const bool on = !getenv("ARC_DFL_ATTN") || atoi(getenv("ARC_DFL_ATTN")) != 0;
-    return on;
+  // (the drafter's attention split over the keys, dfl_attn_t: on by default since 2026-12-21; =0 dfl_attn; =2 the
+  //  shared float attention's split form, dfl_attn_shared: the drafts only, off until measured)
+  static int dfl_attn_form() {
+    static const int v = getenv("ARC_DFL_ATTN") ? std::clamp(atoi(getenv("ARC_DFL_ATTN")), 0, 2) : 1;
+    return v;
   }
+  // The block's rows (B, from position start on) over the context ring and each other, quantized for the output
+  // product: two launches, as dfl_attn_t and quant_rows. False: no form for these heads
+  bool dfl_attn_shared(const DflLayer& D, int start, int B) {
+    FloatSets s;
+    s.a = {dfl_nh_, dfl_nkv_, 128, dfl_R_, dfl_win_, false};
+    s.keys.most = dfl_win_ - 1 + B, s.keys.kv = true;
+    if (!dfl_part_ || gemm::plan_float_attn_sets(s.a, B, {}, s.keys).form != gemm::FloatForm::Split) return false;
+    s.q = dfl_q_, s.rows = dfl_k_, s.vrows = dfl_v_, s.rows_from = start, s.ring = D.rk, s.vring = D.rv;
+    s.part = dfl_part_, s.step = "dfl_attn";
+    if (!dfl_causal_) s.span = {start, start + B - 1};
+    float_sets(s, B, 16, start, nullptr);
+    return true;
+  }
+  cl_mem dfl_part_ = nullptr;  // (dfl_attn_shared's partials, 16 rows)
   void dfl_linear(const GpuWeight& w, cl_mem C, int ldc, int c_off, int B) {
     if (B <= 8 || w.wq || !dfl_gemv_split()) {
       linear("dfl_mm", w, 16, C, ldc, c_off, 0, true);
@@ -884,7 +900,9 @@
       }
       // (both kernels: the window within the context ring, win + 64 <= R, and dfl_attn's 4160 scores, win - 1 + B,
       //  checked once at load, dfl_check_config: a drafter outside them is dropped there with one line)
-      if (dfl_attn_tiled() && dfl_nh_ % dfl_nkv_ == 0 && dfl_nh_ / dfl_nkv_ <= 8) {  // (ops_dflash.cl dfl_attn_t)
+      const bool shared = dfl_attn_form() == 2 && dfl_attn_shared(D, start, B);
+      if (shared) {
+      } else if (dfl_attn_form() && dfl_nh_ % dfl_nkv_ == 0 && dfl_nh_ / dfl_nkv_ <= 8) {  // (ops_dflash.cl dfl_attn_t)
         cl_kernel k = kernel("ops", "-DDFT_G=" + std::to_string(dfl_nh_ / dfl_nkv_), "dfl_attn_t");
         int R = dfl_R_, st = start, rows = B, win = dfl_win_, nh = dfl_nh_, nkv = dfl_nkv_;
         int causal = dfl_causal_ ? 1 : 0;
@@ -899,7 +917,7 @@
         size_t gws[2] = {128, (size_t)B * dfl_nh_}, lws[2] = {128, 1};
         run("dfl_attn", k, 2, gws, lws);
       }
-      quant_rows(dfl_o_, QW, 16, B, 1);
+      if (!shared) quant_rows(dfl_o_, QW, 16, B, 1);
       dfl_linear(D.o, dfl_t_, E, 0, B);
       dfl_conv(dfl_t_, D.abase1, 1, dfl_h_, B);
       dfl_add(dfl_x_, dfl_h_, B);

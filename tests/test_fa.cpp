@@ -222,6 +222,79 @@ int main(int argc, char** argv) {
     printf("HD 128 attn_prep_g %-8s q rel err %.2e, k %.2e, v %.2e %s\n", rope ? "RoPE" : "no RoPE", eq, ek, ev, ok ? "OK" : "FAIL");
     fails += !ok;
   }
+  // The DFlash2 drafter's block (-DFA_SETS -DFA_KV): rows over a ring of the positions before them and over each other
+  // (all of them, or the ones up to their own), K and V rows holding every kv head's values, the scores times
+  // 1 / sqrt(head); the output quantized (attn_fa_gcq: a scale per 32 values), padding rows zero
+  for (int start : {20, 1500})
+    for (int rows : {7, 16})
+      for (int causal : {0, 1}) {
+        const int HD = 128, win = 200, R = 264, K = nh * HD, SM = 8, GQ = hpg;
+        const int P = start + rows, most = std::min(start, win - 1) + rows, bps = 2;
+        const int ns = std::clamp(((most + 15) / 16 + 1 + bps - 1) / bps, 1, SM);
+        std::vector<float> q((size_t)rows * K), kf((size_t)P * nkv * HD), vf(kf.size());
+        for (auto& x : q) x = nd(rng);
+        for (auto& x : kf) x = nd(rng);
+        for (auto& x : vf) x = nd(rng);
+        const size_t kr = (size_t)nkv * HD;
+        std::vector<float> rk(R * kr, 0.0f), rv(R * kr, 0.0f);
+        for (int p = 0; p < start; ++p) {
+          std::copy_n(&kf[p * kr], kr, &rk[p % R * kr]);
+          std::copy_n(&vf[p * kr], kr, &rv[p % R * kr]);
+        }
+        auto in = [&](const float* d, size_t n) { return cl.buffer(CL_MEM_READ_ONLY, n * 4, (void*)d); };
+        cl_mem bq = in(q.data(), q.size()), brk = in(rk.data(), rk.size()), brv = in(rv.data(), rv.size());
+        cl_mem bk = in(&kf[start * kr], rows * kr), bv = in(&vf[start * kr], rows * kr);
+        cl_mem part = cl.buffer(CL_MEM_READ_WRITE, (size_t)rows * nh * SM * (HD + 2) * 4, nullptr);
+        cl_mem aq = cl.buffer(CL_MEM_READ_WRITE, (size_t)M * K, nullptr);
+        cl_mem asc = cl.buffer(CL_MEM_READ_WRITE, (size_t)M * (K / 32) * 4, nullptr);
+        cl_mem ab = cl.buffer(CL_MEM_READ_WRITE, (size_t)M * (K / 16) * 2, nullptr);
+        cl_program pr = cl.build(src, "-cl-std=CL3.0 -cl-mad-enable -cl-intel-256-GRF-per-thread -DFA_SETS -DFA_KV "
+                                      "-DFA_G -DFA_SPLIT -DHD=128 -DFA_SMAX=8 -DFA_BPS=2 -DGQ=" + std::to_string(GQ));
+        int cap = R, n1 = nh, n2 = nkv, pp = start, n = rows, w = win;
+        int lo = causal ? -1 : start, hi = causal ? -1 : P - 1, sp = ns, from0 = start, MM = M;
+        cl_kernel k = cl.kernel(pr, "attn_fa_g"), kc = cl.kernel(pr, "attn_fa_gcq");
+        set_args(k, 0, bq, brk, brv, cap, n1, n2, pp, n, part, w, lo, hi, sp, part, bk, bv, from0);
+        size_t g[3] = {16, (size_t)nh / GQ, (size_t)rows * ns}, l[3] = {16, 1, 1};
+        CL_CHECK(clEnqueueNDRangeKernel(cl.queue, k, 3, nullptr, g, l, 0, nullptr, nullptr));
+        set_args(kc, 0, part, n1, pp, n, w, lo, hi, MM, aq, asc, ab);
+        size_t g2[2] = {256, (size_t)M}, l2[2] = {256, 1};
+        CL_CHECK(clEnqueueNDRangeKernel(cl.queue, kc, 2, nullptr, g2, l2, 0, nullptr, nullptr));
+        std::vector<int8_t> a((size_t)M * K);
+        std::vector<float> sc((size_t)M * (K / 32));
+        CL_CHECK(clEnqueueReadBuffer(cl.queue, aq, CL_TRUE, 0, a.size(), a.data(), 0, nullptr, nullptr));
+        CL_CHECK(clEnqueueReadBuffer(cl.queue, asc, CL_TRUE, 0, sc.size() * 4, sc.data(), 0, nullptr, nullptr));
+        int bad = 0;
+        double worst = 0;  // (a scale against its block's largest value)
+        for (int m = 0; m < M; ++m)
+          for (int h = 0; h < nh; ++h) {
+            std::vector<double> o(HD, 0.0);
+            if (m < rows) {
+              const int pos = start + m, k0 = std::max(0, pos - win + 1), k1 = causal ? pos : P - 1;
+              std::vector<double> s(k1 - k0 + 1);
+              double mx = -1e300, z = 0;
+              for (int p = k0; p <= k1; ++p) {
+                double x = 0;
+                for (int d = 0; d < HD; ++d) x += (double)q[(size_t)m * K + h * HD + d] * kf[p * kr + h / hpg * HD + d];
+                mx = std::max(mx, s[p - k0] = x / std::sqrt((double)HD));
+              }
+              for (double& x : s) z += x = std::exp(x - mx);
+              for (int p = k0; p <= k1; ++p)
+                for (int d = 0; d < HD; ++d) o[d] += s[p - k0] / z * vf[p * kr + h / hpg * HD + d];
+            }
+            for (int b = 0; b < HD / 32; ++b) {
+              double am = 0;
+              for (int d = 0; d < 32; ++d) am = std::max(am, std::fabs(o[b * 32 + d]));
+              const double got = sc[(size_t)((h * HD + b * 32) / 32) * M + m];
+              worst = std::max(worst, std::fabs(got * 127 - am) / std::max(am, 1e-30));
+              for (int d = 0; d < 32; ++d)
+                bad += std::fabs(a[(size_t)m * K + h * HD + b * 32 + d] * got - o[b * 32 + d]) > 0.5 * got + 1e-5 * am;
+            }
+          }
+        const bool ok = bad == 0 && worst < 1e-5;
+        printf("HD 128 a drafter's block at %4d, %2d rows, %-8s int8 %d off, scales rel err %.2e %s\n", start, rows,
+               causal ? "causal" : "all seen", bad, worst, ok ? "OK" : "FAIL");
+        fails += !ok;
+      }
   // attn_prep sized to the heads (the attention plan's AttnPrep::Sized, 2026-12-19, Muse Glimmer): -DPREP_HD (128 and
   // 256) with -DROPE_NORM (consecutive pairs, base 10000 over every dim; n_rot 0: a layer without RoPE), rows of q |
   // gate per head then k and v; q / k RMS-normed with weights, q scaled by 1 / sqrt(head), the rotary position the

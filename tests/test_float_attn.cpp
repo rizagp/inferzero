@@ -174,6 +174,16 @@ int main() {
                         (l.defs.find(" -DK_I8") != std::string::npos) == (most > 200);
         if (!ok && ++fails <= 10) printf("FAIL two key sets, split: %d heads, %d rows, %d keys\n", nh, n, most);
       }
+  // (the DFlash2 drafter's block: every kv head's rows, 2-16 of them, in the split form)
+  for (int nkv : {1, 2, 4, 8})
+    for (int n : {2, 8, 9, 16}) {
+      const gemm::FloatLaunch l = gemm::plan_float_attn_sets({nkv * 4, nkv, 128, 1088, 1024, false}, n, {},
+                                                             {1023 + n, false, true});
+      ++cases;
+      const bool ok = l.form == gemm::FloatForm::Split && l.splits == gemm::kSetSplits && l.gws[1] == (size_t)nkv &&
+                      l.gws[2] == (size_t)n * l.splits && l.defs.find(" -DFA_KV") != std::string::npos;
+      if (!ok && ++fails <= 10) printf("FAIL a drafter's block: %d kv heads, %d rows\n", nkv, n);
+    }
   ++cases;
   if (gemm::plan_float_attn_sets({8, 1, 96, 128, 128, true}, 16, {}).form == gemm::FloatForm::Shared) {
     ++fails;
