@@ -301,8 +301,35 @@ static int prompt_layers_env() {
 class Server {
  public:
   ~Server() {  // background writes (saved conversations, system prompt) finish first
+    if (tier_filler_.joinable()) {
+      tier_stop_ = true;
+      tier_filler_.join();
+    }
     for (auto& s : saved_) written(s);
     prefix_written();
+  }
+  // The rest of the experts read into a RAM tier that holds them all, while no request runs (Engine::tier_idle_step):
+  // the server answers first, a request waits for one step (~32 MiB) at most, and the fill goes on 0.5 s after the
+  // last one
+  void fill_tier_idle() {
+    if (tier_filler_.joinable()) return;
+    tier_filler_ = std::thread([this] {
+      const auto rest = std::chrono::milliseconds(500);
+      auto from = clk::now() + rest;
+      while (!tier_stop_) {
+        std::unique_lock<std::mutex> lk(mu_, std::defer_lock);
+        if (busy_ > 0 || waiting_ > 0 || !lk.try_lock()) from = clk::now() + rest;
+        const bool step = lk.owns_lock() && clk::now() >= from;
+        try {
+          if (step && !eng_.tier_idle_step()) return;
+        } catch (const std::exception& e) {
+          LOG_WRN("filling the RAM tier stopped: %s\n", e.what());
+          return;
+        }
+        if (lk.owns_lock()) lk.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(step ? 1 : 20));
+      }
+    });
   }
   Server(Engine& e, Tokenizer& t, std::string id, std::string webui) : eng_(e), tok_(t), model_id_(std::move(id)), webui_(std::move(webui)) {
     const auto& g = e.gguf();
@@ -698,6 +725,8 @@ class Server {
   int cur_slot_ = 0;
   uint64_t slot_clock_ = 0, turns_ = 0;
   std::condition_variable slot_cv_, turn_cv_;
+  std::thread tier_filler_;  // (fill_tier_idle)
+  std::atomic<bool> tier_stop_{false};
   std::atomic<int> waiting_{0};  // requests waiting for the engine lock (to start, or for their next step)
   void use_slot(int s) {
     if (s != cur_slot_ || eng_.bound_slot() != s) {  // (the engine can be on another slot after a failed step)
@@ -2125,7 +2154,9 @@ static int server_main(int argc, char** argv) {
   auto names_gemma4 = [&](const std::string& want0) {
     const std::string want = model_name(want0);
     for (const ModelInfo& m : catalog)
-      if (m.arch == "gemma4" && (alias_is(m, want) || m.name == want || m.file == want)) return true;
+      if (m.arch == "gemma4" && (alias_is(m, want) || m.name == want || m.file == want ||
+                                 std::filesystem::path(m.file).stem().string() == want))  // (-m <file>'s name)
+        return true;
     return want.rfind("gemma4-", 0) == 0;  // (the ids the four files had: gemma4-12b, gemma4-e4b, ...)
   };
   auto former_entry = [&](const std::string& want) -> const ModelInfo* {
