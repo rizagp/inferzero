@@ -47,17 +47,25 @@ void float_prep(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0) 
   run("attn_prep", k, 2, gws, lws);
 }
 
-// ... and their attention over the cache, to o_
-void float_scores(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0) {
+// layer_attn's f16 form at the sized prep's head sizes (srows_): attn_prep left the f32 queries in qrope_ and the f16
+// rows in the layer's cache, laid out as attn_prep_g's
+void sized_float_scores(const Layer& L, int n, int p0) {
+  FloatAttnLayer d;
+  d.a = {hp.n_head, hp.n_head_kv, hp.head_dim, att_cap(L.att, ctx), L.att.window, true};
+  float_scores(L, d, 0, n, p0, qrope_);
+}
+
+// ... and their attention over the cache, to o_ (qf: the f32 queries, qf_ without one)
+void float_scores(const Layer& L, const FloatAttnLayer& d, int r0, int n, int p0, cl_mem qf = nullptr) {
   static const gemm::FloatAttnEnv env = gemm::float_attn_env_read();
   int nn = d.a.nh, nk = d.a.nkv, cap = d.a.cap, pp = p0, MM = n, w = d.a.window;
   const int hd = d.a.hd;
   const size_t row = (size_t)r0 * nn * hd;
   const gemm::FloatLaunch l = gemm::plan_float_attn(d.a, n, p0, env);
   cl_kernel k = kernel("ops", l.defs, l.form == gemm::FloatForm::Shared ? "attn_fa_gh" : "attn_fa_g");
-  set_args(k, 0, from(qf_, row * 4), L.kc, L.vc, cap, nn, nk, pp, MM, from(o_, row * 4), w);
+  set_args(k, 0, from(qf ? qf : qf_, row * 4), L.kc, L.vc, cap, nn, nk, pp, MM, from(o_, row * 4), w);
   if (l.form == gemm::FloatForm::Split) {
-    if (!fa_part_) fa_part_ = buf((size_t)8 * hp.n_head * 64 * (hp.head_dim + 2) * 4);
+    if (!fa_part_) fa_part_ = buf((size_t)8 * hp.n_head * 64 * (att_hd_max() + 2) * 4);
     int ns = l.splits;
     set_args(k, 10, ns, fa_part_);
   }

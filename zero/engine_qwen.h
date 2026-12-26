@@ -879,8 +879,8 @@
         point_to(q.slot);
         float eps = hp.eps, kq_scale = qscale;
         float theta_scale = hp.n_rot ? std::pow(rbase, -2.0f / hp.n_rot) : 0.0f;
-        int p0 = q.pos, nr = lrot, cx = lcap, f32a = hp.streams() && !opt.attn_int8 ? 1 : 0, rs = q.rs, ur = 0,
-            Tq = q.n;
+        int p0 = q.pos, nr = lrot, cx = lcap, f32a = (hp.streams() || srows_) && !opt.attn_int8 ? 1 : 0,
+            rs = q.rs, ur = 0, Tq = q.n;
         struct alignas(16) Int4 { int x, y, z, w; } sect = {hp.rope_sect[0], hp.rope_sect[1], hp.rope_sect[2], hp.rope_sect[3]};
         qi_ = from(qi0, (size_t)q.row * nh * hd);
         qsc_ = from(qsc0, (size_t)q.row * nh * 4);
@@ -892,7 +892,8 @@
         v4w_arg(k_attn_prep_, L);
         run("attn_prep", k_attn_prep_, 2, gws, lws);
         const bool sparse = L.qr > 0 && qsa_seq(L, q.row, Tq, q.pos, q.rs, 0);
-        if (!opt.attn_int8 && L.qr > 0) qsa_float_attention(L, Tq, q.pos, sparse);
+        if (srows_) sized_float_scores(L, Tq, q.pos);
+        else if (!opt.attn_int8 && L.qr > 0) qsa_float_attention(L, Tq, q.pos, sparse);
         else if (sparse) qsa_attention(L, Tq, q.pos);  // (Flash Next: its blocks)
         else attn_decode_rows("attention", L, lcap, nkv, nh / nkv, hd, q.pos, Tq, lwin);
       }
@@ -978,6 +979,9 @@
       launch_bytes(attn_bytes(nkv, hd, keys(pos, T), T, nh, 0), attn_ops(nh, hd, pos, T, lwin),
                    ar == gemm::AttnRoute::Q8x);
       run("attention", kq8, 2, gws, lws);
+    } else if (srows_) {
+      attn_note(ar, T, "float, the sized prep's rows");
+      sized_float_scores(L, T, pos);
     } else {
       attn_note(ar, T, "float");
       int p0 = pos, cx = ctx;

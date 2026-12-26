@@ -118,7 +118,7 @@
     qi_ = buf(M * nhd);
     if (frows_) qf_ = buf(M * nh_a * hd_a * 4);  // (the f32 queries of attn_fa_g)
     qsc_ = buf(M * nh_a * (hd_a / 64) * 4);  // q scales per 64-dim block
-    if (hp.streams() && !opt.attn_int8) fa_part_ = buf((size_t)8 * nh_a * 64 * (hp.head_dim + 2) * 4);
+    if ((hp.streams() || srows_) && !opt.attn_int8) fa_part_ = buf((size_t)8 * nh_a * 64 * (hd_a + 2) * 4);
     if (hp.qwen3) rope_tab_ = buf(M * (hp.head_dim / 2) * 8);  // (Qwen3 dense: attn_prep_g with the table)
     // decode key-split partials: up to 4 rows x splits (small splits only while splits * sub-groups < 512)
     apart_ = hp.ds41 ? buf(64) : buf((size_t)4 * std::max(ctx / 256 + 1, 512) * nh_a * (hd_a + 2) * 4);

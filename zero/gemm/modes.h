@@ -54,9 +54,9 @@ inline ModeForm mode_form(ModeKind k, int mode) {
       {0, KvForm::Own, false, false}, {2, KvForm::F16, true, false}, {2, KvForm::F16, true, false}};
   // (Nemotron-H: one pass gave KL 0.0405 on 480 tokens of code, 92.2 % the same top token; mode 0's candidate)
   constexpr ModeForm kNemotronH = {2, KvForm::Own, true, false};
-  // (Gemma 4: one pass gave KL 0.064 on the 12B, the old code's measurement; precise has no form of its own yet)
+  // (Gemma 4: one pass gave KL 0.064 on the 12B, the old code's measurement)
   constexpr ModeForm kGemma4[3] = {
-      {0, KvForm::Own, false, false}, {2, KvForm::Own, true, false}, {2, KvForm::Own, true, false}};
+      {0, KvForm::Own, false, false}, {1, KvForm::F16, true, false}, {2, KvForm::Own, true, false}};
   constexpr ModeForm kOther = {2, KvForm::Own, false, false};
   const int i = mode < 0 || mode > 2 ? 2 : mode;
   switch (k) {

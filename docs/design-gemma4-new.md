@@ -80,7 +80,8 @@ Each step ends with its check. DP4a first in each step, then XMX: DP4a runs on e
 
 Written so far (2026-12-26): step 2's shared part, with the 12B and 31B described (`zero/engine_gemma4.h`): layers of
 two geometries, each with its own attention plan and kernels (`Engine::AttnDims`, `zero/gemm/strategies/attn.h`), int8
-K / V on the sized prep, one int8 pass in the fast mode and two in the others. Compiled for every GPU kind and checked
+K / V on the sized prep, or f16 rows read by the shared float attention (`sized_float_scores`). Fast: int8 K / V, one
+int8 pass; balanced: the same with two; precise: f16 K / V and two. Compiled for every GPU kind and checked
 on the CPU; no GPU run yet, so its KL is not known. runz loads it; the server refuses it until step 12.
 
 ## Done when

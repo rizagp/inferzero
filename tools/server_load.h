@@ -684,10 +684,11 @@ static std::unique_ptr<Loaded> load_model(const std::string& model, const std::s
   // (precise mode with the int8 KV cache, Qwen4's default since 2026-12-22: its own saved states, apart from the
   //  f16 ones (ARC_FN_PRECISE=1) and the fast mode's)
   if (L->eng->kv8_precise_on()) layout += "-kv8";
+  if (eo.attn_int8 && !L->eng->opt.attn_int8) layout += "-f16";  // (a mode's f16 K / V rows)
   // (the engine's own attention mode, not eo's: precise Flash Next turns int8 attention off in the
   //  engine, whose states then cannot be saved; with eo's the caches opened, saved nothing, and deleted the files the
   //  same model had saved in its fast mode as unreadable. Audit 2026-11-14)
-  const bool saveable = eo.attn_int8 && L->eng->opt.attn_int8;
+  const bool saveable = eo.attn_int8 && L->eng->kv_saveable();
   if (eo.attn_int8 && !saveable && (so.prefix_cache || so.sess_gb > 0))
     zlog::eprintf("inferzero: the system-prompt cache and saved conversations are off for this model (precise mode: float attention)\n");
   if (so.prefix_cache && saveable) {  // %USERPROFILE%\.inferzero\prefix\<model>-<size>[<layout>]

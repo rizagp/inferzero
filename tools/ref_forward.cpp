@@ -513,9 +513,9 @@ static void fq_row(float* v, int n, bool is_v = false) {
   const int B = getenv("REF_ATTQB") && !row ? atoi(getenv("REF_ATTQB")) : n;
   round_int8(v, (size_t)n, B, getenv("REF_ATTQ2") ? 2 : 1);  // (REF_ATTQ2=1: two int8 passes)
 }
-// REF_ROUTES_IN=file (Gemma 4's 26B): every token takes the experts the engine chose, as runz ARC_DUMP_ROUTES wrote them
-// for the same ids in one chunk (per layer: int32 layer, int32 tokens, tokens x n_expert_used ids), weighted by this
-// pass's own router logits. The KL that is left is the products' and the attention's; what goes is the routers'
+// REF_ROUTES_IN=file (Gemma 4's 26B): every token takes the experts the engine chose, as runz ARC_DUMP_ROUTES wrote
+// them for the same ids in one chunk (per layer: int32 layer, int32 tokens, tokens x n_expert_used ids), weighted by
+// this pass's own router logits. The KL that is left is the products' and the attention's; what goes is the routers'
 // near-ties, where a difference of 0.001 in a logit picks another expert (2026-12-26). Empty without the variable
 static std::vector<int> routes_in(int il, int T, int NU) {
   const char* p = getenv("REF_ROUTES_IN");

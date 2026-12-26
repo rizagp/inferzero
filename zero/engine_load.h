@@ -109,13 +109,10 @@
     }
     // (the attention plan's sized prep, zero/gemm/attn_plan.h AttnPrep::Sized: attn_prep at the model's head size,
     //  -DPREP_HD, with its rotary form, -DROPE_NORM, and -DPREP_RING where layers keep K / V in a ring; Muse
-    //  Glimmer's. Its routes keep int8 K / V: the float attention (attn_fa) is for 256-dim heads without a window)
+    //  Glimmer's. Its K / V in int8, or in f16 rows, srows_)
     // (layers of more than one geometry, gemm::AttnLayer nkv / hd: the prep, the gate and attn_q8 for each, attn_sets_)
     attn_sets_make();
     const bool sized = attn_plan().prep == gemm::AttnPrep::Sized;
-    if (sized && !opt.attn_int8)
-      throw std::runtime_error("the float attention is for 256-dim heads without a window; this model's attention is "
-                               "int8 only");
     const bool ring = std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(),
                                   [](const gemm::AttnLayer& a) { return a.ring; });
     if (ring && kv_v4r())  // (attn_prep: V4R's window copy follows the position, not a ring)

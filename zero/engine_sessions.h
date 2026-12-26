@@ -12,6 +12,8 @@
     if (att_rings()) return std::max(att_floor(), att_save_lo(keep_from) + att_ring_win());  // (engine_rings.h)
     return 0;
   }
+  // (whether a conversation's K / V can be written: int8, or the float rows state_segs knows)
+  bool kv_saveable() const { return opt.attn_int8 || srows_; }
   // save_state() writes through `out` (a file, or memory for a write in the background); saved_size() is its length.
   using Sink = std::function<bool(const void*, size_t)>;
   // host_snapshot = false: without the host snapshot (a state saved exactly where it was taken holds it already)
@@ -21,7 +23,7 @@
   size_t saved_size(int keep_from) {
     if (hp.inkling) return 0;  // (Inkling 2: its 48 cache slots and conv states are not saved yet, zero/engine_inkling.h)
     if (hp.ds41) return ds_saved_size();  // (DeepSeek-V4.1: a layout of its own, zero/engine_ds41.h)
-    if (!opt.attn_int8) return 0;
+    if (!kv_saveable()) return 0;
     att_keep();
     std::vector<int32_t> hdr;
     std::vector<Seg> segs;
@@ -47,7 +49,7 @@
   bool save_state(const Sink& out, int keep_from, bool host_snapshot = true) {
     if (hp.inkling) return false;  // (as saved_size)
     if (hp.ds41) return ds_save_state(out, host_snapshot);
-    if (!opt.attn_int8) return false;
+    if (!kv_saveable()) return false;
     flush_mtp_pending();
     att_keep();
     std::vector<int32_t> hdr;
@@ -81,7 +83,7 @@
     for (int i = 0; i < (int)snaps_.size(); ++i) drop_snapshot(i);
     drop_host_snapshot();
     if (hp.ds41) return ds_load_state(f);
-    if (!opt.attn_int8) return false;
+    if (!kv_saveable()) return false;
     const auto kl = kv_layers();
     std::vector<int32_t> hdr(11);
     if (!get(f, hdr.data(), hdr.size() * 4)) return false;
@@ -413,7 +415,8 @@
       const int nbc = k.cap / 16, b0 = br[i].first, n = br[i].second - br[i].first, s0 = b0 % nbc;
       const int first = std::min(n, nbc - s0);
       for (int g = 0; g < k.nkv; ++g)
-        for (int t = 0; t < (frows_ ? 0 : 4); ++t) {  // (a float attention's layers have no int8 copy, the rows below)
+        // (a float attention's layers have no int8 copy, the rows below)
+        for (int t = 0; t < (float_rows() ? 0 : 4); ++t) {
           cl_mem b = t == 0 ? k.L->kq : t == 1 ? k.L->vq : t == 2 ? k.L->ksc : k.L->vsc;
           // (ARC_KV_V4R: a V block is 8 bytes a dim, half of K's)
           const size_t unit = t < 2 ? (size_t)(t == 1 && kv_v4r() ? 8 : 16) * k.hd : (size_t)k.sb * 16 * 4;
@@ -422,7 +425,7 @@
           if (n > first) put({b, base * unit, (size_t)(n - first) * unit});
           ++u;
         }
-      if (frows_)  // (the float K / V rows attn_fa_g reads, [kv head][cap][hd], the same 16-row blocks)
+      if (float_rows())  // (the float K / V rows attn_fa_g reads, [kv head][cap][hd], the same 16-row blocks)
         for (int g = 0; g < k.nkv; ++g)
           for (int t = 0; t < 2; ++t) {
             const size_t unit = (size_t)16 * k.hd * (t == 0 ? kc_bytes() : 2), base = (size_t)g * nbc;
@@ -457,7 +460,7 @@
   }
   // (a saved state loads only into the same layout: 4 | 8: the float attention's K / V rows; 16: the two-pass experts;
   //  128: ARC_KV_V4R's rotated 4-bit V, which a state saved without it, or loaded without it, must not be mixed with)
-  int state_flags() const { return (frows_ ? 4 | 8 : 0) | (q2_ && !q2mm_ ? 16 : 0) | (kv_v4r() ? 128 : 0); }
+  int state_flags() const { return (float_rows() ? 4 | 8 : 0) | (q2_ && !q2mm_ ? 16 : 0) | (kv_v4r() ? 128 : 0); }
   // header and device ranges of save_state()
   void save_layout(int keep_from, std::vector<int32_t>& hdr, std::vector<Seg>& segs, bool host_snapshot = true) {
     const auto kl = kv_layers();

@@ -936,7 +936,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // Flash Next precision includes attention: per-row int8 Q/K/V can amplify small errors through routing.
     // (ARC_FN_PRECISE=2, Qwen4's default since 2026-12-22 (fn_mode), keeps the int8 KV cache in precise mode: half the
     //  KV memory (Qwen4 at 64K: 1.25 -> 0.64 GiB). =1, Flash Next's default: the f16 cache)
-    if (hp.streams() && ((fn_precise() && !kv8_hc()) || fn_kv16())) opt.attn_int8 = false;
+    if (mode_form().kv == gemm::KvForm::F16 || ((hp.streams() || hp.gemma4) && fn_kv16())) opt.attn_int8 = false;
     if (hp.one_mixer) {
       opt.attn_int8 = true;  // (its float attention is a form of its own: --attn-f32 asks for nothing more)
       if (mode_asked() == 0 && !opt.dry && first_for_device("one-mixer-fast"))
@@ -2193,7 +2193,11 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // input).
   bool q2_ = false;
   bool frows_ = false;  // (the float K / V rows (f16 K, f16 V) and f32 queries of attn_fa_g: float_attn_model)
-  // (the K rows in f16 (ops.cl -DK_F16): Qwen3 dense and Nemotron-H (ARC_Q3_KF32=1: f32))
+  // (the sized prep's f16 K / V rows, --attn-f32 or a mode's KvForm::F16: attn_prep writes them and the f32 queries,
+  //  attn_fa_g / _gh read them (sized_float_scores): Gemma 4, Muse Glimmer)
+  bool srows_ = false;
+  bool float_rows() const { return frows_ || srows_; }
+  // (the K rows in f16 (ops.cl -DK_F16): Qwen3 dense, Nemotron-H and the sized prep's (ARC_Q3_KF32=1: f32))
   bool kf16_ = false;
   size_t kc_bytes() const { return kf16_ ? 2 : 4; }
   // (two-pass matmul inputs: Qwen3 dense's, the precise modes', and Flash Next's dense matmuls with ARC_FN_Q2=1, an
@@ -2217,6 +2221,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     // (Qwen3 dense: float attention as well, the int8 one is far off: f32 reference, 72-token prompt, q / K / V rounded
     //  to int8 per row KL 0.159, per 32 values 0.123; f16 K / V 0.0066 with the int8 matmul inputs)
     frows_ = float_attn_model();
+    srows_ = !frows_ && !opt.attn_int8 && attn_plan().prep == gemm::AttnPrep::Sized;
+    if (srows_) kf16_ = true;
     // (Qwen3 dense, Qwen3-ASR: two passes too. 72-token prompt against f32: one pass KL 0.0064 prompt / 0.0093 decode,
     //  two passes < 0.00001; 2048-token prompt 1376 -> 901 tok/s, generation 24.5 -> 22.2 tok/s)
     // (the model's accuracy class decides, zero/gemm/accuracy.h; ARC_Q3_Q2=0, one pass on a model that needs two,

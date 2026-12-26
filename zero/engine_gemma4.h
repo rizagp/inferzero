@@ -12,22 +12,29 @@
 // llama.cpp's graph is the reference; tools/ref_forward.cpp's gemma4_layers follows it in f32 for the KL.
 
   // why this file cannot run here, empty where it can (the load, and the server's model list)
+  // (Google's QAT files, whatever their name: every layer's matrices in Q4_0; the token and per-layer embeddings are
+  //  Q6_K there, the norms and the 26B's routers F32. No other weight types: the user's decision, 2026-12-26)
   static std::string gemma4_refusal(const GgufFile& f) {
     const std::string a = "gemma4.";
+    for (int il = 0, n = (int)std::min<int64_t>(4096, f.get_int(a + "block_count", 0)); il < n; ++il)
+      for (const char* m : {"attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down",
+                            "ffn_gate_up_exps", "ffn_down_exps", "inp_gate", "proj"}) {
+        const std::string name = "blk." + std::to_string(il) + "." + m + ".weight";
+        if (const GgufTensor* t = f.find(name); t && t->type != GGML_Q4_0)
+          return "Gemma 4 runs from Google's QAT Q4_0 files only (huggingface.co/google, the "
+                 "gemma-4-*-it-qat-q4_0-gguf repositories); " + name + " in this file is " + ggml_type_name(t->type);
+      }
     if (f.get_int(a + "expert_count", 0) > 0 || f.get_int(a + "embedding_length_per_layer_input", 0) > 0 ||
         f.get_int(a + "attention.shared_kv_layers", 0) > 0)
       return "Gemma 4's E2B, E4B and 26B do not run in this version: their code is being written anew (the releases up "
              "to 2026.12.25.01 run them)";
-    for (const char* n : {"blk.0.attn_q.weight", "blk.0.ffn_gate.weight", "blk.0.ffn_down.weight"})
-      if (const GgufTensor* t = f.find(n); t && t->type != GGML_Q4_0)
-        return std::string("Gemma 4 runs from Google's QAT Q4_0 files only; this file's matrices are ") +
-               ggml_type_name(t->type);
     return "";
   }
 
   void load_hparams_gemma4() {
     if (const std::string no = gemma4_refusal(f_); !no.empty()) throw std::runtime_error(no);
-    if (opt.tp_size > 1) throw std::runtime_error("Gemma 4 does not run split by tensors yet: one GPU, or --split layer");
+    if (opt.tp_size > 1)
+      throw std::runtime_error("Gemma 4 does not run split by tensors yet: one GPU, or --split layer");
     const std::string a = hp.arch;
     auto I = [&](const std::string& k, int64_t def = -1) {
       int64_t v = f_.get_int(a + "." + k, def);
