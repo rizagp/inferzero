@@ -776,7 +776,7 @@ static int run_slots_check(Engine& eng, const std::vector<int>& toks, int n_gen)
   // logits row read is compared.
   if (toks.size() < 8) { zlog::eprintf("--slots-check needs a prompt of at least 8 tokens\n"); return 1; }
   eng.add_slots(2);
-  if (eng.slot_count() < 2) {  // (Inkling 2: one slot, as the server keeps it; engine_slots.h add_slots)
+  if (eng.slot_count() < 2) {
     printf("slots check: skipped, this model holds one conversation slot (the server's too)\n");
     return 0;
   }
