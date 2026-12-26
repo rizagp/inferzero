@@ -742,6 +742,8 @@ int main(int argc, char** argv) {
     const int img_max = argc > 4 && argv[4][0] != '-' ? atoi(argv[4]) : 0;
     eo.stream_reserve =
         encoder_gpu_bytes(GgufFile(argv[1]).get_str("general.architecture", ""), GgufFile(argv[2]), img_max);
+    // (a Gemma 4 picture goes in as one chunk, Engine::media_joined: the 12B's largest is 2,048 tokens)
+    if (VisionGemma4::usable(GgufFile(argv[2])) || VisionGemma4U::usable(GgufFile(argv[2]))) eo.chunk = 2048;
     std::unique_ptr<TpEngine> tp;
     std::unique_ptr<PpEngine> pp;
     std::unique_ptr<Engine> one;
