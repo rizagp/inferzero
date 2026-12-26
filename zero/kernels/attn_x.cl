@@ -1,4 +1,4 @@
-// attn_q8's integer sums on XMX (QUEUE F33.2, ARC_ATTN_XMX=1; zero/xe2/engine_xe2.h): placed in front of the ops
+// attn_q8's integer sums on XMX (QUEUE F33.2, ARC_ATTN_XMX=1; zero/gemm/switches.h): placed in front of the ops
 // kernel parts when attn_q8 is built with -DATTN_XMX (a kernel file of its own: discrete-card code). Discrete Xe2 /
 // Xe3 cards, 16-lane DPAS; -DATTN_XMX_EMU emulates it with shuffles (tests on GPUs and CPUs without XMX).
 //

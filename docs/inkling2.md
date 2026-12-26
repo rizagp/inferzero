@@ -38,7 +38,7 @@ This phase is **code and documents only**:
   go-ahead. Each step below lists the run it waits on.
 
 The Developer works on the A770 at the same time, so this work stays out of its files:
-- not `zero/kernels/gemm_xw8.cl`, `zero/xe2/engine_xw.h`, `zero/engine_sessions.h`, `zero/cpu/engine_hostcpu.h` or
+- not `zero/kernels/gemm_xw8.cl`, `zero/gemm/strategies/h8_wide.h`, `zero/engine_sessions.h`, `zero/cpu/engine_hostcpu.h` or
   `bench/xw_peak.cpp`;
 - new files for Inkling's own code, and small hooks elsewhere, each guarded by `hp.inkling`.
 

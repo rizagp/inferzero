@@ -1,4 +1,4 @@
-// The chunked DeltaNet rule on XMX (zero/xe2/engine_xe2.h, ARC_GDN_CHUNK=3): gdn_chunk_x, a kernel file of its own
+// The chunked DeltaNet rule on XMX (zero/gemm/switches.h, ARC_GDN_CHUNK=3): gdn_chunk_x, a kernel file of its own
 // (discrete Xe2 / Xe3 cards: 16-lane DPAS). The rule and its symbols are gdn_chunk's (zero/kernels/ops.cl).
 // Built with -DGDN_XMX (and -DGDN_XMX_EMU for DPAS emulated); FUSE_GATES as gdn_chunk.
 

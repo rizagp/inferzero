@@ -266,7 +266,7 @@
     // the others from the SSD, then the others' (the same kernels on per-slot rows: bit-identical). The victims of
     // the reads are never experts of this layer, so the running kernels' experts stay put. Flash Next (22 % cached,
     // 84.5 % hits): 6.6 -> 7.3 tok/s. ARC_XSPLIT=0: all after the reads (the default on Alchemist since 2026-12-10).
-    const bool xsplit = xe2_xsplit();  // (its default per GPU kind: zero/xe2/engine_xe2.h, off on Alchemist)
+    const bool xsplit = xe2_xsplit();  // (its default per GPU kind: zero/gemm/switches.h, off on Alchemist)
     cl_mem tiles = mtiles_;
     std::vector<int> tl1;
     // (a batched step of 2 Flash Next slots split the same way: the same tok/s, 2026-10-27: not kept)
@@ -276,7 +276,7 @@
     // (ARC_XALL=1: with every expert in the cache, XCache::all_in, checked at each token's first MoE layer, a token's
     //  layers neither read their experts' ids nor call ensure(): ~40 host waits a 35B token fewer, the same kernels
     //  reading the same addresses. On by default on every GPU since 2026-12-03 (discrete cards only before):
-    //  xe2_xall, zero/xe2/engine_xe2.h; not multi-GPU)
+    //  xe2_xall, zero/gemm/switches.h; not multi-GPU)
     // (2026-12-12: passes of 2-8 rows too, a verification pass or batched slots: 40 reads a pass on a 35B before.
     //  8 rows is ensure()'s own line between generation and a prompt's chunk, whose prefetch and LRU order need it.
     //  They share xall_prev_il_ with the one-row passes, and that holds: every pass runs its MoE layers in rising

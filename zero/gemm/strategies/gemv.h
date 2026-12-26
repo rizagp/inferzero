@@ -2,13 +2,13 @@
 // the shared GEMM layer (docs/design-shared-gemm.md 3.3 `gemv`, `gemv_mt`; docs/design-qwen4.md section 2 item 2).
 // Everything that decides and runs a dense matrix's GEMV is here, in this order:
 //  - the switches and per-GPU-kind rules the plan reads (the register file, the reads ahead, rows by the GPU's thread
-//    count, the small work-groups, the sign table), moved from zero/xe2/engine_xe2.h, each read once;
+//    count, the small work-groups, the sign table), moved from zero/gemm/switches.h, each read once;
 //  - the rows per sub-group by weight type (gemv_v_ok, gemv_v_rows, gemv1_rows) and split-K (gemv_splitk);
 //  - gate and up in one launch (gemv_gu, ARC_GEMV_GU);
 //  - the planner's two GEMV picks (plan_gemv: one token; plan_gemv_mt: 2-8 rows), which store their values in
 //    gemm::GemvParams / GemvMtParams;
 //  - the route functions that only read the plan (mm_gemv, mm_gemv_mt).
-// Moved unchanged from zero/engine.h, zero/gemm/layer.h and zero/xe2/engine_xe2.h (2026-12-05): the same kernels,
+// Moved unchanged from zero/engine.h, zero/gemm/layer.h and zero/gemm/switches.h (2026-12-05): the same kernels,
 // options and launches, bit for bit; the names lost their xe2_ prefix (they serve every GPU kind).
 // ARC_GEMV_GRF=256: the single-token GEMV with the large register file; =128: the fused two-pass GEMV's 256 on 8-lane
 // GPUs off too (plan_gemv)
@@ -260,7 +260,7 @@ int gemv_v_rows(const GpuWeight& w) const {
     if (v < 0 || v > 8) zlog::eprintf("inferzero: ARC_GVROWS=%d ignored (1-8)\n", v);
     return v >= 1 && v <= 8 ? v : 0;
   }();
-  // (a Data Center GPU Max: one row, as ARC_GVROWS=1; see xehpc_on in zero/xe2/engine_xe2.h)
+  // (a Data Center GPU Max: one row, as ARC_GVROWS=1; see xehpc_on in zero/gemm/switches.h)
   static const bool gv_set = getenv("ARC_GVROWS") != nullptr;  // (once: this runs at every GEMV launch)
   const int force = force_env ? force_env : !gv_set && xehpc_on() ? 1 : 0;
   // (a per-type rule tuned on single matrices repeated in bench/gemv_bench, e.g. IQ4_XS one row, IQ3_XXS four,
@@ -310,7 +310,7 @@ int gemv1_rows(const GpuWeight& w, bool& vk) const {
                            ? gv_small_env : 0;
   if (gv_small >= 2 && gv_k4 != 0 && !q2mm_ && &w != &lm_head_ && (w.type == GGML_Q4_K || w.type == GGML_Q5_K))
     vk = true, k4_rule = false;  // (an explicit ARC_GV_K4=0 wins: no gemv_v for these types)
-  // (discrete cards: rows by the GPU's thread count, zero/xe2/engine_xe2.h gemv_rows_by_threads)
+  // (discrete cards: rows by the GPU's thread count, zero/gemm/switches.h gemv_rows_by_threads)
   // (Alchemist, a discrete card with 8-lane sub-groups: gemv_v's types one row a sub-group, as ARC_GVROWS=1. An A770,
   //  the 27B's --prof-gen over 32 tokens: gemm_down 395.7 -> 321.2 ms, gate / up 284.4 / 280.5 -> 273.0 / 272.7, qkv
   //  109.7 -> 104.4; 2 rows slower, 4 slower still (TheUniKian, issue #45, 2026-11-19). Bit-identical: a row's sums do

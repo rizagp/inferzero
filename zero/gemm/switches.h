@@ -1,5 +1,5 @@
-// The switches and their defaults per GPU kind, and the presets (docs/xe2-tuning.md). Despite the folder's name, this
-// file is not for Xe2 only: it holds every kind's measured choices, each in a section of its own:
+// The switches and their defaults per GPU kind, and the presets (docs/xe2-tuning.md): every kind's measured choices,
+// each in a section of its own (zero/xe2/engine_xe2.h before 2026-12-26):
 // - GPUs with XMX (Xe2 / Xe3: Arc B580, Pro B60 / B70 / B65, and the iGPUs with it: Lunar Lake, Panther Lake, Arrow
 //   Lake H): the xe2_ switches, on for every GPU that offers XMX (discrete cards, one or the multi-GPU shards, and
 //   those iGPUs). Only discrete B60s / B70s have measured most of these defaults. ARC_XMX_TRY turns them on anywhere,
@@ -261,7 +261,7 @@
   // the B70's defaults until it is measured. 2026-11-21: its own defaults where two B60s measured them, each
   // bit-identical:
   //  - the prompt GEMM's tile 64 x 32 with 8 column sub-groups a work-group, the 2D form's prefetch 1 chunk ahead
-  //    (engine_xw.h xw_tm / xw_nc / xw_wgx / xw_pfd_v): skipzx-lab's phase X (issue #57, Linux, ec99a4a), the 27B
+  //    (h8_wide.h xw_tm / xw_nc / xw_wgx / xw_pfd_v): skipzx-lab's phase X (issue #57, Linux, ec99a4a), the 27B
   //    512 / 4K / 32K prompt 1,109.9 / 1,872.5 / 1,619.3 -> 1,171.8 / 1,954.2 / 1,680.0 tok/s (+5.6 / +4.4 / +3.7 %),
   //    logits the same at each, 0.0 % drift; the start check proves the form bit for bit as any other;
   //  (the one-token GEMVs and the draft count go by the thread count instead, xe2_t1280: they depend on how many
@@ -294,7 +294,7 @@
 #endif
   }
   // The B60's own prompt tile (xe2_g21's 64 x 32, 8 column sub-groups, prefetch 1 ahead), on every compute runtime,
-  // with the lean prompt loop (ARC_GEMM_XW_PFL=1, engine_xw.h xw_pfl_form) from 26.40 on Linux (xe2_g21_lean). On
+  // with the lean prompt loop (ARC_GEMM_XW_PFL=1, h8_wide.h xw_pfl_form) from 26.40 on Linux (xe2_g21_lean). On
   // 26.40.40196 the plain 64 x 32 loop was 10 % slower than the general 32 x 64 form, with no spill (two B60s:
   // MaineTim #19 1,732.5 against 1,922.0; skipzx-lab #57 1,731.8-1,738.1 against 1,916.4-1,923.1), and 64 x 32 with the
   // lean loop the fastest there: 1,984.5 / 1,984.6 (MaineTim) and 1,984.6-1,991.8 against 32 x 64 + lean 1,946.3-1,949.4

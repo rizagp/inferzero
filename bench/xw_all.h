@@ -57,7 +57,7 @@ struct Cand {
   size_t spill = 0, bin = 0;
   std::vector<double> score;  // (per token count: the shapes' summed median ms; 0 = not run)
   std::vector<size_t> diff;
-  std::string env() const {  // (the engine's switches for this form: zero/xe2/engine_xw.h)
+  std::string env() const {  // (the engine's switches for this form: zero/gemm/strategies/h8_wide.h)
     if (lanes == 16)
       return "ARC_GEMM_XW_TM=" + std::to_string(tm) + " ARC_GEMM_XW_NC=" + std::to_string(nc) + " ARC_GEMM_XW_WGX=" +
              std::to_string(wgx) + " ARC_GEMM_XW_LOCK=" + std::to_string(lock ? 1 : 0) + (k128 ? " ARC_GEMM_XW_K128=1" : "") + " ARC_GEMM_XW_2D=" +
@@ -209,7 +209,7 @@ static int run_all(ClRt& cl, const std::string& src, bool emu, double peak, cons
     sd.push_back(std::move(d));
   }
   const std::string base = "-cl-std=CL3.0 -cl-mad-enable -cl-intel-256-GRF-per-thread";
-  // (the grid of zero/xe2/engine_xw.h xw_run: N / (16 nc) column blocks, wgx of them a work-group; token sub-groups as
+  // (the grid of h8_wide.h xw_run: N / (16 nc) column blocks, wgx of them a work-group; token sub-groups as
   //  the engine picks them, or the local-memory form's own)
   auto fits = [&](const Cand* c, const Shape& sh, int M) {
     const int tm = c ? c->tm : 32, nc = c ? c->nc : 1, wgx = c ? c->wgx : 1;

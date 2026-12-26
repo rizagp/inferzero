@@ -1150,7 +1150,7 @@ bench/gemm_fit.cpp   fits each catalog entry's model from gemm_bench runs (3.0, 
 - The encoders (`audio_*`, `vision_*`) call `linear`.
 - Whisper drops its own split-K and grid and calls the shared layer through a thin adapter for its weights.
 - `zero/mgpu/` shrinks to the shard threads and the device-sum forms (3.15). The sharding itself is a field of `GemmOp`, and the stages of a layer split come from the planner, so shards and stages get every new kernel and fusion too.
-- `zero/xe2/` shrinks to the XMX strategies' host code; each GPU kind's traits and presets move to its catalog (step 4, 6.0a point 4).
+- `zero/xe2/` is gone since 2026-12-26: `zero/gemm/switches.h` (the switches), `strategies/h8_wide.h` and `strategies/expert_x.h` (the XMX host code). Each GPU kind's traits and presets move to its catalog (step 4, 6.0a point 4).
 
 ## 6. Migration, step by step
 
@@ -1381,7 +1381,7 @@ code goes by GPU kind:
 
 | Today | What it holds | After |
 |---|---|---|
-| `zero/xe2/`, `engine_xe2.h` | every GPU kind's defaults and presets (Xe-LP to Xe-HPC, iGPUs without XMX included), and the XMX code | one catalog per GPU kind; `zero/xe2/` only XMX code, or the XMX code under a name for XMX |
+| `zero/xe2/`, `engine_xe2.h` | every GPU kind's defaults and presets (Xe-LP to Xe-HPC, iGPUs without XMX included), and the XMX code | moved 2026-12-26, the folder is gone: `zero/gemm/switches.h`, `strategies/h8_wide.h`, `strategies/expert_x.h`; the defaults are in `kind_defaults.h` |
 | `zero/kernels/decode.cl` | the one-token GEMVs (`gemv`, `gemv_v`, `gemv_mt`, `gemv_mt_v`) and the W8 decodes (`decode_w8_*`, `h8r_decode`) | the GEMVs as the layer's GEMV strategies, the decodes as the weight loaders: each in a file named for it |
 | `zero/kernels/ops.cl` | the norms and their quantization, Whisper's layer norm and GELU (`wh_*`), DeltaNet's conv, gates and recurrence | prologues / epilogues (the norms), the encoder's file (Whisper's), the DeltaNet chain's file |
 | `docs/xe2-tuning.md` | every GPU kind's switches, measurements and defaults | one page per GPU kind's catalog, or a name for all of them |

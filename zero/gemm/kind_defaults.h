@@ -1,7 +1,7 @@
 // The shared GEMM layer's per-kind entries (Phase 2's second part, docs/design-qwen4.md section 2 item 1): what each
 // GPU kind's dense GEMM and GEMV parameters are when no switch is set, and since item 3 its MoE experts' (the expert
 // strategy, zero/gemm/strategies/expert.h). Before, each default was an expression of the
-// GPU's traits in zero/xe2/engine_xe2.h (integrated or not, 8-lane sub-groups or not, a Max, the thread count); now the
+// GPU's traits in zero/gemm/switches.h (integrated or not, 8-lane sub-groups or not, a Max, the thread count); now the
 // kind (zero/gemm/kind.h) names its entry, and the facts that still vary inside one kind are inputs:
 //  - dpas: the driver offers DPAS (ClRt::xmx). The kind is the hardware; whether XMX is usable is a filter, not a kind;
 //  - threads: the GPU's thread count (a Pro B60 / B65 1,280, a B70 2,048, both Xe2HPG);
@@ -16,7 +16,7 @@
 
 namespace gemm {
 
-// A kind's attention defaults (the attention strategy, zero/gemm/attn_plan.h; moved from zero/xe2/engine_xe2.h,
+// A kind's attention defaults (the attention strategy, zero/gemm/attn_plan.h; moved from zero/gemm/switches.h,
 // engine_setup.h and engine.h attn_decode_rows, 2026-12-05, today's values):
 //  - fx, q8x: attn_fx and attn_q8 on XMX by default, on the kinds with 16-lane XMX (Lunar Lake, Panther Lake, the
 //    B-series, a Max; an iGPU only where XMX passed its start-up checks). Before, the default was "a discrete card, or
@@ -197,7 +197,7 @@ struct KindEntry {
   // piece, rows swept together, token tiles a work-group at most. The same on every kind today; the 140T preset's
   // forms (32 tokens, 2 column groups) are its own, where p140_take takes a GEMM
   int tile_tm, tile_cg, tile_split_sb, tile_rgroup, tile_wgy_max;
-  // the experts' defaults (zero/gemm/strategies/expert.h; moved from engine_moe.h and zero/xe2/engine_xe2.h,
+  // the experts' defaults (zero/gemm/strategies/expert.h; moved from engine_moe.h and zero/gemm/switches.h,
   // 2026-12-05): the per-tile kernels' rows a sub-group, gate / up and one token's down projection; moe_gemm's 16-column
   // groups a work-group; moe_gemm's tiles in 128 registers where DPAS is offered (else 256).
   //  - a Data Center GPU Max: 4 / 8 rows and CG 4, hibagus's one-stack Max 1550 sweeps (issue #48, 2026-11-20, main
@@ -231,7 +231,7 @@ struct KindEntry {
   // took 205 / 215 -> 168 / 176 tok/s with halves (Qwen4 UD-IQ4_XS pp4096, A B B A, 2026-12-08): 8 here once a 140T
   // measures it faster (the A770 did not: GpuDefaults::moe_rg_whole). Not Xe-LP: tgllp spills with both forms
   int moe_rg_th = 16;
-  // moe_rg on XMX (ARC_MOE_RG_XMX, zero/xe2/engine_moe_xw.h; bit for bit, checked at each type's first use) and a
+  // moe_rg on XMX (ARC_MOE_RG_XMX, expert_x.h; bit for bit, checked at each type's first use) and a
   // two-pass model's passes in one launch (ARC_MOE_RG_FOLD, zero/gemm/strategies/expert.h; bit for bit): on the B-series
   // since 2026-12-08 (the B60's numbers above: + XMX +4.5 % / +3.8 %, + FOLD a further +8.4 % / +7.2 % at 4K / 16K, both
   // IQ4_XS and Q4_K on XMX). The switch, 0 or 1, still wins. The default takes XMX only where moe_rg runs anyway (a
@@ -278,7 +278,7 @@ struct KindEntry {
   // off until a card of the kind measures it
   bool hc_cnorm = false;
   // the DeltaNet of a prompt chunk with its small products made ahead, in pieces of so many tokens (ARC_GDN_AHEAD,
-  // zero/xe2/engine_xe2.h gdna_run; KL-checked, not bit for bit; not Flash Next, whose KL was not run): on the
+  // zero/gemm/switches.h gdna_run; KL-checked, not bit for bit; not Flash Next, whose KL was not run): on the
   // B-series since 2026-12-16 (a Pro B60, #121, Qwen4 fast, A B B A: pp4096 2,425 -> 2,529 tok/s, +4.3 %, pp16384
   // +1.6 %, noisy); 0: gdn_recur, until a card of the kind measures it
   int gdn_ahead = 0;
@@ -300,7 +300,7 @@ struct KindEntry {
   //  4,163 tok/s (+7.7 %, #122); a B580's kit 1.13-1.54x a matrix (#123))
   bool moe_lean = false;
   // (the larger dense prompt products of Inkling 2 and of Qwen4's fast mode in H8 on the XMX wide tile,
-  //  zero/xe2/engine_xe2.h h8p_mode, ARC_H8_DENSE; H8's rounding, KL-checked. The B-series since 2026-12-18: a Pro
+  //  zero/gemm/switches.h h8p_mode, ARC_H8_DENSE; H8's rounding, KL-checked. The B-series since 2026-12-18: a Pro
   //  B70, Inkling 2 pp4096 / 16K +3.9 / +3.5 %, Qwen4 fast +5.4 / +5.6 % (#122); Alchemist since 2026-12-23, set in
   //  defaults_for (#125, an A770, Qwen4 UD-IQ4_XS fast pp4096, f32-ref KL checked))
   bool h8_dense = false;
@@ -457,7 +457,7 @@ struct GpuDefaults {
   bool moe_w8_inline = false;  // moe_gemm's tiles decode their own weights, as ARC_MOE_W8_INLINE=1 (every kind off)
   bool moe_xunpack = false;    // ... into registers, as ARC_MOE_XUNPACK=1 (every kind off)
   int moe_xgroup = 0;          // moe_gemm's tile reading decode_w8's words once for this many tiles (every kind 0)
-  // (ARC_H8_DENSE's default for Inkling 2 alone, zero/xe2/engine_xe2.h h8p_env: where h8_dense is on (the B-series,
+  // (ARC_H8_DENSE's default for Inkling 2 alone, zero/gemm/switches.h h8p_env: where h8_dense is on (the B-series,
   //  and Alchemist since 2026-12-23 for Qwen4 fast too), plus the 140T since 2026-12-19: Inkling 2 pp4096 323 ->
   //  337.7 tok/s, +4.4 %, generation unchanged (pengsolaris, #127); Alchemist Inkling 2 GSQ IQ3_S +10.3 % (#125))
   bool h8_dense_ink = false;
@@ -466,7 +466,7 @@ struct GpuDefaults {
   //  prompt +9.5 %, warm +6.0 %, generation +2.4 % (skipzx-lab, #125). Not measured on other kinds)
   bool xdeep_off_ink = false;
   // (the H8 / XMX prompt GEMMs' token rows swept together per weight slice, ARC_GEMM_RG, 0: 4; and the 8-lane big
-  //  XMX tile's work-groups at 4 x 4 sub-groups for every GEMM, the gate / up too (zero/xe2/engine_xw.h xw_big_make;
+  //  XMX tile's work-groups at 4 x 4 sub-groups for every GEMM, the gate / up too (h8_wide.h xw_big_make;
   //  ARC_GEMM_XW_SLM_WG):
   //  Alchemist 8 and 4 x 4 since 2026-12-22, in place of 4 and 4 x 8. lact-lab's A770 on Windows, the 27B GSQ IQ3_S,
   //  A B C D D C B A, pp4096 1,974.2 -> 2,056.3 tok/s (+4.2 %), 8K +4.1 %, 16K +3.8 %, 32K +0.5 %, the logits bit for
@@ -475,7 +475,7 @@ struct GpuDefaults {
   int prompt_rg = 0;
   bool xw_wg44 = false;
   // (the XMX + H8 preset's chunks of 512+ tokens with the Q8_0-type weights in H8 too (a GGUF's Q8_0 and Q6_K, which
-  //  decode to Q8_0), not only the W8 types: ARC_140T_Q8, zero/xe2/engine_xe2.h p140_q8_take; as ARC_H8=1 runs them
+  //  decode to Q8_0), not only the W8 types: ARC_140T_Q8, zero/gemm/switches.h p140_q8_take; as ARC_H8=1 runs them
   //  from 512 tokens. Alchemist since 2026-12-22; see there)
   bool p140_q8 = false;
   // (ARC_XHOST=2 never chosen by the load on Alchemist under Windows, zero/engine_stream.h fit_tier_to_complement:

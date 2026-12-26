@@ -674,7 +674,7 @@ int main(int argc, char** argv) {
       }
       const Variant& va = vs[v];
       Row& row = res[v][si];
-      // (the engine's grid, engine_xw.h xw_run: N / (16 * nc) column blocks, wgx of them a work-group; at most 32
+      // (the engine's grid, h8_wide.h xw_run: N / (16 * nc) column blocks, wgx of them a work-group; at most 32
       //  sub-groups a work-group at 256 registers, fewer token sub-groups if more)
       const int tm = va.tm, nb = N / (16 * va.nc);
       int wgy = 1;

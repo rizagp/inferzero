@@ -877,14 +877,14 @@ __kernel void moe_down_q(__global const uchar* rd, int N, int K, __global const 
 #else
 #define XARGS_RG
 #endif
-// -DRG_XMX (the plan's X1, 2026-11-17; zero/xe2/engine_moe_xw.h): the types with one scale per 32 values (RG_SC32:
+// -DRG_XMX (the plan's X1, 2026-11-17; expert_x.h): the types with one scale per 32 values (RG_SC32:
 // IQ4_XS, IQ3_S, IQ3_XXS, IQ2_XXS and the per-32 float types) take each 64-value chunk's dot products as int8 DPAS
 // instead of DP4a. A lane's 32 decoded values (lo / hi, 8 words of 4) are DPAS's B operand as they are (lane = column);
 // the A operand is 8 of the tile's tokens, lane l holding their values 2l and 2l + 1 (one ushort block read per row).
 // A DPAS gives the 32-value integer sums exactly, as the DP4a loop does, and the float epilogue is the same fma's in the
-// same order: bit for bit the DP4a kernel's results (checked once per type at the first use, engine_moe_xw.h).
+// same order: bit for bit the DP4a kernel's results (checked once per type at the first use, expert_x.h).
 // -DRG_XEMU: DPAS emulated with DP4a (tests on a GPU without XMX).
-// -DRG_SG8 (with -DRG_XMX, 2026-11-24; zero/xe2/engine_moe_xw.h): the same kernel for GPUs whose DPAS takes 8-lane
+// -DRG_SG8 (with -DRG_XMX, 2026-11-24; expert_x.h): the same kernel for GPUs whose DPAS takes 8-lane
 // sub-groups (Alchemist, the 140T): lanes = 8 weight rows (a 16-row group is two sub-groups, as gemm_x8's halves), each
 // lane holding two of the tile's 16 slots (l and l + 8; rows past the tile repeat its last slot). A lane's 32 decoded
 // values are the B operand as on 16 lanes; the A operand is 8 tokens, lane l holding their values 4l .. 4l + 3 (one

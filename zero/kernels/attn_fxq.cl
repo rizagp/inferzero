@@ -1,6 +1,6 @@
 // attn_fx (attn_fx.cl) with a sparse mask: 8 query tokens of one q head a sub-group, int8 DPAS, for a prompt chunk of
 // the fast mode's sparse attention (QSA), in place of attn_q8 -DQSA: ARC_ATTN_PLAN=qfx=1 / 0 (2026-12-16;
-// zero/xe2/engine_xe2.h attnfxq_kernel). Not bit-identical to attn_q8: KL in docs/before-after.md. Timed alone by
+// zero/gemm/switches.h attnfxq_kernel). Not bit-identical to attn_q8: KL in docs/before-after.md. Timed alone by
 // bench/pp_kit attn. A file of its own: its loop over the spans is another one than attn_fx's (below), and attn_fx's
 // program stays as it is.
 // A query sees the keys of its selected blocks (QR keys a block, qmask: bit b of word b / 32) and those of its last,

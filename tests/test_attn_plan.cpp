@@ -1,5 +1,5 @@
 // The attention strategy's plan (zero/gemm/attn_plan.h, the prompt-attention tuning plan's step A) against the
-// expressions it replaced (engine_setup.h attn_hs / attn_tpw / qwen_ps / fa_gq, zero/xe2/engine_xe2.h attnx_wanted /
+// expressions it replaced (engine_setup.h attn_hs / attn_tpw / qwen_ps / fa_gq, zero/gemm/switches.h attnx_wanted /
 // attnfx_wanted / attnfx_defs / attnfx_init / xe2_fa_gq_cap / xe2_fx_qre, engine.h attn_decode_rows' switches; main
 // 88b8557d, copied below as they were): every GPU kind with its real hardware's traits; DPAS offered or not; an iGPU's
 // XMX checks passed or not; GQA ratios 1-16; the switches that override a default, each alone and a few together. Then

@@ -15,7 +15,7 @@ nothing changes for a model that fits one card.
 
 This extends the layer split of [the 2026-11-17 Arc plan](https://github.com/rizagp/inferzero/blob/6994503/docs/arc-plan-2026-11-17.md) (L1-L5, in git history) and uses what exists:
 `TpEngine` and its shards (`zero/mgpu/`), the expert cache, RAM tier and expert file (`zero/xcache.h`,
-`zero/expert_store.h`), `ARC_XCPU` and `ARC_HOST_CPU` (`zero/xe2/`), the layer-major prompt
+`zero/expert_store.h`), `ARC_XCPU` and `ARC_HOST_CPU` (`zero/cpu/`), the layer-major prompt
 (`forward_layer_major`).
 
 ## 1. The one rule: compute where the bytes are
@@ -176,4 +176,4 @@ it is kept in presets.
 | P6 | `--split auto` and the launcher (L5, O0-O6) | `zero/mgpu/engine_tp.h`, `tools/server.cpp`, `scripts/zero-launcher.ps1`, `zero-launcher.sh` | the choice printed; presets keep it | small |
 | P7 | Measure on real boxes: skipzx-lab (B60 + A770), hansong80 (2 x A770), manoreken2 (4 x B60; Xeon 6330), an A580 + A770 owner, d-dorok (B580), hibagus (Max 1550 stacks) | issues #58, #45, #4, #37, #48 | tok/s and KL against one card, the tensor split and RAM-only | – |
 
-Each item gets a before-after row and a CHANGELOG entry; GPU-specific code stays in `zero/xe2/` and `zero/mgpu/`.
+Each item gets a before-after row and a CHANGELOG entry; GPU-specific code stays in `zero/gemm/` and `zero/mgpu/`.

@@ -1,5 +1,5 @@
 // The shared GEMM layer's per-kind entries (zero/gemm/kind_defaults.h) against the expressions of the GPU's traits they
-// replaced (zero/xe2/engine_xe2.h and the W8 tile's switches before Phase 2's third part, copied below as they were):
+// replaced (zero/gemm/switches.h and the W8 tile's switches before Phase 2's third part, copied below as they were):
 // every kind with its real hardware's traits; DPAS offered or not (ARC_NO_XMX=1 is "not": the driver's DPAS hidden);
 // dense and MoE; 1,024 / 1,280 / 2,048 threads; two matrix heights; and the switches that override a default, each
 // alone and a few together. The values compared are the ones a GPU gets: the one-token GEMV's reads ahead, the GEMVs'
@@ -83,7 +83,7 @@ static int pf_kind(const Env& e, bool db_default, bool on_default) {  // gemv_pf
   return db ? 1 : on ? 2 : 0;
 }
 
-// Before: the expressions of the traits (engine_xe2.h, 2026-12-04 main 7081c443; xe2: the xe2_ switches on)
+// Before: the expressions of the traits (switches.h, 2026-12-04 main 7081c443; xe2: the xe2_ switches on)
 static Got before(const Hw& h, bool xmx, bool moe, int threads, int N, const Env& e) {
   const bool xe2 = true;
   Got g{};
@@ -106,7 +106,7 @@ static Got before(const Hw& h, bool xmx, bool moe, int threads, int N, const Env
   g.split_sb = e.gemm_split >= 0 ? std::clamp(e.gemm_split, 0, 4096) : 17;
   g.rgroup = e.gemm_rg ? std::max(1, e.gemm_rg) : 4;
   g.wgy_max = e.wgy_set ? e.gemm_wgy : 8;
-  // (the experts' defaults before 2026-12-05: engine_moe.h's xehpc_on expressions and engine_xe2.h xe2_moe_grf)
+  // (the experts' defaults before 2026-12-05: engine_moe.h's xehpc_on expressions and switches.h xe2_moe_grf)
   g.moe_gu = moe_gu_env(e) ? moe_gu_env(e) : xehpc_on ? 4 : 1;
   g.moe_dn = moe_dn_env(e) ? moe_dn_env(e) : xehpc_on ? 8 : 4;
   g.moe_cg = moe_cg_env(e) ? moe_cg_env(e) : xehpc_on ? 4 : 1;

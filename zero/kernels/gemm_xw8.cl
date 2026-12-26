@@ -1,5 +1,5 @@
 // The H8R prompt GEMM on 8-lane XMX (Arrow Lake H's Arc 140T, Alchemist-kind DPAS) with a wider tile and coalesced
-// loads (QUEUE 33.4b; zero/xe2/engine_xw.h, ARC_GEMM_XW=1 on a GPU with 8-lane sub-groups): C[M][ldc] (+)= A * W^T at
+// loads (QUEUE 33.4b; h8_wide.h, ARC_GEMM_XW=1 on a GPU with 8-lane sub-groups): C[M][ldc] (+)= A * W^T at
 // column offset c_off, for gemm.cl's H8R layout (QTYPE 111: int8 weights with one scale per column, int8
 // activations with one scale per token, a split's dot product one integer sum).
 //
@@ -14,7 +14,7 @@
 // The same values reach the same DPAS operands as in gemm_x8 (A: component r = row r's word, lane l = values 4l..4l+3
 // of the 32; B: lane n = column n, component w = its values 4w..4w+3), the integer sums are exact, and the epilogue is
 // gemm_x8's (token scale * column scale) * (float)sum with the same accumulate modes: bit for bit gemm.cl's DP4a
-// results (checked at start, engine_xw.h xw_check). -DXW_EMU: DPAS as the DP4a dot products the extension's text
+// results (checked at start, h8_wide.h xw_check). -DXW_EMU: DPAS as the DP4a dot products the extension's text
 // gives (tests on a GPU without XMX).
 // Grid: (8 * (N / (16 * XW_NC)) * rows, WGY), local (8 * WGX, WGY), rows = M / (XW_TM * WGY); the row-group sweep of
 // gemm.cl.
@@ -82,7 +82,7 @@
 // a layer of the 27B at 4K) are neither stored nor read back. Only with XW_SLM, XW_PTR and XW_EPI2 (the Alchemist big
 // tile): its local-memory copy takes each column group from the gate's or the up's rows; the DPAS are the plain
 // tile's; the epilogue computes the gate value as the gate GEMM stores it and then the up GEMM's fused SwiGLU: bit for
-// bit the two launches (checked at start, engine_xw.h xw_gu_check8)
+// bit the two launches (checked at start, h8_wide.h xw_gu_check8)
 #ifdef XW_GU
 #if !defined(XW_SLM) || !defined(XW_PTR) || !defined(XW_EPI2) || (XW_NC != 2 && XW_NC != 4)
 #error "XW_GU on 8 lanes: with XW_SLM, XW_PTR and XW_EPI2, XW_NC 2 or 4"
@@ -141,7 +141,7 @@ inline int8 xw8_mad(int8 a, int8 b, int8 c) {
 #endif
 
 #ifdef XW_W2
-// -DXW_W2 (ARC_H8_W2=2 on 8 lanes, zero/xe2/engine_xw.h xw_w2_run8): the three products of the two-plane H8 GEMM in one
+// -DXW_W2 (ARC_H8_W2=2 on 8 lanes, h8_wide.h xw_w2_run8): the three products of the two-plane H8 GEMM in one
 // launch, as gemm_xw.cl's XW_W2 on 16 lanes: the activations (aq, asc) x the weights (wq, wh), the activations'
 // residual (aq2) x the weights, and the activations x the weights' residual (wq2). Both residuals are in 1/254 of
 // their value's step (h8.cl -DQ2_FIX, rot_pack_res), so their two products have one scale and share one sum: two sets
@@ -361,7 +361,7 @@ __kernel void gemm_xw8(__global const uint* restrict wq, __global const uint* re
 // memory reads a DPAS halve (64 B instead of 128) and the rest goes through the load path. ocloc dg2-g10: the K loop
 // 184 -> 169 instructions for its 33 DPAS, 37 -> 19 local-memory messages, no spill. The same words: bit for bit.
 // With the work-group order of B (XS_WGLB); with XW_GU the gate's and the up's rows each from their own matrix.
-// The engine: ARC_GEMM_XW_BG=1 (engine_xw.h)
+// The engine: ARC_GEMM_XW_BG=1 (h8_wide.h)
 #if !defined(XS_WGLB) && !defined(XS_WGL)
 #error "XS_BG: with XS_WGLB"
 #endif

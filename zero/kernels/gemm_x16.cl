@@ -1,4 +1,4 @@
-// The prompt GEMM in f16 on the XMX engines of discrete Xe2 / Xe3 GPUs (Arc B580, Pro B60): zero/xe2/engine_xe2.h.
+// The prompt GEMM in f16 on the XMX engines of discrete Xe2 / Xe3 GPUs (Arc B580, Pro B60): zero/gemm/switches.h.
 // Not built on the iGPUs. C[M][ldc] (+)= A[M][K] * W[N][K]^T (at column offset c_off) for the W8 weight layouts
 // (100..103: int8 q + per-16 / per-32 int8 scales (+ per-16 mins), kernels/gemm.cl).
 //

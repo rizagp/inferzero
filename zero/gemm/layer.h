@@ -26,7 +26,7 @@ const gemm::GpuDefaults& gemm_defaults() const {
   return gd_;
 }
 // The prompt GEMMs' and the 2-8-row GEMVs' register file: 128 a thread by default where this is true, else 256
-// (gemv_mt_grf256, xe2_gemm_grf; moved from zero/xe2/engine_xe2.h, 2026-12-05)
+// (gemv_mt_grf256, xe2_gemm_grf; moved from zero/gemm/switches.h, 2026-12-05)
 // (128 registers only where a register is 64 bytes: on a GPU with 8-lane sub-groups, 32-byte registers, ocloc shows
 //  the XMX GEMM spilling with 128. The kinds with 16-lane sub-groups only, their entry's grf128: zero/gemm/kind_defaults.h.
 //  Even there not every XMX form fits: xmx_fits128 below says which do; the others build at 256)

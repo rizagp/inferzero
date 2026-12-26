@@ -1334,7 +1334,7 @@ inline bool integrated() {
 // source for both, so the 1-token copy overlap, xcache.h copy_overlap_on, is never on with the list on a compute queue)
 inline bool has_copy_engine() { return copy_group() >= 0; }
 // this thread's GPU is a Data Center GPU Max (Ponte Vecchio, Xe-HPC: device IDs 0x0BD0-0x0BDB, the Max 1550 0x0BD5;
-// or its name), 2026-11-21: the defaults hibagus's sweeps measured there (zero/xe2/engine_xe2.h xehpc_on)
+// or its name), 2026-11-21: the defaults hibagus's sweeps measured there (zero/gemm/switches.h xehpc_on)
 inline bool xehpc() {
   if (plan_as.on) return plan_as.pci_id >= 0x0BD0 && plan_as.pci_id <= 0x0BDB;
   Dev& d = D();
@@ -2721,7 +2721,7 @@ struct ClRt {
     return s;
   }
   bool xmx = false;  // (the driver offers DPAS: Xe2 / Xe3, Arrow Lake H; the engine still checks it, Engine::xmx_check)
-  bool block2d = false;  // (cl_intel_subgroup_2d_block_io: 2D block loads, Xe2 / Xe3; zero/xe2/engine_xe2.h ARC_GEMM_2D)
+  bool block2d = false;  // (cl_intel_subgroup_2d_block_io: 2D block loads, Xe2 / Xe3; zero/gemm/switches.h ARC_GEMM_2D)
   bool i64max = false;  // (cl_khr_int64_base_atomics and _extended_atomics: the output head's own argmax, engine_compact.h)
   // the old-driver warning in words, empty when none (serverz's /props "driver_warning": the web UI's banner, the
   // launchers' line); copy it under its lock

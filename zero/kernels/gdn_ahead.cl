@@ -1,4 +1,4 @@
-// The DeltaNet of a prompt chunk with its small products made ahead (ARC_GDN_AHEAD, zero/xe2/engine_xe2.h gdna_run;
+// The DeltaNet of a prompt chunk with its small products made ahead (ARC_GDN_AHEAD, zero/gemm/switches.h gdna_run;
 // timed without a model by bench/pp_kit.cpp). gdn_chunk_x's rule and symbols (gdn_x.cl), in three launches; behind
 // gemm/tile.h.cl as that file is. There, each block of 32 tokens waits while one sub-group solves T = (I + A)^-1
 // through ~1,000 local-memory reads that depend on each other; the state needs the blocks in order, A, P and T don't:
@@ -343,7 +343,7 @@ __kernel void gdn_abt(__global const float* x, int C, int nk, int nv, int c00, i
 }
 #endif
 
-// The state rows a sub-group (ARC_GDN_ROWS, zero/xe2/engine_xe2.h): 8, or 4 with -DGS_R=4 (twice the sub-groups,
+// The state rows a sub-group (ARC_GDN_ROWS, zero/gemm/switches.h): 8, or 4 with -DGS_R=4 (twice the sub-groups,
 // each row's products and sums the same: DPAS at repeat count 4, tile_f16_r4)
 #ifndef GS_R
 #define GS_R 8

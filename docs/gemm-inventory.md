@@ -399,7 +399,7 @@ Line numbers are main 6fb85d7's; since 3b102cd, engine.h's lines after 255 are o
 | guard | packed operands not taken by gemm_xw8: throws | 617-618 | xw_check | 83eced9 2026-11-11 The 140T H8 GEMM with coalesced loads and a wider tile, opt-in (QUEUE 33.4b) |
 | guard | H8 GEMM shape throws | 625-626 | none | 33bfb62 2026-11-03 H8 prompt GEMMs: Hadamard-rotated int8 (QUEUE 31.12; built, not run) |
 
-#### B.3 zero/xe2/engine_xe2.h and the setup (engine.h)
+#### B.3 zero/gemm/switches.h and the setup (engine.h)
 
 | kind | protects | file:line | test | added by (the commit that first wrote the line, at 6fb85d7; refs from its comment) |
 |---|---|---|---|---|
@@ -418,9 +418,9 @@ Line numbers are main 6fb85d7's; since 3b102cd, engine.h's lines after 255 are o
 | guard | p140_ / h8_auto_ without xmx_: off | engine.h:554-561 | none | fbe41d2 2026-11-17 The B390's fast prompt path by default; Flash Next's Q8_0 MTP head; serve...; refs: audit 2026-11-17 |
 | invariant | H8 off after checks: h8f_off_ dropped, kernels rebuilt | engine.h:566-570 | none | 79dc9a3 2026-11-18 IQ3T v2 reads ahead (bit-identical), Flash Next HCF_ROWS store loop exact... |
 | guard | x16: wanted rule; x16_check once per device; shape refusals | xe2:823-847, 882, 911-1003 | x16_check | 8fd167f 2026-11-02 Self audit of the B60 work; docs for discrete GPUs |
-| guard | xw_init / xw_check per key; fall back DPASW -> split barrier -> C_RND -> 2D -> off | engine_xw.h:1060-1198 | xw_check | 1badde8 2026-11-11 The H8 prompt GEMMs with wider XMX tiles, opt-in (QUEUE 33.4) |
-| guard | rgx_first_use: DP4a vs XMX byte compare per type key, in place (twice_in_place); differs or no RAM -> DP4a for that type, layer back to decode + GEMM | engine_moe_xw.h:78-127, 43-53; engine_moe.h:614-616 | itself | 79b5a1f 2026-11-23 Fixed two faults of 117c938 (dormant: Inkling's fast MoE path is off), th... |
-| guard | rgx_kernel build failure -> DP4a (soft_fail) | engine_moe_xw.h:55-66 | none | 79b5a1f 2026-11-23 Fixed two faults of 117c938 (dormant: Inkling's fast MoE path is off), th... |
+| guard | xw_init / xw_check per key; fall back DPASW -> split barrier -> C_RND -> 2D -> off | h8_wide.h:1060-1198 | xw_check | 1badde8 2026-11-11 The H8 prompt GEMMs with wider XMX tiles, opt-in (QUEUE 33.4) |
+| guard | rgx_first_use: DP4a vs XMX byte compare per type key, in place (twice_in_place); differs or no RAM -> DP4a for that type, layer back to decode + GEMM | expert_x.h:78-127, 43-53; engine_moe.h:614-616 | itself | 79b5a1f 2026-11-23 Fixed two faults of 117c938 (dormant: Inkling's fast MoE path is off), th... |
+| guard | rgx_kernel build failure -> DP4a (soft_fail) | expert_x.h:55-66 | none | 79b5a1f 2026-11-23 Fixed two faults of 117c938 (dormant: Inkling's fast MoE path is off), th... |
 
 #### B.4 zero/engine_setup.h
 
@@ -472,7 +472,7 @@ Line numbers are main 6fb85d7's; since 3b102cd, engine.h's lines after 255 are o
 
 #### B.7 Process-wide statics tied to a device
 
-None: no `static const` initializer calls zrt::integrated(), xe_lpg(), cl_.xmx or a device id (single-line and multi-line static lambdas in zero/*.h, zero/xe2/*.h, zero/mgpu/*.h). Caches keyed by device: xmx_by_dev (engine.h:488-489, **finding 1**), h8_known (537-538), x16 known (xe2:834-835), the xw maps (engine_xw.h:1060-1079), first_for_device (engine.h:1245-1246). Not keyed by device: the spill warning's set (clrt.h:1762-1765, **finding 4**), once_flag messages (xe2:154, engine_moe_xw.h:122).
+None: no `static const` initializer calls zrt::integrated(), xe_lpg(), cl_.xmx or a device id (single-line and multi-line static lambdas in zero/*.h, zero/xe2/*.h, zero/mgpu/*.h). Caches keyed by device: xmx_by_dev (engine.h:488-489, **finding 1**), h8_known (537-538), x16 known (xe2:834-835), the xw maps (h8_wide.h:1060-1079), first_for_device (engine.h:1245-1246). Not keyed by device: the spill warning's set (clrt.h:1762-1765, **finding 4**), once_flag messages (xe2:154, expert_x.h:122).
 
 #### B.8 Cache keys
 
@@ -877,8 +877,8 @@ the first site's code, where the default usually is; **Class**, from the three l
 | `ARC_MOE_DPASW` | engine_setup.h:594 | moe_dpasw_on | expert path | `static const bool on = getenv("ARC_MOE_DPASW") && atoi(getenv("ARC_MOE_DPASW")) != 0;` | sweep |
 | `ARC_MOE_G` | engine_alloc.h:156 | alloc_buffers | expert path | `static const int g_env = getenv("ARC_MOE_G") ? atoi(getenv("ARC_MOE_G")) : 64;` | **none: to check** |
 | `ARC_MOE_GEMM_PAD` | engine_alloc.h:168, engine_moe.h:545 | alloc_buffers, moe_gemm_pad_on | expert path | `} else if (moe_gemm_pad_on() && getenv("ARC_MOE_GEMM_PAD") && !opt.dry) {  // (asked for by name: say why not)` | sweep |
-| `ARC_MOE_GRF` | xe2/engine_xe2.h:224 | xe2_moe_grf | expert path | `static const char* e = getenv("ARC_MOE_GRF");  // (read once)` | sweep |
-| `ARC_MOE_RG_XMX` | engine.h:523, xe2/engine_moe_xw.h:25 | init, moe_rgx_on | expert path | `const bool rg = getenv("ARC_MOE_RG_XMX") && atoi(getenv("ARC_MOE_RG_XMX")) != 0 && !rgx_emu();` | sweep |
+| `ARC_MOE_GRF` | gemm/switches.h:224 | xe2_moe_grf | expert path | `static const char* e = getenv("ARC_MOE_GRF");  // (read once)` | sweep |
+| `ARC_MOE_RG_XMX` | engine.h:523, gemm/strategies/expert_x.h:25 | init, moe_rgx_on | expert path | `const bool rg = getenv("ARC_MOE_RG_XMX") && atoi(getenv("ARC_MOE_RG_XMX")) != 0 && !rgx_emu();` | sweep |
 | `ARC_MOE_X8` | engine_setup.h:585 | moe_x8_env | expert path | `static const bool on = getenv("ARC_MOE_X8") && atoi(getenv("ARC_MOE_X8")) != 0;` | sweep |
 | `ARC_DBG_MOE` | engine.h:1874, engine_moe.h:507 | layer_moe, run_layer | expert path (per tile / moe_rg / decode + GEMM) | `static const int dbg_mix = getenv("ARC_DBG_MOE") ? atoi(getenv("ARC_DBG_MOE")) : -1;` | **none: to check** |
 | `ARC_DUMP_ROUTES` | engine_moe.h:151 | layer_moe | expert path (per tile / moe_rg / decode + GEMM) | `static FILE* routes = getenv("ARC_DUMP_ROUTES") ? fopen(getenv("ARC_DUMP_ROUTES"), "ab") : nullptr;` | **none: to check** |
@@ -906,32 +906,32 @@ the first site's code, where the default usually is; **Class**, from the three l
 | `ARC_XCPU` | cpu/engine_xcpu.h:51 | xcpu_on | experts on the CPU | `static const int e = getenv("ARC_XCPU") ? (atoi(getenv("ARC_XCPU")) != 0 ? 1 : 0) : -1;` | user |
 | `ARC_XCPU_Q2` | cpu/engine_xcpu.h:63 | xcpu_q2 | experts on the CPU | `static const bool on = getenv("ARC_XCPU_Q2") && atoi(getenv("ARC_XCPU_Q2")) != 0;` | user |
 | `ARC_XCPU_THREADS` | cpu/engine_xcpu.h:67 | xcpu_threads | experts on the CPU | `static const int t = getenv("ARC_XCPU_THREADS") ? std::max(1, atoi(getenv("ARC_XCPU_THREADS")))` | **none: to check** |
-| `ARC_MOE_RG_XEMU` | xe2/engine_moe_xw.h:21, xe2/engine_moe_xw.h:72 | rgx_defs, rgx_emu | experts on XMX | `static const bool e = getenv("ARC_MOE_RG_XEMU") && atoi(getenv("ARC_MOE_RG_XEMU")) != 0;` | per kind |
+| `ARC_MOE_RG_XEMU` | gemm/strategies/expert_x.h:21, gemm/strategies/expert_x.h:72 | rgx_defs, rgx_emu | experts on XMX | `static const bool e = getenv("ARC_MOE_RG_XEMU") && atoi(getenv("ARC_MOE_RG_XEMU")) != 0;` | per kind |
 | `ARC_FN_AB32` | engine_load.h:603 | fn_ab32 | f32 GEMV forms | `static const bool env = getenv("ARC_FN_AB32") && atoi(getenv("ARC_FN_AB32")) != 0;` | **none: to check** |
 | `ARC_FN_RT32` | engine_stream.h:547 | load_moe | f32 GEMV forms | `static const bool rt32 = getenv("ARC_FN_RT32") && atoi(getenv("ARC_FN_RT32")) != 0;` | **none: to check** |
 | `ARC_INK_F32SG` | engine_inkling.h:699 | ink_mm | f32 GEMV forms | `static const bool sg = !(getenv("ARC_INK_F32SG") && atoi(getenv("ARC_INK_F32SG")) == 0);` | **none: to check** |
 | `ARC_SELF_CHECK` | engine_setup.h:617, engine_setup.h:680 | gemm_self_check | GEMM start check | `if (getenv("ARC_SELF_CHECK") && atoi(getenv("ARC_SELF_CHECK")) == 0) return;` | **none: to check** |
-| `ARC_GEMV_DB` | xe2/engine_xe2.h:274 | xe2_gemv_pf | GEMV | `static const int dbe = getenv("ARC_GEMV_DB") ? (atoi(getenv("ARC_GEMV_DB")) != 0 ? 1 : 0) : -1;` | sweep |
-| `ARC_GEMV_DEEP` | xe2/engine_xe2.h:268 | xe2_gemv_pf | GEMV | `static const int deep = getenv("ARC_GEMV_DEEP") ? atoi(getenv("ARC_GEMV_DEEP")) : 0;` | sweep |
+| `ARC_GEMV_DB` | gemm/switches.h:274 | xe2_gemv_pf | GEMV | `static const int dbe = getenv("ARC_GEMV_DB") ? (atoi(getenv("ARC_GEMV_DB")) != 0 ? 1 : 0) : -1;` | sweep |
+| `ARC_GEMV_DEEP` | gemm/switches.h:268 | xe2_gemv_pf | GEMV | `static const int deep = getenv("ARC_GEMV_DEEP") ? atoi(getenv("ARC_GEMV_DEEP")) : 0;` | sweep |
 | `ARC_GEMV_GU` | engine.h:1518 | host_gemv_note | GEMV | `static const bool on = getenv("ARC_GEMV_GU") && atoi(getenv("ARC_GEMV_GU")) != 0;` | user |
-| `ARC_GEMV_MT_GRF` | xe2/engine_xe2.h:395 | xe2_gemv_mt_grf | GEMV | `static const std::string e = getenv("ARC_GEMV_MT_GRF") ? getenv("ARC_GEMV_MT_GRF") : "";` | sweep |
-| `ARC_GEMV_PF` | xe2/engine_xe2.h:275, xe2/engine_xe2.h:277 | xe2_gemv_pf | GEMV | `static const bool probe = getenv("ARC_GV_PROBE") != nullptr, pf_set = getenv("ARC_GEMV_PF") != nullptr;` | sweep |
+| `ARC_GEMV_MT_GRF` | gemm/switches.h:395 | xe2_gemv_mt_grf | GEMV | `static const std::string e = getenv("ARC_GEMV_MT_GRF") ? getenv("ARC_GEMV_MT_GRF") : "";` | sweep |
+| `ARC_GEMV_PF` | gemm/switches.h:275, gemm/switches.h:277 | xe2_gemv_pf | GEMV | `static const bool probe = getenv("ARC_GV_PROBE") != nullptr, pf_set = getenv("ARC_GEMV_PF") != nullptr;` | sweep |
 | `ARC_GEMV_ROWS` | engine.h:1492, engine.h:1557 | gemv_splitk, gemv1_rows | GEMV | `static const int force_rows = getenv("ARC_GEMV_ROWS") ? atoi(getenv("ARC_GEMV_ROWS")) : 0;` | **none: to check** |
-| `ARC_GEMV_SMALL_WG` | xe2/engine_xe2.h:350 | xe2_gemv_wg | GEMV | `static const bool on = getenv("ARC_GEMV_SMALL_WG") && atoi(getenv("ARC_GEMV_SMALL_WG")) != 0;` | sweep |
+| `ARC_GEMV_SMALL_WG` | gemm/switches.h:350 | xe2_gemv_wg | GEMV | `static const bool on = getenv("ARC_GEMV_SMALL_WG") && atoi(getenv("ARC_GEMV_SMALL_WG")) != 0;` | sweep |
 | `ARC_GEMV_SPLITK` | engine.h:1556, engine.h:1578 | gemv_splitk | GEMV | `static const bool on = getenv("ARC_GEMV_SPLITK") && atoi(getenv("ARC_GEMV_SPLITK")) != 0;` | per kind |
 | `ARC_GEMV_SPLITK_FORCE` | engine.h:1573 | gemv_splitk | GEMV | `static const int force = getenv("ARC_GEMV_SPLITK_FORCE") ? atoi(getenv("ARC_GEMV_SPLITK_FORCE")) : 0;` | per kind |
-| `ARC_GEMV_WAVE` | xe2/engine_xe2.h:303, xe2/engine_xe2.h:311 | xe2_gemv_rows, xe2_gemv_threads | GEMV | `static const int e = getenv("ARC_GEMV_WAVE") ? (atoi(getenv("ARC_GEMV_WAVE")) != 0 ? 1 : 0) : -1;` | sweep |
-| `ARC_GEMV_WAVE_MT` | xe2/engine_xe2.h:329 | xe2_gemv_mt_rows | GEMV | `static const bool off = getenv("ARC_GEMV_WAVE_MT") && atoi(getenv("ARC_GEMV_WAVE_MT")) == 0;` | per kind |
+| `ARC_GEMV_WAVE` | gemm/switches.h:303, gemm/switches.h:311 | xe2_gemv_rows, xe2_gemv_threads | GEMV | `static const int e = getenv("ARC_GEMV_WAVE") ? (atoi(getenv("ARC_GEMV_WAVE")) != 0 ? 1 : 0) : -1;` | sweep |
+| `ARC_GEMV_WAVE_MT` | gemm/switches.h:329 | xe2_gemv_mt_rows | GEMV | `static const bool off = getenv("ARC_GEMV_WAVE_MT") && atoi(getenv("ARC_GEMV_WAVE_MT")) == 0;` | per kind |
 | `ARC_GV_IQ3S` | engine.h:1451 | gemv1_rows | GEMV | `static const bool gv_iq3s = getenv("ARC_GV_IQ3S") && atoi(getenv("ARC_GV_IQ3S")) != 0;` | sweep |
 | `ARC_GV_K4` | engine.h:1460 | gemv1_rows | GEMV | `static const int gv_k4 = getenv("ARC_GV_K4") ? atoi(getenv("ARC_GV_K4")) : -1;` | **none: to check** |
-| `ARC_GV_PROBE` | engine.h:1613, xe2/engine_xe2.h:271, xe2/engine_xe2.h:275 | matmul1, xe2_gemv_pf | GEMV | `static const int gv_probe = getenv("ARC_GV_PROBE") ? atoi(getenv("ARC_GV_PROBE")) : 0;` | per kind |
-| `ARC_GV_SGNPOP` | xe2/engine_xe2.h:287 | xe2_gv_sgn | GEMV | `static const std::string s = getenv("ARC_GV_SGNPOP") && atoi(getenv("ARC_GV_SGNPOP")) != 0 ? " -DGV_SGNPOP"...` | per kind |
+| `ARC_GV_PROBE` | engine.h:1613, gemm/switches.h:271, gemm/switches.h:275 | matmul1, xe2_gemv_pf | GEMV | `static const int gv_probe = getenv("ARC_GV_PROBE") ? atoi(getenv("ARC_GV_PROBE")) : 0;` | per kind |
+| `ARC_GV_SGNPOP` | gemm/switches.h:287 | xe2_gv_sgn | GEMV | `static const std::string s = getenv("ARC_GV_SGNPOP") && atoi(getenv("ARC_GV_SGNPOP")) != 0 ? " -DGV_SGNPOP"...` | per kind |
 | `ARC_GV_SMALL` | engine.h:1473 | gemv1_rows | GEMV | `static const int gv_small_env = getenv("ARC_GV_SMALL") ? atoi(getenv("ARC_GV_SMALL")) : 0;` | **none: to check** |
 | `ARC_GV_SMALL_ANY` | engine.h:1474 | gemv1_rows | GEMV | `static const bool gv_small_any = getenv("ARC_GV_SMALL_ANY") && atoi(getenv("ARC_GV_SMALL_ANY")) != 0;` | **none: to check** |
 | `ARC_GV4` | engine.h:1343 | gemv_v_rows | GEMV | `static const bool gv4 = !getenv("ARC_GV4") \|\| atoi(getenv("ARC_GV4")) != 0;` | **none: to check** |
 | `ARC_GVROWS` | engine.h:1330, engine.h:1335, engine.h:1488 (+1) | gemv_v_rows, gemv1_rows, xe2_gemv_rows | GEMV | `const int v = getenv("ARC_GVROWS") ? atoi(getenv("ARC_GVROWS")) : 0;` | sweep |
 | `ARC_HOST_GEMV_MB` | engine.h:1501 | host_gemv_mb | GEMV | `static const double env = getenv("ARC_HOST_GEMV_MB") ? std::max(0.0, atof(getenv("ARC_HOST_GEMV_MB"))) : -1.0;` | **none: to check** |
-| `ARC_H8` | engine_h8.h:60, xe2/engine_xe2.h:61, xe2/engine_xe2.h:70 | h8_auto_wanted, h8_dp4a_wanted, h8_env | H8 prompt GEMM | `static const bool on = getenv("ARC_H8") && atoi(getenv("ARC_H8")) != 0;` | user |
+| `ARC_H8` | engine_h8.h:60, gemm/switches.h:61, gemm/switches.h:70 | h8_auto_wanted, h8_dp4a_wanted, h8_env | H8 prompt GEMM | `static const bool on = getenv("ARC_H8") && atoi(getenv("ARC_H8")) != 0;` | user |
 | `ARC_H8_D` | engine_h8.h:159, engine_h8.h:204, engine_h8.h:336 (+1) | h8_norm_env, h8_out_kernel, h8r_decode, h8r_kernel | H8 prompt GEMM | `static const bool d = getenv("ARC_H8_D") && atoi(getenv("ARC_H8_D")) != 0;` | per kind |
 | `ARC_H8_DEC_PRIV` | engine_h8.h:207 | h8r_decode | H8 prompt GEMM | `static const bool priv = getenv("ARC_H8_DEC_PRIV") && atoi(getenv("ARC_H8_DEC_PRIV")) != 0;` | per kind |
 | `ARC_H8_DEC_R` | engine_h8.h:210 | h8r_decode | H8 prompt GEMM | `const int e = getenv("ARC_H8_DEC_R") ? atoi(getenv("ARC_H8_DEC_R")) : 4;` | per kind |
@@ -957,20 +957,20 @@ the first site's code, where the default usually is; **Class**, from the three l
 | `ARC_NPU_MIN` | npu/engine_npu.h:114 | npu_setup | NPU share of the FFN GEMMs | `if (getenv("ARC_NPU_MIN")) npu_min_ = std::max(16, atoi(getenv("ARC_NPU_MIN")));` | **none: to check** |
 | `ARC_NPU_QKV` | npu/engine_npu.h:128 | npu_setup | NPU share of the FFN GEMMs | `const int nq = cols(Cq, getenv("ARC_NPU_QKV") ? atof(getenv("ARC_NPU_QKV")) : 0.29);` | **none: to check** |
 | `ARC_NPU_SHARE` | npu/engine_npu.h:113, npu/engine_npu.h:118 | npu_setup | NPU share of the FFN GEMMs | `const double share = getenv("ARC_NPU_SHARE") ? atof(getenv("ARC_NPU_SHARE")) : 1.0 / 3.0;` | per kind |
-| `ARC_GEMM_CG` | xe2/engine_xe2.h:76, xe2/engine_xe2.h:232, xe2/engine_xe2.h:238 | h8_cg_for, xe2_cg_for | prompt GEMM | `static const bool cg_env = getenv("ARC_GEMM_CG") != nullptr;` | sweep |
+| `ARC_GEMM_CG` | gemm/switches.h:76, gemm/switches.h:232, gemm/switches.h:238 | h8_cg_for, xe2_cg_for | prompt GEMM | `static const bool cg_env = getenv("ARC_GEMM_CG") != nullptr;` | sweep |
 | `ARC_GEMM_DEFS` | engine_setup.h:513 | gemm_extra | prompt GEMM | `static const std::string e = getenv("ARC_GEMM_DEFS") ? std::string(" ") + getenv("ARC_GEMM_DEFS") : std::st...` | **none: to check** |
-| `ARC_GEMM_GRF` | xe2/engine_xe2.h:113 | xe2_gemm_grf | prompt GEMM | `static const std::string e = getenv("ARC_GEMM_GRF") ? getenv("ARC_GEMM_GRF") : "";` | sweep |
+| `ARC_GEMM_GRF` | gemm/switches.h:113 | xe2_gemm_grf | prompt GEMM | `static const std::string e = getenv("ARC_GEMM_GRF") ? getenv("ARC_GEMM_GRF") : "";` | sweep |
 | `ARC_GEMM_PLAN` | gemm_plan.h:18 | plan_on | prompt GEMM | `static const bool on = getenv("ARC_GEMM_PLAN") && atoi(getenv("ARC_GEMM_PLAN")) != 0;` | **none: to check** |
-| `ARC_GEMM_RG` | engine.h:1742, engine_h8.h:622, xe2/engine_xe2.h:886 (+2) | h8_matmul1, matmul1, x16_act, xw_gu_matmul, xw_rg | prompt GEMM | `static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 4;` | sweep |
-| `ARC_GEMM_SPLIT` | engine.h:1752, engine_h8.h:568, xe2/engine_xe2.h:888 | h8_splits, matmul1, x16_act | prompt GEMM | `static const int sk_sb = getenv("ARC_GEMM_SPLIT") ? std::clamp(atoi(getenv("ARC_GEMM_SPLIT")), 0, 4096) : 1...` | sweep |
+| `ARC_GEMM_RG` | engine.h:1742, engine_h8.h:622, gemm/switches.h:886 (+2) | h8_matmul1, matmul1, x16_act, xw_gu_matmul, xw_rg | prompt GEMM | `static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 4;` | sweep |
+| `ARC_GEMM_SPLIT` | engine.h:1752, engine_h8.h:568, gemm/switches.h:888 | h8_splits, matmul1, x16_act | prompt GEMM | `static const int sk_sb = getenv("ARC_GEMM_SPLIT") ? std::clamp(atoi(getenv("ARC_GEMM_SPLIT")), 0, 4096) : 1...` | sweep |
 | `ARC_GEMM_TM` | engine_setup.h:518 | gemm_tm | prompt GEMM | `const int t = getenv("ARC_GEMM_TM") ? atoi(getenv("ARC_GEMM_TM")) : 16;` | sweep |
-| `ARC_GEMM_WGY` | engine.h:1743, engine_h8.h:623, xe2/engine_xe2.h:887 (+2) | h8_matmul1, matmul1, x16_act, xw_gu_matmul, xw_tile_for | prompt GEMM | `static const int wgy_max = getenv("ARC_GEMM_WGY") ? atoi(getenv("ARC_GEMM_WGY")) : 8;` | sweep |
-| `ARC_GEMM_WPF` | xe2/engine_xe2.h:419 | xe2_wpf | prompt GEMM | `static const int n = getenv("ARC_GEMM_WPF") ? atoi(getenv("ARC_GEMM_WPF")) : 0;` | sweep |
-| `ARC_X16` | xe2/engine_xe2.h:827 | x16_wanted | prompt GEMM | `return tr \|\| (getenv("ARC_X16") && atoi(getenv("ARC_X16")) != 0 && cl_.xmx && (!zrt::integrated() \|\| cl_.sg...` | sweep |
-| `ARC_X16_CG` | xe2/engine_xe2.h:809 | x16_cg_for | prompt GEMM | `const int c = getenv("ARC_X16_CG") ? atoi(getenv("ARC_X16_CG")) : 1;` | per kind |
-| `ARC_X16_GRF` | xe2/engine_xe2.h:817 | x16_kernel | prompt GEMM | `static const bool g128 = getenv("ARC_X16_GRF") && std::string(getenv("ARC_X16_GRF")) == "128";` | **none: to check** |
-| `ARC_X16_TM` | xe2/engine_xe2.h:791 | x16_tm | prompt GEMM | `const int t = getenv("ARC_X16_TM") ? atoi(getenv("ARC_X16_TM")) : 32;` | per kind |
-| `ARC_X16_TRY` | xe2/engine_xe2.h:824, xe2/engine_xe2.h:1001 | x16_check, x16_wanted | prompt GEMM | `const bool tr = getenv("ARC_X16_TRY") && atoi(getenv("ARC_X16_TRY")) != 0;` | per kind |
+| `ARC_GEMM_WGY` | engine.h:1743, engine_h8.h:623, gemm/switches.h:887 (+2) | h8_matmul1, matmul1, x16_act, xw_gu_matmul, xw_tile_for | prompt GEMM | `static const int wgy_max = getenv("ARC_GEMM_WGY") ? atoi(getenv("ARC_GEMM_WGY")) : 8;` | sweep |
+| `ARC_GEMM_WPF` | gemm/switches.h:419 | xe2_wpf | prompt GEMM | `static const int n = getenv("ARC_GEMM_WPF") ? atoi(getenv("ARC_GEMM_WPF")) : 0;` | sweep |
+| `ARC_X16` | gemm/switches.h:827 | x16_wanted | prompt GEMM | `return tr \|\| (getenv("ARC_X16") && atoi(getenv("ARC_X16")) != 0 && cl_.xmx && (!zrt::integrated() \|\| cl_.sg...` | sweep |
+| `ARC_X16_CG` | gemm/switches.h:809 | x16_cg_for | prompt GEMM | `const int c = getenv("ARC_X16_CG") ? atoi(getenv("ARC_X16_CG")) : 1;` | per kind |
+| `ARC_X16_GRF` | gemm/switches.h:817 | x16_kernel | prompt GEMM | `static const bool g128 = getenv("ARC_X16_GRF") && std::string(getenv("ARC_X16_GRF")) == "128";` | **none: to check** |
+| `ARC_X16_TM` | gemm/switches.h:791 | x16_tm | prompt GEMM | `const int t = getenv("ARC_X16_TM") ? atoi(getenv("ARC_X16_TM")) : 32;` | per kind |
+| `ARC_X16_TRY` | gemm/switches.h:824, gemm/switches.h:1001 | x16_check, x16_wanted | prompt GEMM | `const bool tr = getenv("ARC_X16_TRY") && atoi(getenv("ARC_X16_TRY")) != 0;` | per kind |
 | `ARC_INK_STACK` | engine_inkling.h:240 | ink_stack_load | stacked matrices | `static const bool off = getenv("ARC_INK_STACK") && atoi(getenv("ARC_INK_STACK")) == 0;  // (A/B: the matric...` | **none: to check** |
 | `ARC_NO_GU_FLT` | engine_load.h:803 | load_weights | stacked matrices | `} else if ((hp.qwen3 \|\| (float_type(f_.get(p + "ffn_gate.weight").type) && !getenv("ARC_NO_GU_FLT"))) &&` | **none: to check** |
 | `ARC_NO_QKV_FLT` | engine_stream.h:785 | load_attn | stacked matrices | `const bool stack = (hp.qwen3 \|\| (float_type(f_.get(p + "attn_q.weight").type) && !getenv("ARC_NO_QKV_FLT"))...` | **none: to check** |
@@ -984,49 +984,49 @@ the first site's code, where the default usually is; **Class**, from the three l
 | `ARC_W8_MINS` | engine_load.h:592 | w8_mins_on | weight form (W8 resident / just in time, tiles) | `static const int env = getenv("ARC_W8_MINS") ? atoi(getenv("ARC_W8_MINS")) : -1;` | **none: to check** |
 | `ARC_W8_PARTIAL_GB` | engine_load.h:207, engine_load.h:212, engine_load.h:240 | w8_part_auto, w8_part_auto_env, w8_part_take | weight form (W8 resident / just in time, tiles) | `static const bool v = !getenv("ARC_W8_PARTIAL_GB") \|\| std::string(getenv("ARC_W8_PARTIAL_GB")) == "auto";` | sweep |
 | `ARC_W8_RESIDENT` | engine_setup.h:429 | plan_weights | weight form (W8 resident / just in time, tiles) | `static const char* wr = getenv("ARC_W8_RESIDENT");` (`=0`: opt-in chunked mode; elsewhere off, said once) | per kind |
-| `ARC_140T` | xe2/engine_xe2.h:80, xe2/engine_xe2.h:95 | p140_off_resident, p140_wanted | XMX / GPU kind | `const char* e = getenv("ARC_140T");` | sweep |
-| `ARC_140T_MIN` | xe2/engine_xe2.h:27 | p140_min | XMX / GPU kind | `static const int e = getenv("ARC_140T_MIN") ? atoi(getenv("ARC_140T_MIN")) : 0;` | **none: to check** |
+| `ARC_140T` | gemm/switches.h:80, gemm/switches.h:95 | p140_off_resident, p140_wanted | XMX / GPU kind | `const char* e = getenv("ARC_140T");` | sweep |
+| `ARC_140T_MIN` | gemm/switches.h:27 | p140_min | XMX / GPU kind | `static const int e = getenv("ARC_140T_MIN") ? atoi(getenv("ARC_140T_MIN")) : 0;` | **none: to check** |
 | `ARC_140T_RES` | engine_setup.h:437 | plan_weights | XMX / GPU kind | `static const bool res = getenv("ARC_140T_RES") && atoi(getenv("ARC_140T_RES")) != 0;` | user |
 | `ARC_NO_SG8` | clrt.h:229, clrt.h:1450 | batch_default_for, init | XMX / GPU kind | `if (getenv("ARC_NO_SG8") && atoi(getenv("ARC_NO_SG8")) != 0) sg8 = false;` | per kind |
 | `ARC_NO_XMX` | clrt.h:1470 | init | XMX / GPU kind | `if (getenv("ARC_NO_XMX") && atoi(getenv("ARC_NO_XMX")) != 0) xmx = false;` | sweep |
 | `ARC_XMX_FORCE` | engine.h:474, engine_setup.h:855 | init, xmx_check | XMX / GPU kind | `const bool xmx_force = getenv("ARC_XMX_FORCE") && atoi(getenv("ARC_XMX_FORCE")) != 0;` | sweep |
 | `ARC_XMX_SPEED` | engine_setup.h:854 | xmx_check | XMX / GPU kind | `const bool spd_env = getenv("ARC_XMX_SPEED") && atoi(getenv("ARC_XMX_SPEED")) != 0;` | per kind |
 | `ARC_XMX_TRY` | engine.h:476, engine.h:480, engine_setup.h:526 (+5) | gemm_kernel, init, moe_gemm_kernel, p140_wanted, xe2_grf128, xmx_check, xmx_defs | XMX / GPU kind | `if (!opt.dry && cl_.xmx && sg8_igpu && !xmx_force && !p140_ && !getenv("ARC_XMX_TRY")) {` | per kind |
-| `ARC_140T_BIG` | xe2/engine_xw.h:493 | p140_big_env | XMX wide-tile GEMM (gemm_xw) | `static const bool on = getenv("ARC_140T_BIG") && atoi(getenv("ARC_140T_BIG")) != 0;` | per kind |
-| `ARC_GEMM_XW` | xe2/engine_xw.h:68 | xw_wanted | XMX wide-tile GEMM (gemm_xw) | `const char* e = getenv("ARC_GEMM_XW");` | per kind |
-| `ARC_GEMM_XW_2D` | xe2/engine_xw.h:225, xe2/engine_xw.h:1153 | xw_2d_level, xw_init | XMX wide-tile GEMM (gemm_xw) | `static const char* e = getenv("ARC_GEMM_XW_2D");` | sweep |
-| `ARC_GEMM_XW_BG` | xe2/engine_xw.h:660 | xw_bg_env | XMX wide-tile GEMM (gemm_xw) | `static const bool on = getenv("ARC_GEMM_XW_BG") && atoi(getenv("ARC_GEMM_XW_BG")) != 0;` | per kind |
-| `ARC_GEMM_XW_BIG` | xe2/engine_xw.h:505 | xw_big_on | XMX wide-tile GEMM (gemm_xw) | `static const int env = getenv("ARC_GEMM_XW_BIG") ? atoi(getenv("ARC_GEMM_XW_BIG")) : -1;` | sweep |
-| `ARC_GEMM_XW_C_RND` | xe2/engine_xw.h:1086 | xw_init | XMX wide-tile GEMM (gemm_xw) | `static const char* rnd_env = getenv("ARC_GEMM_XW_C_RND");` | sweep |
-| `ARC_GEMM_XW_DB` | xe2/engine_xw.h:254 | xw_db_env | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_DB") ? std::max(0, std::min(2, atoi(getenv("ARC_GEMM_XW_DB")))) : -1;` | sweep |
-| `ARC_GEMM_XW_DIAG` | xe2/engine_xw.h:1358 | xw_check | XMX wide-tile GEMM (gemm_xw) | `static const bool diag = getenv("ARC_GEMM_XW_DIAG") && atoi(getenv("ARC_GEMM_XW_DIAG")) != 0;` | **none: to check** |
-| `ARC_GEMM_XW_DPASW` | xe2/engine_xw.h:630 | xw_dpasw_env | XMX wide-tile GEMM (gemm_xw) | `static const char* e = getenv("ARC_GEMM_XW_DPASW");` | per kind |
-| `ARC_GEMM_XW_EPI2` | xe2/engine_xw.h:283 | xw_epi2 | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_EPI2") ? (atoi(getenv("ARC_GEMM_XW_EPI2")) != 0 ? 1 : 0) : -1;` | sweep |
-| `ARC_GEMM_XW_GRF` | xe2/engine_xw.h:47 | xw_grf256 | XMX wide-tile GEMM (gemm_xw) | `static const char* e = getenv("ARC_GEMM_XW_GRF");` | **none: to check** |
-| `ARC_GEMM_XW_GU` | xe2/engine_xw.h:240, xe2/engine_xw.h:859 | xw_gu_env, xw_gu_matmul | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_GU") ? (atoi(getenv("ARC_GEMM_XW_GU")) != 0 ? 1 : 0) : -1;` | sweep |
-| `ARC_GEMM_XW_K128` | xe2/engine_xw.h:201 | xw_k128 | XMX wide-tile GEMM (gemm_xw) | `static const bool v = getenv("ARC_GEMM_XW_K128") && atoi(getenv("ARC_GEMM_XW_K128")) != 0;` | **none: to check** |
-| `ARC_GEMM_XW_LANES` | xe2/engine_xw.h:34 | xw_lanes | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_LANES") ? atoi(getenv("ARC_GEMM_XW_LANES")) : 0;` | **none: to check** |
-| `ARC_GEMM_XW_LOCK` | xe2/engine_xw.h:195 | xw_lock | XMX wide-tile GEMM (gemm_xw) | `static const bool v = getenv("ARC_GEMM_XW_LOCK") && atoi(getenv("ARC_GEMM_XW_LOCK")) != 0;` | sweep |
-| `ARC_GEMM_XW_LSC` | xe2/engine_xw.h:656, xe2/engine_xw.h:1145 | xw_init, xw_lsc_opt | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_LSC") ? atoi(getenv("ARC_GEMM_XW_LSC")) : 0;` | per kind |
-| `ARC_GEMM_XW_NC` | xe2/engine_xw.h:53, xe2/engine_xw.h:506, xe2/engine_xw.h:996 | xw_big_on, xw_nc, xw_shape_on | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_NC") ? atoi(getenv("ARC_GEMM_XW_NC")) : 0;` | sweep |
-| `ARC_GEMM_XW_NC_E` | xe2/engine_xw.h:971 | xw_nc_e | XMX wide-tile GEMM (gemm_xw) | `const int e = getenv("ARC_GEMM_XW_NC_E") ? atoi(getenv("ARC_GEMM_XW_NC_E")) : 0;` | sweep |
-| `ARC_GEMM_XW_PACK` | xe2/engine_xw.h:146 | xw_pack_env | XMX wide-tile GEMM (gemm_xw) | `const char* e = getenv("ARC_GEMM_XW_PACK");` | per kind |
-| `ARC_GEMM_XW_PF` | xe2/engine_xw.h:79, xe2/engine_xw.h:94, xe2/engine_xw.h:97 (+1) | xw_pf, xw_pf_eff, xw_pf_max_def, xw_pfd | XMX wide-tile GEMM (gemm_xw) | `const int e = getenv("ARC_GEMM_XW_PF") ? atoi(getenv("ARC_GEMM_XW_PF")) : 1;` | sweep |
-| `ARC_GEMM_XW_PFD` | xe2/engine_xw.h:86, xe2/engine_xw.h:94, xe2/engine_xw.h:97 | xw_pf_max_def, xw_pfd | XMX wide-tile GEMM (gemm_xw) | `const int e = getenv("ARC_GEMM_XW_PFD") ? atoi(getenv("ARC_GEMM_XW_PFD")) : 1;` | sweep |
-| `ARC_GEMM_XW_PFL` | xe2/engine_xw.h:128 | xw_pfl_form | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_PFL") ? std::clamp(atoi(getenv("ARC_GEMM_XW_PFL")), 0, 2) : -1;` | sweep |
-| `ARC_GEMM_XW_PTR` | xe2/engine_xw.h:483 | xw_ptr | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_PTR") ? (atoi(getenv("ARC_GEMM_XW_PTR")) != 0 ? 1 : 0) : -1;` | sweep |
-| `ARC_GEMM_XW_SHAPE` | xe2/engine_xw.h:995 | xw_shape_on | XMX wide-tile GEMM (gemm_xw) | `static const int env = getenv("ARC_GEMM_XW_SHAPE") ? atoi(getenv("ARC_GEMM_XW_SHAPE")) : -1;` | per kind |
-| `ARC_GEMM_XW_SLM` | xe2/engine_xw.h:271, xe2/engine_xw.h:507 | xw_big_on, xw_slm_wgy | XMX wide-tile GEMM (gemm_xw) | `const int v = getenv("ARC_GEMM_XW_SLM") ? atoi(getenv("ARC_GEMM_XW_SLM")) : 0;` | **none: to check** |
-| `ARC_GEMM_XW_SLM_CPS` | xe2/engine_xw.h:327, xe2/engine_xw.h:337, xe2/engine_xw.h:341 | xw_big_make | XMX wide-tile GEMM (gemm_xw) | `(!getenv("ARC_GEMM_XW_SLM_CPS") \|\| atoi(getenv("ARC_GEMM_XW_SLM_CPS")) == 1)) {` | sweep |
-| `ARC_GEMM_XW_SLM_TILE` | xe2/engine_xw.h:314, xe2/engine_xw.h:326, xe2/engine_xw.h:337 | xw_big_make | XMX wide-tile GEMM (gemm_xw) | `if (const char* t = getenv("ARC_GEMM_XW_SLM_TILE")) {  // (TMxCOLS, each 16 / 32 / 64: xw_peak --all's forms)` | sweep |
-| `ARC_GEMM_XW_SLM_WG` | xe2/engine_xw.h:321, xe2/engine_xw.h:386 | xw_big_gu_make, xw_big_make | XMX wide-tile GEMM (gemm_xw) | `if (const char* w = getenv("ARC_GEMM_XW_SLM_WG")) {` | sweep |
-| `ARC_GEMM_XW_SLM_WG_GU` | xe2/engine_xw.h:380 | xw_big_gu_make | XMX wide-tile GEMM (gemm_xw) | `if (const char* w = getenv("ARC_GEMM_XW_SLM_WG_GU")) {` | per kind |
-| `ARC_GEMM_XW_SLM_WG_ROLES` | xe2/engine_xw.h:407 | xw_role_cfg | XMX wide-tile GEMM (gemm_xw) | `const char* e = getenv("ARC_GEMM_XW_SLM_WG_ROLES");` | per kind |
-| `ARC_GEMM_XW_SPLIT` | xe2/engine_xw.h:479 | xw_split_env | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_SPLIT") ? atoi(getenv("ARC_GEMM_XW_SPLIT")) : -1;` | per kind |
-| `ARC_GEMM_XW_TM` | xe2/engine_xw.h:40, xe2/engine_xw.h:506, xe2/engine_xw.h:996 | xw_big_on, xw_shape_on, xw_tm | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_TM") ? atoi(getenv("ARC_GEMM_XW_TM")) : 0;` | sweep |
-| `ARC_GEMM_XW_TRY` | xe2/engine_xw.h:62 | xw_try | XMX wide-tile GEMM (gemm_xw) | `static const bool t = getenv("ARC_GEMM_XW_TRY") && atoi(getenv("ARC_GEMM_XW_TRY")) != 0;` | **none: to check** |
-| `ARC_GEMM_XW_WGL` | xe2/engine_xw.h:608, xe2/engine_xw.h:679 | xw_wgl_b, xw_wgl_env | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_WGL") ? atoi(getenv("ARC_GEMM_XW_WGL")) : -1;` | per kind |
-| `ARC_GEMM_XW_WGX` | xe2/engine_xw.h:178, xe2/engine_xw.h:179, xe2/engine_xw.h:186 (+3) | xw_big_on, xw_shape_on, xw_wgx | XMX wide-tile GEMM (gemm_xw) | `if (!getenv("ARC_GEMM_XW_WGX")) return 0;` | sweep |
+| `ARC_140T_BIG` | gemm/strategies/h8_wide.h:493 | p140_big_env | XMX wide-tile GEMM (gemm_xw) | `static const bool on = getenv("ARC_140T_BIG") && atoi(getenv("ARC_140T_BIG")) != 0;` | per kind |
+| `ARC_GEMM_XW` | gemm/strategies/h8_wide.h:68 | xw_wanted | XMX wide-tile GEMM (gemm_xw) | `const char* e = getenv("ARC_GEMM_XW");` | per kind |
+| `ARC_GEMM_XW_2D` | gemm/strategies/h8_wide.h:225, gemm/strategies/h8_wide.h:1153 | xw_2d_level, xw_init | XMX wide-tile GEMM (gemm_xw) | `static const char* e = getenv("ARC_GEMM_XW_2D");` | sweep |
+| `ARC_GEMM_XW_BG` | gemm/strategies/h8_wide.h:660 | xw_bg_env | XMX wide-tile GEMM (gemm_xw) | `static const bool on = getenv("ARC_GEMM_XW_BG") && atoi(getenv("ARC_GEMM_XW_BG")) != 0;` | per kind |
+| `ARC_GEMM_XW_BIG` | gemm/strategies/h8_wide.h:505 | xw_big_on | XMX wide-tile GEMM (gemm_xw) | `static const int env = getenv("ARC_GEMM_XW_BIG") ? atoi(getenv("ARC_GEMM_XW_BIG")) : -1;` | sweep |
+| `ARC_GEMM_XW_C_RND` | gemm/strategies/h8_wide.h:1086 | xw_init | XMX wide-tile GEMM (gemm_xw) | `static const char* rnd_env = getenv("ARC_GEMM_XW_C_RND");` | sweep |
+| `ARC_GEMM_XW_DB` | gemm/strategies/h8_wide.h:254 | xw_db_env | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_DB") ? std::max(0, std::min(2, atoi(getenv("ARC_GEMM_XW_DB")))) : -1;` | sweep |
+| `ARC_GEMM_XW_DIAG` | gemm/strategies/h8_wide.h:1358 | xw_check | XMX wide-tile GEMM (gemm_xw) | `static const bool diag = getenv("ARC_GEMM_XW_DIAG") && atoi(getenv("ARC_GEMM_XW_DIAG")) != 0;` | **none: to check** |
+| `ARC_GEMM_XW_DPASW` | gemm/strategies/h8_wide.h:630 | xw_dpasw_env | XMX wide-tile GEMM (gemm_xw) | `static const char* e = getenv("ARC_GEMM_XW_DPASW");` | per kind |
+| `ARC_GEMM_XW_EPI2` | gemm/strategies/h8_wide.h:283 | xw_epi2 | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_EPI2") ? (atoi(getenv("ARC_GEMM_XW_EPI2")) != 0 ? 1 : 0) : -1;` | sweep |
+| `ARC_GEMM_XW_GRF` | gemm/strategies/h8_wide.h:47 | xw_grf256 | XMX wide-tile GEMM (gemm_xw) | `static const char* e = getenv("ARC_GEMM_XW_GRF");` | **none: to check** |
+| `ARC_GEMM_XW_GU` | gemm/strategies/h8_wide.h:240, gemm/strategies/h8_wide.h:859 | xw_gu_env, xw_gu_matmul | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_GU") ? (atoi(getenv("ARC_GEMM_XW_GU")) != 0 ? 1 : 0) : -1;` | sweep |
+| `ARC_GEMM_XW_K128` | gemm/strategies/h8_wide.h:201 | xw_k128 | XMX wide-tile GEMM (gemm_xw) | `static const bool v = getenv("ARC_GEMM_XW_K128") && atoi(getenv("ARC_GEMM_XW_K128")) != 0;` | **none: to check** |
+| `ARC_GEMM_XW_LANES` | gemm/strategies/h8_wide.h:34 | xw_lanes | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_LANES") ? atoi(getenv("ARC_GEMM_XW_LANES")) : 0;` | **none: to check** |
+| `ARC_GEMM_XW_LOCK` | gemm/strategies/h8_wide.h:195 | xw_lock | XMX wide-tile GEMM (gemm_xw) | `static const bool v = getenv("ARC_GEMM_XW_LOCK") && atoi(getenv("ARC_GEMM_XW_LOCK")) != 0;` | sweep |
+| `ARC_GEMM_XW_LSC` | gemm/strategies/h8_wide.h:656, gemm/strategies/h8_wide.h:1145 | xw_init, xw_lsc_opt | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_LSC") ? atoi(getenv("ARC_GEMM_XW_LSC")) : 0;` | per kind |
+| `ARC_GEMM_XW_NC` | gemm/strategies/h8_wide.h:53, gemm/strategies/h8_wide.h:506, gemm/strategies/h8_wide.h:996 | xw_big_on, xw_nc, xw_shape_on | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_NC") ? atoi(getenv("ARC_GEMM_XW_NC")) : 0;` | sweep |
+| `ARC_GEMM_XW_NC_E` | gemm/strategies/h8_wide.h:971 | xw_nc_e | XMX wide-tile GEMM (gemm_xw) | `const int e = getenv("ARC_GEMM_XW_NC_E") ? atoi(getenv("ARC_GEMM_XW_NC_E")) : 0;` | sweep |
+| `ARC_GEMM_XW_PACK` | gemm/strategies/h8_wide.h:146 | xw_pack_env | XMX wide-tile GEMM (gemm_xw) | `const char* e = getenv("ARC_GEMM_XW_PACK");` | per kind |
+| `ARC_GEMM_XW_PF` | gemm/strategies/h8_wide.h:79, gemm/strategies/h8_wide.h:94, gemm/strategies/h8_wide.h:97 (+1) | xw_pf, xw_pf_eff, xw_pf_max_def, xw_pfd | XMX wide-tile GEMM (gemm_xw) | `const int e = getenv("ARC_GEMM_XW_PF") ? atoi(getenv("ARC_GEMM_XW_PF")) : 1;` | sweep |
+| `ARC_GEMM_XW_PFD` | gemm/strategies/h8_wide.h:86, gemm/strategies/h8_wide.h:94, gemm/strategies/h8_wide.h:97 | xw_pf_max_def, xw_pfd | XMX wide-tile GEMM (gemm_xw) | `const int e = getenv("ARC_GEMM_XW_PFD") ? atoi(getenv("ARC_GEMM_XW_PFD")) : 1;` | sweep |
+| `ARC_GEMM_XW_PFL` | gemm/strategies/h8_wide.h:128 | xw_pfl_form | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_PFL") ? std::clamp(atoi(getenv("ARC_GEMM_XW_PFL")), 0, 2) : -1;` | sweep |
+| `ARC_GEMM_XW_PTR` | gemm/strategies/h8_wide.h:483 | xw_ptr | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_PTR") ? (atoi(getenv("ARC_GEMM_XW_PTR")) != 0 ? 1 : 0) : -1;` | sweep |
+| `ARC_GEMM_XW_SHAPE` | gemm/strategies/h8_wide.h:995 | xw_shape_on | XMX wide-tile GEMM (gemm_xw) | `static const int env = getenv("ARC_GEMM_XW_SHAPE") ? atoi(getenv("ARC_GEMM_XW_SHAPE")) : -1;` | per kind |
+| `ARC_GEMM_XW_SLM` | gemm/strategies/h8_wide.h:271, gemm/strategies/h8_wide.h:507 | xw_big_on, xw_slm_wgy | XMX wide-tile GEMM (gemm_xw) | `const int v = getenv("ARC_GEMM_XW_SLM") ? atoi(getenv("ARC_GEMM_XW_SLM")) : 0;` | **none: to check** |
+| `ARC_GEMM_XW_SLM_CPS` | gemm/strategies/h8_wide.h:327, gemm/strategies/h8_wide.h:337, gemm/strategies/h8_wide.h:341 | xw_big_make | XMX wide-tile GEMM (gemm_xw) | `(!getenv("ARC_GEMM_XW_SLM_CPS") \|\| atoi(getenv("ARC_GEMM_XW_SLM_CPS")) == 1)) {` | sweep |
+| `ARC_GEMM_XW_SLM_TILE` | gemm/strategies/h8_wide.h:314, gemm/strategies/h8_wide.h:326, gemm/strategies/h8_wide.h:337 | xw_big_make | XMX wide-tile GEMM (gemm_xw) | `if (const char* t = getenv("ARC_GEMM_XW_SLM_TILE")) {  // (TMxCOLS, each 16 / 32 / 64: xw_peak --all's forms)` | sweep |
+| `ARC_GEMM_XW_SLM_WG` | gemm/strategies/h8_wide.h:321, gemm/strategies/h8_wide.h:386 | xw_big_gu_make, xw_big_make | XMX wide-tile GEMM (gemm_xw) | `if (const char* w = getenv("ARC_GEMM_XW_SLM_WG")) {` | sweep |
+| `ARC_GEMM_XW_SLM_WG_GU` | gemm/strategies/h8_wide.h:380 | xw_big_gu_make | XMX wide-tile GEMM (gemm_xw) | `if (const char* w = getenv("ARC_GEMM_XW_SLM_WG_GU")) {` | per kind |
+| `ARC_GEMM_XW_SLM_WG_ROLES` | gemm/strategies/h8_wide.h:407 | xw_role_cfg | XMX wide-tile GEMM (gemm_xw) | `const char* e = getenv("ARC_GEMM_XW_SLM_WG_ROLES");` | per kind |
+| `ARC_GEMM_XW_SPLIT` | gemm/strategies/h8_wide.h:479 | xw_split_env | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_SPLIT") ? atoi(getenv("ARC_GEMM_XW_SPLIT")) : -1;` | per kind |
+| `ARC_GEMM_XW_TM` | gemm/strategies/h8_wide.h:40, gemm/strategies/h8_wide.h:506, gemm/strategies/h8_wide.h:996 | xw_big_on, xw_shape_on, xw_tm | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_TM") ? atoi(getenv("ARC_GEMM_XW_TM")) : 0;` | sweep |
+| `ARC_GEMM_XW_TRY` | gemm/strategies/h8_wide.h:62 | xw_try | XMX wide-tile GEMM (gemm_xw) | `static const bool t = getenv("ARC_GEMM_XW_TRY") && atoi(getenv("ARC_GEMM_XW_TRY")) != 0;` | **none: to check** |
+| `ARC_GEMM_XW_WGL` | gemm/strategies/h8_wide.h:608, gemm/strategies/h8_wide.h:679 | xw_wgl_b, xw_wgl_env | XMX wide-tile GEMM (gemm_xw) | `static const int e = getenv("ARC_GEMM_XW_WGL") ? atoi(getenv("ARC_GEMM_XW_WGL")) : -1;` | per kind |
+| `ARC_GEMM_XW_WGX` | gemm/strategies/h8_wide.h:178, gemm/strategies/h8_wide.h:179, gemm/strategies/h8_wide.h:186 (+3) | xw_big_on, xw_shape_on, xw_wgx | XMX wide-tile GEMM (gemm_xw) | `if (!getenv("ARC_GEMM_XW_WGX")) return 0;` | sweep |
 
 
 ### The steering switches H left out (2026-12-02, from the switch registry)
@@ -1230,7 +1230,7 @@ Each fused form in use: the unfused chain it replaces, its switch and default, w
 | fused form | replaces | switch (default) | chosen at | taken on the laptop | proof | added by (first commit of its choice line, at 6fb85d7) |
 |---|---|---|---|---|---|---|
 | gate+up GEMV (`gemv` -DGU2) | the gate and the up GEMVs, two launches | `ARC_GEMV_GU=1` (off: opt-in) | engine.h:1517 (gemv_gu's rules: B 1) | no (opt-in) | golden fusion ARC_GEMV_GU=1 = base on the 4B, 9B, 27B | (last change) eb2bfd0 2026-11-11 Gate + up in one GEMV launch (opt-in, QUEUE 33.5); website_... |
-| gate+up+SwiGLU GEMM (`gemm_xw` -DXW_GU, role gemm_gateup) | the gate GEMM, the up GEMM and swiglu_quant | `ARC_GEMM_XW_GU` (the default per kind: discrete XMX) | engine_qwen.h:499; xe2/engine_xw.h:231 | no (no XMX) | unproven on the laptop: xw_check at start (B 3), the kit on XMX cards | e93fac1 2026-11-20 ARC_GEMM_XW_GU=1 (opt-in): the FFN's gate and up GEMMs in one gemm_xw lau... |
+| gate+up+SwiGLU GEMM (`gemm_xw` -DXW_GU, role gemm_gateup) | the gate GEMM, the up GEMM and swiglu_quant | `ARC_GEMM_XW_GU` (the default per kind: discrete XMX) | engine_qwen.h:499; gemm/strategies/h8_wide.h:231 | no (no XMX) | unproven on the laptop: xw_check at start (B 3), the kit on XMX cards | e93fac1 2026-11-20 ARC_GEMM_XW_GU=1 (opt-in): the FFN's gate and up GEMMs in one gemm_xw lau... |
 | qkv+z stacked GEMV / GEMM (`gemm_qkvz`) | the qkv and the z (+ ab) products, two or three launches | none at T=1; `ARC_MT_STACK=1` (opt-in) for T=2..8 (`gemv_mt` / `gemv_mt_v -DMT_SPLIT`, `!tp_on()`) | engine_load.h:650-690 (the stack), engine_qwen.h:22 | yes: 27B, 35B (the 4B / 9B UD files mix types: two products) | `gemm_check` mt_split + `--dump-logits` A/B across 7 GGUFs (`ARC_MT_STACK=1` = `=0`) | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
 | router+shared gate/up GEMV (`gemm_router_sh`, `Layer::rgu`, `gemm_gu_sh`, `Layer::gu_sh`) | the router, the shared expert's gate and up: two or three GEMVs | none at T=1; `ARC_MT_STACK=1` (opt-in) for T=2..8 (`gemv_mt -DMT_SPLIT`, or `gemm_gu_sh` when `router_bf16`) | engine_stream.h:1245-1295, engine_moe.h:65 | yes: 35B | `gemm_check` mt_split / gemm_gu_sh + `--dump-logits` A/B across 35B MoEs (`ARC_MT_STACK=1` = `=0`) | dd34489 2026-11-04 Kernel audit fixes, split files, lighter kernel launches |
 | both int8 passes in one weight read (`gemv` -DQ2F, `gemv_mt` -DQ2F) | the two-pass GEMV run twice | none at T=1 (two-pass models, q2mm_); `ARC_GEMV_MT_Q2F` (-1 / 0 / 1, default on on Alchemist) for T=2..4 `gemv_mt` (coexists with `-DMT_SPLIT`) | engine.h:1415-1416, 1454, 1623; gemv.h:506-550 | no (no two-pass model on the laptop) | `gemm_check` Section 8 (`-DQ2F` plain & `-DMT_SPLIT`, T=2..4, Q4_K/Q5_K/Q8_0/Q2_K/Q3_K) + `--dump-logits` A/B on Qwen4 precise & Gemma 4 E4B (`ARC_G4_Q2MM=1`) | 8e31d20 2026-10-22 Gemma 4 two-pass mode: one-token GEMVs read the weights once for both pas... |

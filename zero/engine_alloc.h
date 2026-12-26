@@ -11,7 +11,7 @@
                                 hp.mamba2 ? mamba_p() : 0, hp.one_mixer ? hp.n_ff_shexp : 0});
     x_ = buf(M * hp.hce() * 4);
     aq_ = buf(M * maxK * (q2mm_ ? 2 : 1) + h8f_off_ * 4);  // (h8f_off_: ARC_H8_FLOAT's float copy, zero/engine_h8.h)
-    x16_reserve(M, maxK);  // (the f16 XMX GEMM's activations, when it is on: zero/xe2/engine_xe2.h)
+    x16_reserve(M, maxK);  // (the f16 XMX GEMM's activations, when it is on: zero/gemm/switches.h)
     h8_reserve(M, maxK);   // (the H8 GEMM's rotated activations and staged scales, ARC_H8=1: zero/engine_h8.h)
     if (hp.hc_lin) hco_ = buf(M * hp.n_embd * 4);
     if ((hp.hc_lin || hp.one_mixer) && hp.moe) {

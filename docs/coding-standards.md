@@ -12,8 +12,8 @@ request reads like the rest of the engine. When a file does something differentl
 - **The Engine class is split into parts:** `zero/engine_*.h` files included inside the class body (`engine.h`'s map
   in AGENTS.md). A new model or feature gets a part of its own, not more lines in `engine.h`.
 - **Where code goes:**
-  - code only for discrete cards or XMX in `zero/xe2/` and kernel files of its own; a GPU kind's measured defaults in
-    `zero/xe2/engine_xe2.h`, a section per kind (until the shared layer's per-kind catalogs replace it);
+  - code only for discrete cards or XMX in `zero/gemm/strategies/` and kernel files of its own; a GPU kind's measured defaults in
+    `zero/gemm/switches.h`, a section per kind (until the shared layer's per-kind catalogs replace it);
   - multi-GPU code in `zero/mgpu/` and `zero/kernels/tp.cl`;
   - the iGPU path stays bit-identical when such code is added.
 - **Messages on stderr go through the log** (`src/log.h`): `LOG_ERR` / `LOG_WRN` / `LOG_INF` / `LOG_DBG`, never
@@ -38,7 +38,7 @@ request reads like the rest of the engine. When a file does something differentl
 - **Every behaviour a user may want to change is an `ARC_*` environment variable, read once:**
   `static const int e = getenv("ARC_X") ? atoi(getenv("ARC_X")) : -1;`, with −1 meaning "the default for this GPU kind".
 - **A new form is opt-in** until a card measures a gain. Only then does it become that GPU kind's default, in
-  `zero/xe2/engine_xe2.h`, with the measurement in the comment next to it.
+  `zero/gemm/switches.h`, with the measurement in the comment next to it.
 - **Every new switch is listed:** run `scripts\gen-switch-list.ps1` (it writes `src/arc_switches.h`;
   `tests/test_switch_list.ps1` checks it). A switch a user may set goes into `scripts/options.tsv` too.
 - **A switch that changes the numbers says so** in its comment and the CHANGELOG, with its KL.

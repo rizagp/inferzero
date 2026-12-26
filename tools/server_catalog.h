@@ -1894,7 +1894,7 @@ static int list_models(size_t speech = 0, int gpus = 1, const std::filesystem::p
                   : m.arch == "qwen4exp" ? hc : moe ? 4096
                   : a.host_gb > 0 ? 1024 : a.resident && !res_long ? 512 : 4096;
       d.set("chunk", chunk);
-      // (the engine's: zero/engine_drafters.h mtp_block_drafts, Flash Next 3; zero/xe2/engine_xe2.h xe2_mtp_drafts, a
+      // (the engine's: zero/engine_drafters.h mtp_block_drafts, Flash Next 3; zero/gemm/switches.h xe2_mtp_drafts, a
       //  7 on a discrete XMX card: 4 on Alchemist and cards of 1,280 threads or fewer (B60 / B65 / B580), 3 on the
       //  others (the B70); a DFlash2 drafter 7. The repair list A2, 2026-11-22: Flash Next was counted as MoE (5) and
       //  the 27B's 7 shown on every card)

@@ -148,7 +148,7 @@
     // (ARC_GDN_PF=2..8, opt-in: gdn_recur keeps that many tokens' operands in flight, bit-identical; kernels/ops.cl)
     const int gdn_pf = getenv("ARC_GDN_PF") ? std::clamp(atoi(getenv("ARC_GDN_PF")), 1, 8) : 1;
     // (ARC_GDN_L1PF=D: token t+D's operands prefetched into L1, bit-identical; 2 by default on discrete cards, off on
-    //  iGPUs: zero/xe2/engine_xe2.h xe2_gdn_l1pf; only where the driver has cl_intel_subgroup_buffer_prefetch)
+    //  iGPUs: zero/gemm/switches.h xe2_gdn_l1pf; only where the driver has cl_intel_subgroup_buffer_prefetch)
     const int gdn_l1 = xe2_gdn_l1pf();
     // (ARC_GDN_FUSE2=1, opt-in: token t's second pass and t + 1's first in one sweep, bit-identical; not with ARC_GDN_PF)
     static const bool gdn_f2 = getenv("ARC_GDN_FUSE2") && atoi(getenv("ARC_GDN_FUSE2")) != 0;
@@ -164,7 +164,7 @@
     // (a hand-set tpw past the driver's limit for the built kernel goes back to the default here: zero/gemm/strategies/attn.h)
     k_attn_q8_ = attn_q8_kernel(att);
     attn_built_hpg_ = hp.n_head / hp.n_head_kv;
-    attn_q8_defs_ = att(attn_tpw());  // (attnx_init builds the XMX form with the same options: zero/xe2/engine_xe2.h)
+    attn_q8_defs_ = att(attn_tpw());  // (attnx_init builds the XMX form with the same options: zero/gemm/switches.h)
     k_attn_comb_ = kernel("ops", "", "attn_combine");
     k_mtp_concat_ = kernel("ops", "", "mtp_concat");
     auto tabs = build_iq_tables();
@@ -574,7 +574,7 @@
       w.wq = buf(qb);
       w.wh = buf(hb);
       if (!opt.dry) decode_w8(w, w.wq, w.wh);
-      if (p140_res_) {  // (the long chunks' just-in-time decode: zero/xe2/engine_xe2.h)
+      if (p140_res_) {  // (the long chunks' just-in-time decode: zero/gemm/switches.h)
         stage_need_q_[w.role] = std::max(stage_need_q_[w.role], qb);
         stage_need_h_[w.role] = std::max(stage_need_h_[w.role], hb);
       }

@@ -1689,7 +1689,7 @@ __kernel void amax_probe(__global const float* v, int n, __global ulong* amax) {
 #endif
 #define WIN_U (2 * BBP / 4)          // uints per two-superblock window
 #define WIN_CALLS ((WIN_U + 15) / 16)
-// -DGEMV_DB (ARC_GEMV_DB=1, zero/xe2/engine_xe2.h; 2026-11-15, the loads kept in flight across the decode): the window
+// -DGEMV_DB (ARC_GEMV_DB=1, zero/gemm/switches.h; 2026-11-15, the loads kept in flight across the decode): the window
 // reads one window ahead. The (step, row) windows a sub-group reads, in order, are loaded
 // into registers one window early, so the next row's (or the next step's first row's) bytes are on their way while
 // this row is decoded; without it each row's reads are issued and waited for before its decode. The same bytes in
@@ -2061,7 +2061,7 @@ __kernel void gemv(__global const uchar* raw, int N, int K, __global const uint*
 #endif
 #endif
 #ifdef GEMV_PF
-    // (discrete GPUs, ARC_GEMV_PF=1, zero/xe2/engine_xe2.h: every row's reads of this step issued before the first
+    // (discrete GPUs, ARC_GEMV_PF=1, zero/gemm/switches.h: every row's reads of this step issued before the first
     //  row is decoded, GROWS x WIN_CALLS loads in flight instead of WIN_CALLS; the same values, the same sums)
     uint pre[GROWS][WIN_CALLS];
 #pragma unroll

@@ -1064,7 +1064,7 @@
       //  272 ms of a 512-token prompt's GPU time, pp512 102 -> 120 tok/s); =0 off; =1 on discrete cards too, not
       //  measured there yet)
       static const int tile_env = getenv("ARC_INK_CTRL_TILE") ? (atoi(getenv("ARC_INK_CTRL_TILE")) != 0 ? 1 : 0) : -1;
-      const bool tile = tile_env == 1 || (tile_env < 0 && (zrt::integrated() || ink_disc4()));  // (discrete: engine_xe2.h)
+      const bool tile = tile_env == 1 || (tile_env < 0 && (zrt::integrated() || ink_disc4()));  // (gemm/switches.h)
       if ((ink_sg_steps() & 2) && T > 8 && KR % 16 == 0 && E % 128 == 0) {
         constexpr int rows = 16;  // (ICS_T: the rows a sub-group takes)
         // (32-byte registers: 256 of them, at 128 it spills 896-1,344 bytes a thread; ocloc 26.40)
@@ -1129,7 +1129,7 @@
   //  positions KL mean 0.00346 -> 0.00397, max 0.051 -> 0.084, the same top token without near-ties 98.3 -> 98.5 %.
   //  =0 off)
   // (on every GPU kind since 2026-12-02: Alchemist (two A770s, #117) and B-series (a Pro B70, tg128 17.3 -> 39.6 alone),
-  //  engine_xe2.h)
+  //  switches.h)
   cl_mem ink_apart_ = nullptr;
   cl_kernel ink_adk_ = nullptr;
   static int ink_attn_dec_env() {  // (-1 unset, 0 off, 1 on)

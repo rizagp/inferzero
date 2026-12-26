@@ -2,7 +2,7 @@
 // model's attention runs, and with what values, from the GPU kind's entry (zero/gemm/kind_defaults.h KindAttn) and the
 // switches. The Engine's part (zero/gemm/strategies/attn.h) builds the plan once an engine, and the route functions
 // (engine_qwen.h layer_attn / qsa_attention / qsa_float_attention, engine.h attn_decode_rows, the XMX forms' set-up in
-// zero/xe2/engine_xe2.h) only read it. A plain header without the runtime, so tests/test_attn_plan.cpp checks it
+// zero/gemm/switches.h) only read it. A plain header without the runtime, so tests/test_attn_plan.cpp checks it
 // against the expressions it replaced on any PC. Today's values on every kind, so the same kernels, options and
 // launches as before, bit for bit. The float attention of Qwen3 dense and
 // Nemotron-H has a plan of its own (float_attn.h); Inkling's attention (ink_attn) reads neither.

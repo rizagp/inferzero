@@ -7,6 +7,9 @@
   one step, a prompt chunk that reads experts, and the fast and precise modes. `tests/launch_budget.txt` names each
   one's run and `tests/test_launch_budget.ps1` / `.sh` compare its count (`-Feature` / `--feature` for one alone).
   `ARC_LAUNCH_STATS=1` prints these counts in runz, vision_testz, asr_testz and transcribez.
+- **The folder `zero/xe2/` is gone** (for contributors): its three files are parts of the shared layer now,
+  `zero/gemm/switches.h`, `strategies/h8_wide.h` and `strategies/expert_x.h`. Moved as they were; nothing computes or
+  runs differently.
 - **Long prompts are faster on MoE files with MXFP4 experts in the fast mode.** Their experts took the slower per-tile
   kernels, which the start of the server said ("slower expert kernels"). They now take the same path as the other types
   with one scale per 32 values. NemoChonk UD-Q4_K_XL on a B60 and four B50s (`--split layer`): a 12K prompt from 449 to

@@ -1,4 +1,4 @@
-// The H8R prompt GEMM on XMX with a wider tile per sub-group (QUEUE 33.4; zero/xe2/engine_xw.h, ARC_GEMM_XW=1):
+// The H8R prompt GEMM on XMX with a wider tile per sub-group (QUEUE 33.4; h8_wide.h, ARC_GEMM_XW=1):
 // C[M][ldc] (+)= A[M][K] * W[N][K]^T at column offset c_off, for the H8R layout only (gemm.cl QTYPE 111: int8
 // weights in the W8 values layout with one scale per column, int8 activations with one scale per token, the dot
 // product over a split's whole K one integer sum).
@@ -13,7 +13,7 @@
 // Bit for bit gemm.cl's: the integer sums are exact in any order (|sum| <= 127 * 127 * K, as there), split-K pieces
 // are the same (the host passes s_begin / s_end as gemm.cl gets them), and the epilogue is gemm.cl's expression,
 // (token scale * column scale) * (float)sum, then the same accumulate modes. Checked at start against gemm.cl
-// without XMX (engine_xw.h xw_check), bit for bit.
+// without XMX (h8_wide.h xw_check), bit for bit.
 //
 // -DXW_EMU: DPAS emulated with DP4a and shuffles (tests on GPUs without XMX: ARC_GEMM_XW_TRY=1).
 // -DX2D: the activations by 2D block loads, as gemm.cl -DX2D (8 rows x 64 bytes a load).
@@ -40,7 +40,7 @@
 // straight to C: the gate's f32 values no longer go to memory and back (a 4K prompt of the 27B: 285 MB a layer each way).
 // Each column group's loads and DPAS are the plain kernel's (which weights is fixed per group when it compiles), and
 // the epilogue computes the gate value as the gate GEMM stores it (accumulate 0) and then the fused SwiGLU's
-// expression (accumulate 2): the same results bit for bit as the two launches (checked at start, engine_xw.h).
+// expression (accumulate 2): the same results bit for bit as the two launches (checked at start, h8_wide.h).
 // N is the output's column count (the gate's and the up's N); no split-K (the fused SwiGLU has none); not with NC 6.
 #ifdef XW_GU
 #if XW_NC != 2 && XW_NC != 4 && XW_NC != 8
@@ -84,7 +84,7 @@
 // -DXW_C_RND (with XW_2D_C): the add mode's product rounded to f32 before `+ old`, not fused with it into a mad (an OR
 // with M >> 30, 0 but unknown to the compiler). A compiler that fuses the 2D epilogue's add and not gemm.cl's (a Data
 // Center GPU Max 1550, driver 25.18) fails the start check in the add modes by 1-6 ulp; with this the values are
-// gemm.cl's again (engine_xw.h xw_init)
+// gemm.cl's again (h8_wide.h xw_init)
 // -DXW_PF=1 / 2 / 3 (2026-11-13, B60 prefill plan 13.2): prefetch into L1 the weights (1), the activations (2, with
 // X2D) or both (3) of the 64-value chunk XW_PFD chunks ahead (1, 2 or 4). The prefetches go to L1 only: the values
 // read, and so the results, are the same bit for bit
@@ -139,7 +139,7 @@ __kernel void gemm_xw(__global const uint* restrict wq, __global const uint* res
 #endif
                       ) {
   // (g_base: the first 16-column group of this launch; N its columns: XW_NC 6 runs a matrix's first 96 * a columns,
-  //  and the 32 x 64 kernel the rest from g_base 6 * a, engine_xw.h xw_matmul; 0 and the whole N otherwise)
+  //  and the 32 x 64 kernel the rest from g_base 6 * a, h8_wide.h xw_matmul; 0 and the whole N otherwise)
   // (wgx column sub-groups a work-group, sx this one's: the host keeps NB a multiple of wgx, and local size 16 * wgx)
   const int wgx = XW_WGX;
 #if XW_WGX > 1

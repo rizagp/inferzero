@@ -248,7 +248,7 @@ __kernel void h8r_weights(__global uint* wq, __global const uint* restrict wh, _
   // (lane lid writes words lid / 16 + 16 i of column lid % 16, as h8r_stage read them)
   const int lid = get_local_id(0), colm = lid % SG, w0 = lid / SG;
 #ifdef XW_PACKW_OUT
-  // (gemm_xw8 -DXW_PACKW's order, engine_xw.h ARC_GEMM_XW_PACK: in each 64-value chunk's 256 uints, word j (0..15) of
+  // (gemm_xw8 -DXW_PACKW's order, h8_wide.h ARC_GEMM_XW_PACK: in each 64-value chunk's 256 uints, word j (0..15) of
   //  column colm at ((j / 8) * 2 + colm / 8) * 64 + (j % 8) * 8 + colm % 8 instead of 16 j + colm)
   const int o = ((w0 / 8) * 2 + colm / 8) * 64 + (w0 % 8) * 8 + colm % 8;
 #else
@@ -342,7 +342,7 @@ __kernel void h8r_act(__global const uint* restrict aq, __global const float* re
   if (bk == 0 && l == 0) asch[m] = rot_scale(amax);
   const float iv = amax > 0.0f ? 127.0f / amax : 0.0f;
 #ifdef XW_PACKA_OUT
-  // (gemm_xw8 -DXW_PACKA's order, engine_xw.h ARC_GEMM_XW_PACK: [M / 8][K / 64][2 halves][8 rows][8 words]; lane l's
+  // (gemm_xw8 -DXW_PACKA's order, h8_wide.h ARC_GEMM_XW_PACK: [M / 8][K / 64][2 halves][8 rows][8 words]; lane l's
   //  word is word l % 8 of half l / 8 of chunk bk * HB / 64 + r, 128 uints a chunk)
 #ifdef XW_WGLA
   // (-DXW_WGLA=U, ARC_GEMM_XW_WGL: gemm_xw8 -DXS_WGLA's order, the token groups of 8 in blocks of U (the big tile's
@@ -393,7 +393,7 @@ __kernel void h8r_act(__global const uint* restrict aq, __global const float* re
 #endif
 }
 
-// ARC_GEMM_XW_WGL (engine_xw.h xw_unwgl): an input in -DXW_WGLA=U's order copied back to gemm_xw8's packed one, for
+// ARC_GEMM_XW_WGL (h8_wide.h xw_unwgl): an input in -DXW_WGLA=U's order copied back to gemm_xw8's packed one, for
 // a GEMM the big tile does not take (its width not a multiple of the tile's). Word i of dst: chunk c of token group t
 // (128 words each), from ((t / U) * nch + c) * U * 128 + (t % U) * 128. grid (M * K / 4)
 __kernel void h8_unwgl(__global const uint* restrict src, __global uint* restrict dst, int nch, int U) {

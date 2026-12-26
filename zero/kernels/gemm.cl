@@ -632,7 +632,7 @@ __kernel void gemm(__global const uint* restrict wq, __global const uint* restri
       const uint8 r0 = WRD8(dp), r1 = WRD8(dp + 8 * WS);
 #endif
 #if defined(WPF) && defined(XMX)
-      // (ARC_GEMM_WPF=n, zero/xe2/engine_xe2.h: the weights n 64-value chunks ahead into the cache, within this column
+      // (ARC_GEMM_WPF=n, zero/gemm/switches.h: the weights n 64-value chunks ahead into the cache, within this column
       //  group's own superblocks [.., s_end); the loads above unchanged, so the results too)
       if (s * 4 + j + WPF < s_end * 4) {
         intel_sub_group_block_prefetch_ui8(dp + WPF * DPJ * SG);

@@ -1,5 +1,5 @@
 // The H8R prompt GEMM on XMX with a wider tile per sub-group (QUEUE 33.4 / 33.4b, kernels/gemm_xw.cl and
-// gemm_xw8.cl): a part of class Engine (zero/engine.h), included inside the class body after zero/xe2/engine_xe2.h
+// gemm_xw8.cl): a part of class Engine (zero/engine.h), included inside the class body after zero/gemm/switches.h
 // and engine_h8.h; not a header of its own. On by default in the Arc 140T preset and where H8 is the default on a
 // discrete card (h8_auto_, below); elsewhere off unless asked for, every path unchanged without the switch.
 //
@@ -186,7 +186,7 @@
       const int e = getenv("ARC_GEMM_XW_WGX") ? atoi(getenv("ARC_GEMM_XW_WGX")) : 0;
       return e == 2 || e == 4 ? e : e ? 1 : 0;
     }();
-    // (a Data Center GPU Max: 8 by default, see xehpc_on in zero/xe2/engine_xe2.h)
+    // (a Data Center GPU Max: 8 by default, see xehpc_on in zero/gemm/switches.h)
     static const bool set = getenv("ARC_GEMM_XW_WGX") != nullptr;
     if (xw_lanes() == 16) return !set && (xehpc_on() || xe2_g21_tile()) ? 8 : v;  // (the B60's die: 8, see xe2_g21_tile)
     return v8 ? v8 : xw8_preset() ? 2 : 1;

@@ -1,6 +1,6 @@
 // The catalogs, one per GPU kind (design 3.5; plan item 4): Phase 1's are today's routes as they stand, each with the
 // kernels it can build on that kind. Today's code still decides between them (matmul1, layer_moe and the switches in
-// zero/xe2/engine_xe2.h), unchanged; the catalog is the inventory the layer checks a route against and keeps each
+// zero/gemm/switches.h), unchanged; the catalog is the inventory the layer checks a route against and keeps each
 // form's spill record in (branch 5), and the place Phase 2's per-kind strategies, parameters and measurements go.
 // A route a kind cannot build (an XMX kernel on a GPU without XMX) has no entry there.
 #pragma once
@@ -137,7 +137,7 @@ inline const Entry kXe2HPG[] = {
     {Route::AttnFx, "attn_fx.cl attn_fx", kAttn, TChunk},
     {Route::AttnFxq, "attn_fxq.cl attn_fxq", kAttn, TChunk},
 };
-// ---- Xe-HPC: Data Center GPU Max (16-lane XMX; presets only, zero/xe2/engine_xe2.h xehpc_on)
+// ---- Xe-HPC: Data Center GPU Max (16-lane XMX; presets only, zero/gemm/switches.h xehpc_on)
 inline const Entry kXeHPC[] = {
     GEMM_COMMON_ENTRIES,
     {Route::H8, "gemm_xw.cl; gemm.cl QTYPE 110 / 111", kDense, TChunk},

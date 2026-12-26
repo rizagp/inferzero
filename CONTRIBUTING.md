@@ -98,7 +98,7 @@ the engine or the kernels.
     `zero/gemm/strategies/` and by the attention plan, not in a model's file;
   - a GPU kind's measured defaults go in its entry, `zero/gemm/kind_defaults.h`.
 - **Other code has its place:** multi-GPU code in `zero/mgpu/`, the CPU's shares in `zero/cpu/`, XMX code in
-  `zero/xe2/` and kernel files of its own. The other GPU kinds must stay bit-identical.
+  `zero/gemm/strategies/` and kernel files of its own. The other GPU kinds must stay bit-identical.
 - **Every speed or accuracy change** gets a row in [docs/before-after.md](docs/before-after.md) (measured the same way
   before and after) and a CHANGELOG entry. A new switch starts opt-in until a card measures it faster.
 - **Memory:** extra VRAM or RAM only opt-in or from the room left free at load, and the load log says what it took.
@@ -367,7 +367,7 @@ attention kernels are its own; for a new model's attention, follow `zero/engine_
     `zero/kernels/ops_<model>.cl`, added last to `KernelParts::kOps` (`zero/clrt.h`): a part builds together with
     the parts before it.
   - **XMX or multi-GPU variants** of the model's own kernels: kernel files of their own, their host code in
-    `zero/xe2/` and `zero/mgpu/`.
+    `zero/gemm/strategies/` and `zero/mgpu/`.
 - **The f32 reference:** `tools/ref_forward.cpp` runs the model (a `tools/ref_<model>.h`, as `ref_inkling2.h`).
   Every accuracy check is measured against it, so a model without one doesn't merge.
 - **An encoder:**

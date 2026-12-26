@@ -39,7 +39,7 @@ enum class Route : int {
   X16,          // x16_matmul: the f16 XMX GEMM (gemm_x16.cl, ARC_X16)
   Tile,         // matmul1, T > 8: gemm_kernel (gemm.cl DP4a or -DXMX, gemm_x8.cl on 8-lane XMX) on the W8 form
   ExpertSmall,  // layer_moe: the per-tile expert kernels (decode_moe.cl moe_gateup_q / moe_down_q)
-  ExpertRg,     // moe_rg: the expert GEMM decoding the raw rows itself (+ RG_XMX, zero/xe2/engine_moe_xw.h)
+  ExpertRg,     // moe_rg: the expert GEMM decoding the raw rows itself (+ RG_XMX, zero/gemm/strategies/expert_x.h)
   ExpertGemm,   // moe_gemm: decode_w8 then gemm.cl -DMOE_TILES (gemm_x8.cl on 8-lane XMX)
   ExpertTile,   // layer_moe, GSQ experts (not moe_std): moe.cl moe_gateup / moe_down over the tiles
   ExpertCpu,    // xcpu_run: expert-cache misses computed by the CPU (ARC_XCPU)

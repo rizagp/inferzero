@@ -1,6 +1,6 @@
 # Tuning on Arc B-series GPUs (Xe2: B580, Pro B60, Pro B70), the B390, the Arc 140T and Alchemist
 
-The defaults per kind of GPU (2026-11-18, the B60's die 2026-11-21, from the code: `zero/xe2/engine_xe2.h`, `engine_xw.h`, `zero/engine_h8.h`,
+The defaults per kind of GPU (2026-11-18, the B60's die 2026-11-21, from the code: `zero/gemm/switches.h`, `h8_wide.h`, `zero/engine_h8.h`,
 `engine_load.h`, `engine_sessions.h`). "Qwen dense" is Qwen3.5 / 3.6 / 3.8 without experts; MoE models,
 Flash Next and Qwen3 keep the plain XMX or DP4a GEMM. An iGPU takes its XMX defaults only where XMX passed its
 start-time checks, the speed check included; one that failed runs as a GPU without XMX.
@@ -304,7 +304,7 @@ XMX (DPAS), but their settings are still the iGPU's, and only the owners of thes
 Every switch below gives the same results as the default (checked bit for bit on the laptop), except `--act256`,
 which changes the numbers and needs a KL check before it could become a default.
 
-The environment switches live in `zero/xe2/` (`engine_xe2.h`, `engine_xw.h`, `engine_moe_xw.h`) and
+The environment switches live in `zero/gemm/` (`switches.h`, `strategies/h8_wide.h`, `strategies/expert_x.h`) and
 `zero/engine_h8.h`. They act on GPUs that offer XMX and pass its start-time checks: discrete cards (one card or the
 multi-GPU shards on them) and iGPUs with XMX (until 2026-12-26 only where a speed check found XMX faster, or in the
 Arc 140T preset). Most defaults that came from a B60 or B70 test `!zrt::integrated()` and 16-lane XMX, so
@@ -703,7 +703,7 @@ A replay saving several us a kernel there would make it worth building (35B: up 
 35B takes 632 launches and 2.89 ms of host time per 12.0 ms token (4.6 us a launch). So a replay could save 1.2-2.5 ms
 of a token, ~10-20 %, if the host's time is on the token's critical path and a step can be replayed at all: the
 experts change every token. Not measured in the engine, not built.
-Whatever is built for the B-series goes in `zero/xe2/` and kernels of its own, chosen on discrete GPUs only: the
+Whatever is built for the B-series goes in `zero/gemm/strategies/` and kernels of its own, chosen on discrete GPUs only: the
 iGPU kernels stay as they are.
 
 **Built 2026-11-08, off by default: `ARC_BATCH=n`.** A step cannot be recorded once and replayed as it is, because its
@@ -1778,7 +1778,7 @@ kernel reading both planes against the same weights, waits on its speed on XMX c
 
 Two Pro B60s ran the full sweep on the 27B IQ3_S. The B70's defaults were not the B60's best. The B60's die,
 BMG-G21, also makes the B580 and the B50; the engine tells it apart by its PCI device ID, 0xE200-0xE21F (`xe2_g21`,
-`zero/xe2/engine_xe2.h`; `zrt::bmg_g21`). Not by its core count: a Pro B65 has the B60's 160 EUs on the B70's die
+`zero/gemm/switches.h`; `zrt::bmg_g21`). Not by its core count: a Pro B65 has the B60's 160 EUs on the B70's die
 (BMG-G31, 0xE222), and keeps the B70's defaults until it is measured.
 
 - **The prompt GEMM, 64 x 32 tiles, 8 column sub-groups a work-group, the 2D prefetch 1 chunk ahead:** phase X

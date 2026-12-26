@@ -6,7 +6,7 @@
 //  - ExpertSmall: the per-tile kernels of the standard experts (decode_moe.cl moe_gateup_q / moe_down_q),
 //    mm_expert_small_gu / mm_expert_small_dn;
 //  - ExpertTile: the GSQ experts' per-tile kernels (moe.cl moe_gateup / moe_down), mm_expert_tile_gu / _dn;
-//  - ExpertRg: moe_rg, the int8 GEMM decoding the raw rows in registers (+ its XMX form, zero/xe2/engine_moe_xw.h);
+//  - ExpertRg: moe_rg, the int8 GEMM decoding the raw rows in registers (+ its XMX form, expert_x.h);
 //  - ExpertGemm: moe_gemm, decode_w8 then the GEMM over the slot tiles (gemm.cl / gemm_x8.cl -DMOE_TILES).
 // The CPU's share (ExpertCpu, zero/cpu/engine_xcpu.h) and the routing (moe_route / moe_scan / moe_scatter) stay in
 // layer_moe. Each GPU kind's defaults are its entry's (zero/gemm/kind_defaults.h: rows a sub-group, moe_gemm's column
@@ -198,7 +198,7 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   // (two passes: every prompt chunk through moe_rg, which runs both; decode + GEMM has one)
   // (Flash Next's gate / up stay per tile: through moe_rg they took 8.6 s of a 4K prompt against 6.3 s, 174 against
   //  189 tok/s, 2026-11-05)
-  // (ARC_MOE_RG_XMX, zero/xe2/engine_moe_xw.h, the plan's X1: moe_rg instead of decode + GEMM, whose results it gives
+  // (ARC_MOE_RG_XMX, expert_x.h, the plan's X1: moe_rg instead of decode + GEMM, whose results it gives
   //  bit for bit, at every chunk of rg_min tokens or more; its 32-scale types on XMX. Only where decode + GEMM ran:
   //  Flash Next's gate / up through moe_rg are not the per-tile kernel's results (KL 0.0181 against the default, 2 x
   //  2,048 tokens, 2026-11-17), so they stay per tile (or ARC_MOE_GEMM_PAD); its down projection, on moe_rg already,
@@ -354,7 +354,7 @@ gemm::Plan plan_experts(const Layer& L, int T) {
   //  default for the spill gate; the other iGPUs' speed with it is not measured yet)
   static const int gu2_env = getenv("ARC_MOE_GU2") ? (atoi(getenv("ARC_MOE_GU2")) != 0 ? 1 : 0) : -1;
   // (Alchemist running Inkling: as on iGPUs, up to 8 rows, since 2026-12-02; every chunk before, but in prompt chunks
-  //  the per-tile form with it was 6 % slower on a B70; engine_xe2.h ink_alch)
+  //  the per-tile form with it was 6 % slower on a B70; switches.h ink_alch)
   x.gu2 = gu2_env == 1 || (gu2_env < 0 && (zrt::integrated() || ink_alch()) && T <= 8);
   static const int gu_mc_env = getenv("ARC_MOE_GU_MC") ? gu_mc_pow2(atoi(getenv("ARC_MOE_GU_MC"))) : 0;
   x.gu_mc = gu_mc_env;
@@ -867,12 +867,12 @@ bool ink_gemm_part_ok(const Layer& L, int i) const {
   return moe_gemm_part_ok(L, i) || (is_w8_type(L.ex_type[i]) && w8_variant(L.ex_type[i]) == 4);
 }
 static int moe_gemm_qtype(uint32_t t) { return w8_variant(t) == 4 ? (int)GGML_Q8_0 : 100 + w8_variant(t); }
-// (on by default on Alchemist since 2026-12-02, engine_xe2.h ink_alch; =0 off there)
+// (on by default on Alchemist since 2026-12-02, switches.h ink_alch; =0 off there)
 static int ink_moe_gemm_env() {  // (-1 unset, 0 off, 1 on)
   static const int v = getenv("ARC_INK_MOE_GEMM") ? (atoi(getenv("ARC_INK_MOE_GEMM")) != 0 ? 1 : 0) : -1;
   return v;
 }
-// (and on B-series since 2026-12-02, engine_xe2.h ink_bseries; and on integrated GPUs for chunks of more than
+// (and on B-series since 2026-12-02, switches.h ink_bseries; and on integrated GPUs for chunks of more than
 //  ARC_INK_MOE_GEMM_MIN rows, 1,024 there, with the big chunks of ink_chunk_igpu, the same day)
 bool ink_moe_gemm_on() const {
   return ink_moe_gemm_env() == 1 || (ink_moe_gemm_env() < 0 && (ink_disc4() || (hp.inkling && zrt::integrated())));
@@ -941,7 +941,7 @@ void moe_rg(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
     const std::string imul = x.rg_imul ? " -DRG_IMUL" : "";
     // (Inkling, I1.7 step 4: the up pass, which applies the activation, with situ and the gate-up scales)
     const bool ink_up = hp.inkling && i == 1;
-    // (ARC_MOE_RG_XMX, zero/xe2/engine_moe_xw.h: the XMX form for this type; at its first use checked against k)
+    // (ARC_MOE_RG_XMX, zero/gemm/strategies/expert_x.h: the XMX form for this type; at its first use checked against k)
     const std::string xdefs = rgx_defs(L, i);
     // (a two-pass model, 2026-12-08: both passes in one launch, -DRG_Q2A / -DRG_Q2S, decode_moe.cl; not the 8-lane XMX
     //  form's. And Flash Next's silu(gate) x up in the up pass's store (accumulate 2), moe_silu_mul's product: bit for
@@ -1525,7 +1525,7 @@ void moe_gemm(Layer& L, int part, int Mp, const gemm::ExpertParams& x, int only_
   }
 }
 // moe_gemm's tiles' register file: 128 registers where the kind's entry says so (B-series with DPAS offered:
-// zero/gemm/kind_defaults.h), else 256. ARC_MOE_GRF=128 / 256 decides on any GPU. Moved from zero/xe2/engine_xe2.h
+// zero/gemm/kind_defaults.h), else 256. ARC_MOE_GRF=128 / 256 decides on any GPU. Moved from zero/gemm/switches.h
 // (xe2_moe_grf), 2026-12-05. (One test-only change with it: ARC_NO_SG8=1 on an Alchemist card offering DPAS got 128
 // from the traits before; its kind gives 256, as for the dense entries)
 // (qtype / xmx16: the 16-lane XMX tile of that layout, which takes 256 where it spills at 128: xmx_fits128 in

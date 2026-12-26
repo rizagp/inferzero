@@ -2,7 +2,7 @@
 // strategy's Engine side (the prompt-attention tuning plan's step A, 2026-12-05). The plan (gemm::AttnPlan,
 // zero/gemm/attn_plan.h) is built once an engine from its GPU kind's entry and the switches (ARC_ATTN_PLAN, and the
 // older ones it aliases); the Qwen models' route functions read it: layer_attn / qsa_attention / qsa_float_attention
-// (engine_qwen.h), attn_decode_rows (engine.h), the XMX forms' set-up (zero/xe2/engine_xe2.h attnx_* / attnfx_*).
+// (engine_qwen.h), attn_decode_rows (engine.h), the XMX forms' set-up (zero/gemm/switches.h attnx_* / attnfx_*).
 // Today's values everywhere, so the same kernels, options and launches as before. Qwen3 dense's and
 // Nemotron-H's float attention (attn_float.h) and Inkling's (ink_attn) do not read it.
 
