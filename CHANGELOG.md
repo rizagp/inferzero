@@ -5,6 +5,11 @@
 - **Inkling 2 keeps its conversations.** They are saved to disk as the other models' are, so a chat goes on after a
   restart or another chat without its prompt being read again, and `--slots 2` (up to 8) holds several at once, their
   answers taking turns. Each further slot takes the context's memory again.
+- **The launch budget covers a model's features too** (for contributors): a picture, 30 s of audio, Whisper's encoder
+  and decoder, a draft and a check of 2, 4 and 8 rows with each drafter, a card's token in both splits, 2 and 4 chats in
+  one step, a prompt chunk that reads experts, and the fast and precise modes. `tests/launch_budget.txt` names each
+  one's run and `tests/test_launch_budget.ps1` / `.sh` compare its count (`-Feature` / `--feature` for one alone).
+  `ARC_LAUNCH_STATS=1` prints these counts in runz, vision_testz, asr_testz and transcribez.
 - **Long prompts are faster on MoE files with MXFP4 experts in the fast mode.** Their experts took the slower per-tile
   kernels, which the start of the server said ("slower expert kernels"). They now take the same path as the other types
   with one scale per 32 values. NemoChonk UD-Q4_K_XL on a B60 and four B50s (`--split layer`): a 12K prompt from 449 to
