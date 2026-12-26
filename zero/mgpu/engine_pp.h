@@ -562,6 +562,23 @@ class PpEngine {
   std::function<bool()> cancel_saved_;  // (the last stage's cancel, off during a mirrored call)
 };
 
+inline size_t Engine::warm_reads(bool zeros, std::string& why) {
+  size_t n = 0;
+  auto one = [&](Engine& e) {
+    std::string w;
+    const size_t k = e.xc_ ? e.xc_->zero_failed_reads(zeros, w) : 0;
+    if (k && !n) why = w;
+    n += k;
+  };
+  if (tp_front_)
+    for (int r = 0; r < tp_front_->gpus(); ++r) one(tp_front_->shard(r));
+  else if (pp_front_)
+    for (int r = 0; r < pp_front_->stages(); ++r) one(pp_front_->stage(r));
+  else
+    one(*this);
+  return n;
+}
+
 // The mirror's layer-split half (TpMirror::start / finish, zero/mgpu/engine_tp.h): the call on stages 0 .. S-2 in
 // turn on this thread, each on its GPU with the rows of the one before, then the last stage's own call reads the
 // rows of the stage before it. A cancel stops between the server's calls only (a call is at most a chunk of the
@@ -615,6 +632,17 @@ inline void pp_mirror_start(Engine& last, const std::function<void(Engine&)>& f,
     e.dfl_hand_in();
   }  // (the last segment: the last stage's, its rows from the one before)
   cancel_back.done = true;
+}
+inline bool Engine::ckpt_everywhere(int i) const {
+  if (i < 0 || i >= (int)ckpts_.size()) return false;
+  const auto same = [&](const Engine& e) { return i < (int)e.ckpts_.size() && e.ckpts_[i].pos == ckpts_[i].pos; };
+  bool ok = true;
+  if (tp_front_)
+    for (int r = 1; r < tp_front_->gpus(); ++r) ok = ok && same(tp_front_->shard(r));
+  if (pp_front_)
+    for (int r = 0; r < pp_front_->stages(); ++r) ok = ok && same(pp_front_->stage(r));
+  if (!ok) LOG_WRN("prompt checkpoint at token %d: not on every GPU, not used\n", ckpts_[i].pos);
+  return ok;
 }
 inline void pp_mirror_finish(Engine& last, bool threw) {
   PpEngine& p = *last.pp_front_;
