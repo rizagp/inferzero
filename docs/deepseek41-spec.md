@@ -64,6 +64,8 @@ Switches (all default on; each one's off value restores the earlier kernel):
 | `ARC_DS_MIX1=1` | the hyper-connection mixes over 16 work-groups a token: one work-group |
 | `ARC_DS_ATTN1=1` | the split attention of 1-8 rows and the 16-head prompt attention: one sub-group per (row, head) |
 | `ARC_DS_ATTN_GH=0` | the 16-head prompt attention only |
+| `ARC_FA_SETS=0` | the shared float attention for prompt chunks (`attn_fa_gh -DFA_SETS`) and the shared ring store: `ds_attn_gh`, `ds_ring_store`, the same bits |
+| `ARC_DS_STREAMS=0` | the shared stream kernels (`stream_read`, `stream_write -DSTREAM_W=4`): `ds_collapse`, `ds_expand`, the same bits |
 | `ARC_DS_IX1=1` | the lane-per-row indexer scores: one work-item per score |
 
 Speed on the laptop (Core Ultra 5 125H), the `--real` test model's 4 layers, a 1,200-token prompt: prompt 407 ->

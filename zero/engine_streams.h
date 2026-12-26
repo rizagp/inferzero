@@ -57,6 +57,26 @@
     while (gws[0] % lws[0]) lws[0] /= 2;  // (the group must divide the row: 128 at a width of 3,072)
     run("stream_write", k, 2, gws, lws);
   }
+  // The same two for hc_n streams whose weights are a row's own (kernels/ops.cl -DSTREAM_W): rows of hc_n read, hc_n
+  // write and hc_n x hc_n mix weights in rw, ldw floats apart (0: one row for all)
+  std::string stream_w_defs() const { return "-DSTREAM_W=" + std::to_string(hp.hc_n); }
+  void stream_read_rows(const char* name, cl_mem rw, int ldw, cl_mem w, int r0, int T, int Mp, cl_mem dst) {
+    cl_kernel k = kernel("ops", stream_w_defs(), "stream_read");
+    int E = hp.n_embd, a32 = 1;
+    float eps = hp.eps;
+    set_args(k, 0, x_, r0, rw, ldw, w, E, Mp, T, eps, dst, aq_, asc_, absum_, a32);
+    size_t gws[2] = {256, (size_t)Mp}, lws[2] = {256, 1};
+    run(name, k, 2, gws, lws);
+    h8_last_K_ = -1;
+  }
+  void stream_write_rows(const char* name, cl_mem out, cl_mem rw, int ldw, int T) {
+    cl_kernel k = kernel("ops", stream_w_defs(), "stream_write");
+    int E = hp.n_embd;
+    set_args(k, 0, x_, out, rw, ldw, E);
+    size_t gws[2] = {(size_t)E / 8, (size_t)T}, lws[2] = {256, 1};
+    while (gws[0] % lws[0]) lws[0] /= 2;
+    run(name, k, 2, gws, lws);
+  }
   void layer_streams(Layer& L, int T, int Mp) {
     if (L.ffn == 2) stream_read(L.hcl_read[2], L.moe_norm, 0, T, Mp, -1, hcm_);  // (before the first part writes)
     stream_read(L.hcl_read[0], L.attn_norm, 0, T, Mp, act32_for(false), hco_);

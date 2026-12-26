@@ -332,6 +332,8 @@
     if (!hco_) hco_ = buf(M * E * 4);
     for (int i = 0; i < 2; ++i) ds_rt_[i] = buf((M + kDsPad) * (hp.n_rot / 2) * 8);
     ds_mixA_ = buf(M * d.MIX * 4);
+    const float one[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    ds_first_ = buf(sizeof one, one);
     ds_mixF_ = buf(M * d.MIX * 4);
     ds_qa_ = buf(M * d.QL * 4);
     ds_q_ = buf(M * H * D * 4);
@@ -643,7 +645,17 @@
   cl_mem ds_mixp_ = nullptr;  // (ds_mix_part's sums: [max_chunk][16][25])
   cl_mem ds_apart_ = nullptr;  // (ds_attn_split's partials: [8 rows][heads][8][D + 2])
   // collapse + norm of rows r0 .. r0 + n - 1 (mix rows alike): f32 into hco_, quantized into aq_ (Mp rows)
+  // (ARC_DS_STREAMS=0: ds_collapse / ds_expand; else the shared stream_read / stream_write, the same bits)
+  static bool ds_streams() {
+    static const bool v = !getenv("ARC_DS_STREAMS") || atoi(getenv("ARC_DS_STREAMS")) != 0;
+    return v;
+  }
+  cl_mem ds_first_ = nullptr;  // (layer 0's attention reads stream 0 alone: one row of weights 1, 0, 0, 0)
   void ds_collapse(cl_mem mix, int first, cl_mem normw, int r0, int n, int Mp) {
+    if (ds_streams()) {
+      stream_read_rows("ds_collapse", first ? ds_first_ : mix, first ? 0 : ds_.MIX, normw, r0, n, Mp, hco_);
+      return;
+    }
     cl_kernel k = kernel("ops", "", "ds_collapse");
     int ro = r0, fi = first, E = hp.n_embd, MM = Mp, nn = n, a32 = 1;
     float eps = hp.eps;
@@ -652,6 +664,7 @@
     run("ds_collapse", k, 2, gws, lws);
   }
   void ds_expand(cl_mem f, cl_mem mix, int T) {
+    if (ds_streams()) return stream_write_rows("ds_expand", f, mix, ds_.MIX, T);
     cl_kernel k = kernel("ops", "", "ds_expand");
     int E = hp.n_embd;
     set_args(k, 0, x_, f, mix, E);
@@ -808,7 +821,15 @@
     static const int hpw0 = getenv("ARC_DS_ATTN_HPW") ? atoi(getenv("ARC_DS_ATTN_HPW")) : 16;
     int hpw = std::clamp(hpw0, 1, 32);  // (at most 512 work-items)
     while (H % hpw) --hpw;
-    if (T <= kRows && !attn1) {
+    const DsLayer* Kv = L.rt ? &dsl_[L.kvs] : nullptr;
+    FloatSets fs;
+    fs.a = {H, hp.n_head_kv, D, d.W, d.W, ds_kvb() == 2};
+    if (!attn1 && attn_gh && float_sets_ok(fs.a, T)) {  // (ARC_FA_SETS: the shared float attention, the same bits)
+      fs.q = ds_q_, fs.rows = ds_kvh_, fs.rows_from = pos, fs.ring = L.ring, fs.more = Kv ? Kv->cc : nullptr;
+      fs.sel = ds_sel_, fs.nsel = ds_nsel_, fs.ldsel = std::max(1, d.TOPK), fs.sinks = L.sinks;
+      fs.tab = ds_rt_[ty], fs.nrot = hp.n_rot, fs.toff = kDsPad, fs.groups = d.G;
+      float_sets(fs, T, Mp, pos, ds_att_);
+    } else if (T <= kRows && !attn1) {
       if (!ds_apart_) ds_apart_ = buf((size_t)kRows * H * S * (D + 2) * 4);
       const DsLayer* K = L.rt ? &dsl_[L.kvs] : nullptr;
       {
@@ -846,7 +867,9 @@
       size_t gws[2] = {(size_t)16 * H, (size_t)T}, lws[2] = {(size_t)16 * hpw, 1};
       run("ds_attn", k, 2, gws, lws);
     }
-    {
+    if (fa_sets_env()) {
+      float_ring_store(ds_kvh_, L.ring, d.W, D, fs.a.kf16, pos, T);
+    } else {
       cl_kernel k = kernel("ops", ds_kv_defs(), "ds_ring_store");
       int W = d.W, DD = D, p0 = pos, TT = T;
       set_args(k, 0, ds_kvh_, L.ring, W, DD, p0, TT);

@@ -210,21 +210,55 @@ __kernel void rmsnorm_quant(__global const float* x, int row_off, __global const
   }
 }
 
+// -DSTREAM_W=n (stream_read, stream_write below): n streams, and the weights of a row's own, row m of rw (stride ldw):
+// [read n | write n | mix n x n, from stream j to stream k at j * n + k] (DeepSeek-V4.1's, stream_mix_row below)
+#ifdef STREAM_W
+// sum_j w[j] x_j[i .. i + 15], and one value of it: the streams in order from zero
+inline float16 stream_sum16(__global const float* xr, const float* w, int K, int i) {
+  float16 y = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) y += w[j] * vload16(0, xr + (size_t)j * K + i);
+  return y;
+}
+inline float stream_sum1(__global const float* xr, const float* w, int K, int i) {
+  float y = 0.0f;
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) y += w[j] * xr[(size_t)j * K + i];
+  return y;
+}
+#endif
+
 // ---- residual streams with small matrices (zero/engine_streams.h, Hparams::hc_lin): 3 streams of K values a row.
 // stream_read: y = rmsnorm(rd.x s0 + rd.y s1 + rd.z s2) * w, f32 into hout and quantized for the next GEMM
 // (-DSTREAM_F32:
 // the f32 rows alone). Work-group and grid as rmsnorm_quant's
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void stream_read(__global const float* x, int row_off, float4 rd, __global const float* w, int K, int M,
-                          int M_valid, float eps, __global float* hout, __global char* aq, __global float* asc,
-                          __global ushort* absum, int act32) {
+__kernel void stream_read(__global const float* x, int row_off,
+#ifdef STREAM_W
+                          __global const float* rw, int ldw,
+#else
+                          float4 rd,
+#endif
+                          __global const float* w, int K, int M, int M_valid, float eps, __global float* hout,
+                          __global char* aq, __global float* asc, __global ushort* absum, int act32) {
   const int m = get_group_id(1);
   const bool valid = m < M_valid;
+#ifdef STREAM_W
+  __global const float* xr = x + (size_t)(m + row_off) * STREAM_W * K;
+  float rd[STREAM_W];
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) rd[j] = valid ? rw[(size_t)(m + row_off) * ldw + j] : 0.0f;
+#else
   __global const float* xr = x + (size_t)(m + row_off) * 3 * K;
+#endif
   float ss = 0.0f;
   if (valid)
     for (int i = get_local_id(0); i < K; i += get_local_size(0)) {
+#ifdef STREAM_W
+      const float s = stream_sum1(xr, rd, K, i);
+#else
       const float s = rd.x * xr[i] + rd.y * xr[K + i] + rd.z * xr[2 * K + i];
+#endif
       ss += s * s;
     }
   ss = work_group_reduce_add(ss);
@@ -234,11 +268,16 @@ __kernel void stream_read(__global const float* x, int row_off, float4 rd, __glo
        s += get_num_groups(0) * get_num_sub_groups()) {
     const int base = s * 256 + 16 * lane;
     float16 y = 0.0f;
+#ifdef STREAM_W  // (the rows past the chunk's: zeros in hout too)
+    if (valid) y = stream_sum16(xr, rd, K, base) * r * vload16(0, w + base);
+    vstore16(y, 0, hout + (size_t)m * K + base);
+#else
     if (valid) {
       y = rd.x * vload16(0, xr + base) + rd.y * vload16(0, xr + K + base) + rd.z * vload16(0, xr + 2 * K + base);
       y = y * r * vload16(0, w + base);
       vstore16(y, 0, hout + (size_t)m * K + base);
     }
+#endif
 #ifndef STREAM_F32
     const float v[16] = {y.s0, y.s1, y.s2, y.s3, y.s4, y.s5, y.s6, y.s7,
                          y.s8, y.s9, y.sa, y.sb, y.sc, y.sd, y.se, y.sf};
@@ -247,6 +286,25 @@ __kernel void stream_read(__global const float* x, int row_off, float4 rd, __glo
   }
 }
 // stream_write: s = mix s + write u for the 3 streams of row m; mw: mix [3][3], then write [3]. grid (K / 8, M)
+#ifdef STREAM_W
+__kernel void stream_write(__global float* x, __global const float* u, __global const float* rw, int ldw, int K) {
+  const int i = get_global_id(0) * 8;
+  const size_t m = get_global_id(1);
+  __global float* s = x + m * STREAM_W * K + i;
+  __global const float* w = rw + m * ldw + STREAM_W;
+  const float8 r = vload8(0, u + m * K + i);
+  float8 v[STREAM_W];
+#pragma unroll
+  for (int j = 0; j < STREAM_W; ++j) v[j] = vload8(0, s + (size_t)j * K);
+#pragma unroll
+  for (int k = 0; k < STREAM_W; ++k) {
+    float8 a = w[k] * r;
+#pragma unroll
+    for (int j = 0; j < STREAM_W; ++j) a += w[STREAM_W + j * STREAM_W + k] * v[j];
+    vstore8(a, 0, s + (size_t)k * K);
+  }
+}
+#else
 __kernel void stream_write(__global float* x, __global const float* u, float16 mw, int K) {
   const int i = get_global_id(0) * 8;
   const size_t m = get_global_id(1);
@@ -256,6 +314,7 @@ __kernel void stream_write(__global float* x, __global const float* u, float16 m
   vstore8(mw.sa * r + mw.s3 * a + mw.s4 * b + mw.s5 * c, 0, s + K);
   vstore8(mw.sb * r + mw.s6 * a + mw.s7 * b + mw.s8 * c, 0, s + 2 * K);
 }
+#endif
 
 // x[m] += rmsnorm(t[m]) * w at eps: an attention's or FFN's output norm added to the residual stream
 // (Hparams::post_norms, Muse Glimmer: at its own eps, 1e-8, not the pre-norms'; zero/engine_qwen.h block_out).

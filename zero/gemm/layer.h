@@ -345,3 +345,4 @@ std::set<std::string> gemm_outside_;
 #include "strategies/expert.h"  // (the expert strategy: a MoE layer's routes, tiles and kernels; ExpertTiles)
 #include "strategies/attn.h"  // (the attention strategy: the Qwen models' attention plan, ARC_ATTN_PLAN)
 #include "strategies/attn_float.h"  // (the float attention: Gemma 4, Qwen3 dense)
+#include "strategies/attn_float_sets.h"  // (... over a ring of recent keys and a second set: DeepSeek-V4.1)

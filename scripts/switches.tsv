@@ -60,6 +60,7 @@ ARC_DS_IX1	a model's own path: DeepSeek-V4.1	yes	docs	retire
 ARC_DS_KV32	a model's own path: DeepSeek-V4.1	yes	docs	registry row
 ARC_DS_LM	a model's own path: DeepSeek-V4.1	yes	kind	registry row
 ARC_DS_MIX1	a model's own path: DeepSeek-V4.1	yes	docs	retire
+ARC_DS_STREAMS	a model's own path: DeepSeek-V4.1	yes	docs	=0 DeepSeek-V4.1's own stream kernels in place of stream_read / stream_write (bit for bit); retire once GPU runs show the same logits
 ARC_DSP_CHECK	tests	no	docs	stays hidden: test / log / profile
 ARC_DSP_CMP	tests	no	docs	stays hidden: test / log / profile
 ARC_DSP_DRAFTS	drafting	no	docs	registry row
@@ -83,6 +84,7 @@ ARC_FA_HL	attention	yes	docs	catalog + tuner
 ARC_FA_KB	attention	yes	docs	catalog + tuner
 ARC_FA_QB	attention	yes	docs	catalog + tuner
 ARC_FA_ROWS	attention	yes	docs	catalog + tuner
+ARC_FA_SETS	attention	yes	docs	=0 DeepSeek-V4.1's own prompt attention and ring store in place of the shared float attention over two key sets (bit for bit); retire once GPU runs show the same logits
 ARC_FA_SPLIT	attention	yes	docs	catalog + tuner
 ARC_FAIL_PASS	tests	no	docs	stays hidden: test / log / profile
 ARC_FAKE_OOM	tests	no	docs	stays hidden: test / log / profile

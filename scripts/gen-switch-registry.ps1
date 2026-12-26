@@ -378,6 +378,11 @@ $overrides["KV_V4R"] = "opt-in (KL-checked: the int8 cache's V rotated per head 
 $overrides["KV_V4R_WIN"] = "opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R"
 $overrides["QWEN_PS"] = "alias of ARC_ATTN_PLAN's ps keys (a one-line note); retire after a release"
 $overrides["ATTN_FX_WG"] = "alias of ARC_ATTN_PLAN's nt= / nh= (a one-line note); retire after a release"
+# (refactor/ds41-shared: DeepSeek-V4.1 on the shared float attention and streams, docs/design-ds41-shared.md)
+$overrides["FA_SETS"] = "=0 DeepSeek-V4.1's own prompt attention and ring store in place of the shared float " +
+  "attention over two key sets (bit for bit); retire once GPU runs show the same logits"
+$overrides["DS_STREAMS"] = "=0 DeepSeek-V4.1's own stream kernels in place of stream_read / stream_write " +
+  "(bit for bit); retire once GPU runs show the same logits"
 $overrides["ATTN_FA_GQ"] = "alias of ARC_ATTN_PLAN's gq= (a one-line note); retire after a release"
 $overrides["MOE_DN_QIN"] = "alias of ARC_MOE_PLAN's qin= (a one-line note); retire after a release"
 $overrides["MOE_ROUTE_EPI"] = "the experts' routing in the router's own launch (bit for bit): " +
