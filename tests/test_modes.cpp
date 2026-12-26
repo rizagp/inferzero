@@ -70,6 +70,28 @@ int main() {
   // (the models whose class asks for two passes, Gemma 4 and Qwen3 dense, are "other": no mode lowers them)
   for (const AccuracyModel& m : {AccuracyModel{true, false, false}, AccuracyModel{false, false, true}})
     check(accuracy_of(m) == Accuracy::TwoPass, "Gemma 4, Qwen3 dense", "their class", -1, 0);
+  // (ARC_KV_FORM: its names, and what it does to a mode: the cache alone)
+  const struct { const char* s; bool ok, set, k4, v4, rot; } names[] = {
+      {nullptr, true, false, false, false, false}, {"", true, false, false, false, false},
+      {"k8v8", true, true, false, false, false},   {"k8v8r", true, true, false, false, true},
+      {"k8v4", true, true, false, true, false},    {"K8V4R", true, true, false, true, true},
+      {"k4v4", true, true, true, true, false},     {"k4v4r", true, true, true, true, true},
+      {"k4v8r", true, true, true, false, true},    {"k8", false, false, false, false, false},
+      {"k6v4", false, false, false, false, false}, {"k4v4rr", false, false, false, false, false},
+      {"1", false, false, false, false, false},    {"k", false, false, false, false, false}};
+  for (const auto& n : names) {
+    KvTry t;
+    const bool ok = kv_try_parse(n.s, t);
+    check(ok == n.ok && t.set == n.set && t.k4 == n.k4 && t.v4 == n.v4 && t.rot == n.rot, "ARC_KV_FORM",
+          n.s ? n.s : "unset", -1, 0);
+  }
+  for (const auto& t : models)
+    for (int mode = 0; mode <= 2; ++mode) {
+      const ModeForm f = mode_form(t.k, mode), r = with_kv_try(t.k, f);
+      check(r.kv != KvForm::F16 && (f.kv == KvForm::F16 || r.kv == f.kv) && r.two_pass == f.two_pass &&
+                r.one_scale == f.one_scale && r.runs == f.runs,
+            t.name, "ARC_KV_FORM changes more than the cache", mode, 0);
+    }
   printf("test_modes: %d cases, %d failed\n%s\n", cases, fails, fails ? "FAILED" : "ALL OK");
   return fails != 0;
 }

@@ -895,6 +895,12 @@ sessions remember it and refuse to load with the other setting. With it, `ARC_KV
 the 8-bit copy and the older ones in 4 bits, for about 66 KB a layer and kv head at 256 keys. Saved sessions do not keep this copy:
 the keys a loaded session holds are read in 4 bits, and the new tokens' keys go to the 8-bit copy.
 
+`ARC_KV_FORM` (opt-in, for measuring) replaces a model's KV cache in any mode: `k8v8`, `k8v4`, `k4v8` or `k4v4` (the
+bits of keys and values), with `r` at the end for rows rotated before rounding (`k8v4r`, `k4v4r`). It goes before the
+two switches around it. `k8v4` makes the cache 25 % smaller and `k4v4` half as large, so more context fits; what each
+costs in accuracy depends on the model and has not been measured yet. Not for DeepSeek-V4.1, Inkling 2, Gemma 4, Nemotron-H
+and Qwen3 dense, whose caches are their own. Saved sessions remember it and refuse to load with another setting.
+
 `ARC_KV_V8R` rotates the 8-bit cache's rows the same way without making them smaller, to lose less to rounding: `1` the
 values, `2` queries and keys, `3` all of them, `0` none. `3` is the default of Qwen4's balanced mode on the A-series and
 B-series cards since 2026-12-26: it lets long prompts use the cards' matrix units (XMX) for the attention. Saved

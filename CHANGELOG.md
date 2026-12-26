@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`ARC_KV_FORM` (opt-in): a KV cache in 4 bits to try in any mode.** `k8v4` keeps the values in 4 bits (25 % smaller),
+  `k4v4` keys and values (half the size); `r` at the end (`k8v4r`, `k4v4r`) rotates the rows first, to lose less to
+  rounding. For the Qwen 3.5 / 3.6 / 3.8 models, Qwen4, Flash Next, NemoChonk and Muse Glimmer, in the fast, balanced
+  and precise modes. What each costs in accuracy and speed is being measured; nothing changes without the switch.
 - **A change in a chat of a few thousand tokens no longer reads it all again on a card the model barely fits.** Where a
   Qwen model's weights are decoded just in time (the 27B on a 12 GB card), the points the server can go back to were
   8,192 to 16,384 tokens apart, so a shorter prompt had none: another last question in a 5,100-token chat read 5,072

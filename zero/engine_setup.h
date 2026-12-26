@@ -382,10 +382,39 @@
   // and buffer is as before
   bool kv_v4r() const {
     static const bool on = getenv("ARC_KV_V4R") && atoi(getenv("ARC_KV_V4R")) != 0;
-    return on && opt.attn_int8 && !hp.gemma && !hp.swa_rings && !hp.qwen3 && !hp.ds41 && !hp.inkling &&
+    return on && !kv_try().set && opt.attn_int8 && !hp.gemma && !hp.swa_rings && !hp.qwen3 && !hp.ds41 && !hp.inkling &&
            hp.head_dim == 256 && !kv8_precise_on();
   }
-  std::string v4r_opt() const { return kv_v4r() ? " -DV4R" + v4w_opt() : ""; }
+  // ARC_KV_FORM=k8v8 | k8v4 | k4v8 | k4v4, with r at the end for rotated rows (opt-in, KL-checked; gemm::KvTry): the
+  // cache to try in any mode of a model of the shared int8 attention, before ARC_KV_V4R and ARC_KV_V8R. 4 bits: 15
+  // levels, half the bytes of int8 (tile.h.cl K4P, V4P), at every head size, in rings and with several scales a row.
+  // r: q, K and V rotated (kv8r 3)
+  static const gemm::KvTry& kv_try_env() {
+    static const gemm::KvTry t = [] {
+      gemm::KvTry x;
+      if (!gemm::kv_try_parse(getenv("ARC_KV_FORM"), x))
+        LOG_WRN("inferzero: ARC_KV_FORM=%s ignored: k8v8, k8v4, k4v8 or k4v4, with r at the end for rotated rows\n",
+                getenv("ARC_KV_FORM"));
+      return x;
+    }();
+    return t;
+  }
+  // (why this model does not take it; null: it does. Not from opt.attn_int8, which the mode's form decides)
+  const char* kv_try_refused() const {
+    if (hp.gemma || hp.ds41 || hp.inkling || float_attn_model())
+      return "this model's attention is not the shared int8 one";
+    if (kv_try_env().rot && hp.head_dim != 64 && hp.head_dim != 128 && hp.head_dim != 256)
+      return "rotated rows are for heads of 64, 128 or 256 dims";
+    return nullptr;
+  }
+  gemm::KvTry kv_try() const { return kv_try_env().set && !kv_try_refused() ? kv_try_env() : gemm::KvTry(); }
+  // (K's, V's blocks in 4 bits: half as long)
+  bool kv_k4() const { return opt.attn_int8 && kv_try().k4; }
+  bool kv_v4() const { return kv_v4r() || (opt.attn_int8 && kv_try().v4); }
+  // the packed blocks' options, for attn_prep, every reader of the cache and the gate
+  std::string v4r_opt() const {
+    return std::string(kv_v4r() ? " -DV4R" : kv_v4() ? " -DV4P" : "") + (kv_k4() ? " -DK4P" : "") + v4w_opt();
+  }
   // ARC_KV_V8R (KL-checked): the int8 cache's rows rotated per head as V4R's, kept in int8, so the memory is the same
   // (kernels/ops_attn.cl). =1 V (attn_prep -DV8R, and the gate rotates the attention's output back), =2 q and K after
   // RoPE (-DQK8R, attn_prep alone: q . K does not change), =3 both, =0 none. Every V reader stays as it is. For the
@@ -406,6 +435,7 @@
     return nullptr;
   }
   int kv8r() const {
+    if (kv_try().set) return kv_try().rot && opt.attn_int8 ? 3 : 0;
     const int want = kv8r_env() >= 0 ? kv8r_env() : hp.qwen4 && kv8_precise_on() ? gemm_defaults().kv8r : 0;
     return want && !kv8r_refused() ? want : 0;
   }
@@ -422,7 +452,10 @@
   // Not saved with a state: the saved layout is the 4-bit one (state_flags' bit 128)
   int kv_v4w() const {
     static const int keys = getenv("ARC_KV_V4R_WIN") ? std::max(0, atoi(getenv("ARC_KV_V4R_WIN"))) : 0;
-    return kv_v4r() && keys > 0 ? (keys + 63) / 64 * 4 : 0;
+    const bool ring = std::any_of(hp.attn_layers.begin(), hp.attn_layers.end(),
+                                  [](const gemm::AttnLayer& a) { return a.ring; });
+    const bool try_ok = kv_try().set && kv_v4() && hp.head_dim == 256 && kv8_sb(256) == 1 && !ring;
+    return (kv_v4r() || try_ok) && keys > 0 ? (keys + 63) / 64 * 4 : 0;
   }
   std::string v4w_opt() const { return kv_v4w() ? " -DV4W=" + std::to_string(kv_v4w()) : ""; }
   // bytes of a layer's window (kernels/ops_attn.cl V4W_CH a kv head: the int8 blocks, their scales, the tags)

@@ -285,6 +285,7 @@ ARC_KL_SAVE	logs, profiles and the KL tools	no	docs	stays hidden: test / log / p
 ARC_KL_SHOW	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
 ARC_KL_TIE	logs, profiles and the KL tools	no	test	stays hidden: test / log / profile
 ARC_KLIST	logs, profiles and the KL tools	no	userdoc	stays: a documented diagnostic
+ARC_KV_FORM	attention	yes	userdoc	opt-in (KL-checked: k8v8, k8v4, k4v8, k4v4, with r for rotated rows, in any mode): each model's KL and speed on our cards pick what goes in its modes
 ARC_KV_V4R	attention	yes	userdoc	opt-in (KL-checked: the int8 cache's V rotated per head and stored in 4 bits): the laptop's KL and A B B A at depth, then the owners
 ARC_KV_V4R_WIN	attention	yes	userdoc	opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R
 ARC_KV_V8R	attention	yes	kind,userdoc	default 3 in Qwen4's balanced mode on the A- and B-series (KL-checked: the int8 cache's rows rotated per head, =1 V, =2 q and K, =3 both, =0 none), opt-in elsewhere: the owners' cards of the other kinds

@@ -8,7 +8,7 @@
 // The rest is attn_fx's: the online softmax a span, P quantized to 8 bits against one bound a row and span. Here the
 // bound takes the V scales of the keys that some row sees only.
 // -D: HD, HPG, NT (token groups of 8 a work-group), NH (q heads a work-group), QR (2, 4 or 8), FX_PF (the prefetch),
-// V4R (ARC_KV_V4R: V's 4-bit blocks, as attn_fx reads them).
+// V4R / V4P, K4P (ARC_KV_V4R, ARC_KV_FORM: V's, K's 4-bit blocks, as attn_fx reads them).
 // grid (ceil(M / (8 NT)) * 16 NT NH, nkv * HPG / NH), local (16 NT NH, 1). Behind kernels/gemm/tile.h.cl.
 #define FX_KB (HD / 32)
 #define FX_DG (HD / 16)
@@ -19,7 +19,14 @@
 #if HD % 32 || HD > 256 || HPG % NH || (QR != 2 && QR != 4 && QR != 8)
 #error "attn_fxq: HD a multiple of 32 up to 256, NH dividing HPG, QR 2, 4 or 8"
 #endif
-#ifdef V4R
+#ifdef K4P
+#define FXQ_KU (FX_BU / 2)  // uints in one 16-key block of K
+#define FXQ_K(o) K4P_UNPACK8(intel_sub_group_block_read4(kq + (o) * FXQ_KU + kb * 64))
+#else
+#define FXQ_KU FX_BU
+#define FXQ_K(o) intel_sub_group_block_read8(kq + (o) * FX_BU + kb * 128)
+#endif
+#ifdef V4P
 #define FXQ_VU (FX_BU / 2)  // uints in one 16-key block of V
 #define FXQ_V(o) V4R_UNPACK(((__global const uint2*)vq)[o * HD + 16 * i + lane])
 #else
@@ -130,8 +137,8 @@ __kernel void attn_fxq(__global const char* qi, __global const float* qsc, __glo
           __attribute__((opencl_unroll_hint(1)))
           for (int p = sg; p < 32; p += FX_NSG) {
             const size_t ob = blk0 + (size_t)(min(2 * pf + ((p >> 3) & 1), bl) % nbc);
-            if ((p & 16) && (p & 7) * 128 >= FXQ_VU) continue;  // (V4R: a block of V is 4 pieces, not 8)
-            __global const uint* base = (p & 16) ? (__global const uint*)vq + ob * FXQ_VU : kq + ob * FX_BU;
+            if ((p & 7) * 128 >= ((p & 16) ? FXQ_VU : FXQ_KU)) continue;  // (a packed block is 4 pieces, not 8)
+            __global const uint* base = (p & 16) ? (__global const uint*)vq + ob * FXQ_VU : kq + ob * FXQ_KU;
             intel_sub_group_block_prefetch_ui8(base + (p & 7) * 128);
           }
         }
@@ -143,13 +150,13 @@ __kernel void attn_fxq(__global const char* qi, __global const float* qsc, __glo
       int8 a0 = (int8)0;
 #pragma unroll
       for (int kb = 0; kb < FX_KB; ++kb)
-        a0 = tile_i8_r8(qa[kb], as_int8(intel_sub_group_block_read8(kq + o0 * FX_BU + kb * 128)), a0);
+        a0 = tile_i8_r8(qa[kb], as_int8(FXQ_K(o0)), a0);
       const float8 s0 = select((float8)(-INFINITY), convert_float8(a0) * qsv * ksc[o0 * 16 + lane],
                                ((int8)(see0) & FXQ_BITS) != (int8)0);
       int8 a1 = (int8)0;
 #pragma unroll
       for (int kb = 0; kb < FX_KB; ++kb)
-        a1 = tile_i8_r8(qa[kb], as_int8(intel_sub_group_block_read8(kq + o1 * FX_BU + kb * 128)), a1);
+        a1 = tile_i8_r8(qa[kb], as_int8(FXQ_K(o1)), a1);
       const float8 s1 = select((float8)(-INFINITY), convert_float8(a1) * qsv * ksc[o1 * 16 + lane],
                                ((int8)(see1) & FXQ_BITS) != (int8)0);
       // (attn_fx's step: a row that sees no key of the span keeps its max, its weights are 0)

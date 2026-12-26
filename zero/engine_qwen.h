@@ -494,11 +494,12 @@
       run("attention", k, 2, gws, lws);
       return;
     }
-    // (2026-12-10: with ARC_KV_V4R one q head a sub-group. Its QSA form at 2 (-DQSA -DV4R -DQLIST, the 35B's 8 q heads
+    // (2026-12-10: with ARC_KV_V4R (and ARC_KV_FORM's 4 bits) one q head a sub-group. Its
+    //  QSA form at 2 (-DQSA -DV4R -DQLIST, the 35B's 8 q heads
     //  a kv head) spilled 384 bytes a thread with the laptop's driver (32.0.101.9175, runz --spill-scan), at 1 none.
     //  The key splits stay those of the usual heads a sub-group (nsp_s), so every partial sum and its combination are
     //  the same: bit for bit. Qwen4 35B fast mode, 8K prompt, tg64 18.03 -> 18.24 tok/s)
-    const int hs = kv_v4r() ? 1 : attn_hs_for(hpg), nsp = hpg / hs, nsp_s = hpg / attn_hs_for(hpg);
+    const int hs = kv_v4() || kv_k4() ? 1 : attn_hs_for(hpg), nsp = hpg / hs, nsp_s = hpg / attn_hs_for(hpg);
     // (the plan's qsl: the split over the row's seen tiles, qsa_tl_, toward dec_sg sub-groups, at most apart_'s 512
     //  splits; 0: the earlier key ranges, 32-256 keys a split toward 512 sub-groups)
     const bool qlist = qsa_listed_ && kv8_win() == 0;

@@ -16,9 +16,9 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `asr.cl` | `q3a_heads` | Phase 3: encoders | stays Qwen3-ASR's own kernel | contributor with Qwen3-ASR | old default |
 | `asr.cl` | `q3a_im2col` | Phase 3: encoders | stays Qwen3-ASR's own kernel | contributor with Qwen3-ASR | old default |
 | `asr.cl` | `q3a_pos` | Phase 3: encoders | stays Qwen3-ASR's own kernel | contributor with Qwen3-ASR | old default |
-| `attn_fx.cl` | `attn_fx` | Phase 2 (discrete) | attention on XMX, stays its own kernel | contributors, golden at depth | old default |
+| `attn_fx.cl` | `attn_fx` | Phase 2 (discrete) | attention on XMX, stays its own kernel; `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | contributors, golden at depth | old default |
 | `attn_fx16.cl` | `attn_fx16` | Phase 2 (discrete) | attention on XMX, stays its own kernel | contributors, golden at depth | old default |
-| `attn_fxq.cl` | `attn_fxq` | Phase 2 (discrete) | `ARC_ATTN_PLAN=qfx=1` / `0`, the default on the B-series for Qwen4: the fast mode's sparse prompt attention on XMX, stays its own kernel | contributors, KL against f32; golden Qwen4 with it off | both |
+| `attn_fxq.cl` | `attn_fxq` | Phase 2 (discrete) | `ARC_ATTN_PLAN=qfx=1` / `0`, the default on the B-series for Qwen4: the fast mode's sparse prompt attention on XMX, stays its own kernel; `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | contributors, KL against f32; golden Qwen4 with it off | both |
 | `decode.cl` | `amax_probe` | Phase 2 | stays: the start check of the head's argmax (engine_compact.h amax_selfcheck); the argmax itself becomes the head GEMV's epilogue | golden, runz --sample-check | old default |
 | `decode.cl` | `decode_w8_one` | Phase 2 (dense), item 7 (experts) | the weight loaders (W8 / H8 forms) | KL against f32 (prompt), the B580 | on in Qwen4's fast mode on a B580 and a B60, in its precise modes there and on an A770, else opt-in (`ARC_MOE_ONE`) |
 | `decode.cl` | `decode_w8_sb` | Phase 2 (dense), item 7 (experts) | the weight loaders (W8 / H8 forms) | golden, gemm_check | old default |
@@ -99,15 +99,15 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `ops.cl` | `wh_ln_quant` | Phase 3: encoders | stays Whisper's; moves to the encoder's file (names table) | contributor with Whisper | old default |
 | `ops.cl` | `zfill_w` | Phase 2 | GEMM prologue / epilogue (norm, quantization, rotation) | golden, gemm_check fused forms | old default |
 | `ops_attn.cl` | `attn_combine` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
-| `ops_attn.cl` | `attn_decode` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
-| `ops_attn.cl` | `attn_dsplit` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
+| `ops_attn.cl` | `attn_decode` | Phase 2 | attention, stays its own kernel (prompt and decode forms); `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | golden at depth | old default |
+| `ops_attn.cl` | `attn_dsplit` | Phase 2 | attention, stays its own kernel (prompt and decode forms); `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | golden at depth | old default |
 | `ops_attn.cl` | `attn_fa` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
 | `ops_attn.cl` | `attn_gate_h8r` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
 | `ops_attn.cl` | `attn_gate_quant` | Phase 2 | attention, stays its own kernel (prompt and decode forms); `-DGATE_HD=n` for the attention plan's sized prep (heads of n dims, Muse Glimmer's 128); `-DGATE_SEP`, the gate a matrix of its own | golden at depth; `test_fa` (128 and a gate of its own against 256, byte for byte) | old default |
-| `ops_attn.cl` | `attn_prep` | Phase 2 | attention, stays its own kernel (prompt and decode forms); the attention plan's sized prep (`AttnPrep::Sized`: `-DPREP_HD`, `-DROPE_NORM`, `-DPREP_RING`, `-DGATE_SEP`, n_rot 0 in a layer without RoPE) for heads other than Qwen3.5's (Muse Glimmer) | golden at depth; `test_fa` (the sized forms against double) | old default |
-| `ops_attn.cl` | `attn_ps` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
-| `ops_attn.cl` | `attn_q8` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
-| `ops_attn.cl` | `attn_split` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |
+| `ops_attn.cl` | `attn_prep` | Phase 2 | attention, stays its own kernel (prompt and decode forms); the attention plan's sized prep (`AttnPrep::Sized`: `-DPREP_HD`, `-DROPE_NORM`, `-DPREP_RING`, `-DGATE_SEP`, n_rot 0 in a layer without RoPE) for heads other than Qwen3.5's (Muse Glimmer); `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | golden at depth; `test_fa` (the sized forms against double) | old default |
+| `ops_attn.cl` | `attn_ps` | Phase 2 | attention, stays its own kernel (prompt and decode forms); `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | golden at depth | old default |
+| `ops_attn.cl` | `attn_q8` | Phase 2 | attention, stays its own kernel (prompt and decode forms); `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | golden at depth | old default |
+| `ops_attn.cl` | `attn_split` | Phase 2 | attention, stays its own kernel (prompt and decode forms); `-DK4P` / `-DV4P`: K / V in 4 bits (`ARC_KV_FORM`), `test_kv4` | golden at depth | old default |
 | `ops_attn.cl` | `mtp_concat` | Phase 2 (drafters) | MTP drafter step, stays its own kernel | golden mtp | old default |
 | `ops_attn.cl` | `mtp_concat_hc` | Phase 2 (drafters) | MTP drafter step, stays its own kernel | golden mtp | old default |
 | `ops_attn.cl` | `qsa_fa_combine` | Phase 2 | attention, stays its own kernel (prompt and decode forms) | golden at depth | old default |

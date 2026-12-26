@@ -68,4 +68,37 @@ inline int mode_default(ModeKind k, bool qwen4_forms) {
   return k == ModeKind::FlashNext && !qwen4_forms ? 1 : 2;
 }
 
+// ARC_KV_FORM (KL-checked): another K/V cache in place of a mode's, to try: k<bits>v<bits> of 8 or 4, with r the rows
+// rotated per head before they are rounded (q and K after RoPE, V's undone after the attention). k8v8 is one scale a
+// row, or a mode's blocks; k8v8r Qwen4's balanced cache on the A- and B-series
+struct KvTry {
+  bool set = false;
+  bool k4 = false, v4 = false, rot = false;
+};
+// (false: not a form's name; t is left unset)
+inline bool kv_try_parse(const char* s, KvTry& t) {
+  t = KvTry();
+  if (!s || !*s) return true;
+  const auto bits = [&](char lo, char up, bool& four) {
+    if ((*s != lo && *s != up) || (s[1] != '4' && s[1] != '8')) return false;
+    four = s[1] == '4';
+    s += 2;
+    return true;
+  };
+  KvTry r;
+  if (!bits('k', 'K', r.k4) || !bits('v', 'V', r.v4)) return false;
+  if (*s == 'r' || *s == 'R') r.rot = true, ++s;
+  if (*s) return false;
+  r.set = true;
+  t = r;
+  return true;
+}
+// a mode's form with such a cache: the passes and the experts stay the mode's; an f16 cache gives way to the model's
+// integer one, so mode 1 with a form of ARC_KV_FORM is mode 2 with it wherever the two differ in the cache alone
+inline ModeForm with_kv_try(ModeKind k, ModeForm f) {
+  if (f.kv == KvForm::F16)
+    f.kv = k == ModeKind::Qwen4 || k == ModeKind::FlashNext ? KvForm::Int8Blocks : KvForm::Own;
+  return f;
+}
+
 }  // namespace gemm

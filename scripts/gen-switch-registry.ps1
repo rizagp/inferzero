@@ -89,7 +89,7 @@ $rules = @(
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|W8_FAST|WIDE_ROWS)', 'the prompt GEMMs', 'yes'),
   @('^(TIGHT_SMALL|NO_GU_FLT|NO_QKV_FLT|NO_QZ_FLT|NO_QZAB16|GPREP_GRF|CT$)', 'the prompt GEMMs', 'yes'),
   @('^(GEMV|GV|HEAD_Q|MT_STACK)', 'the generation GEMVs and the head', 'yes'),
-  @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|KV_V8R|ROPE_TAB)', 'attention', 'yes'),
+  @('^(ATTN_|FA_|QWEN_DSPLIT|QWEN_DS_S|QWEN_PS|KV8_PRECISE|KV_V4R|KV_V8R|KV_FORM|ROPE_TAB)', 'attention', 'yes'),
   @('^(GDN_|CONV_GRF)', 'DeltaNet', 'yes'),
   @('^(MOE_|TP_RG_GU|G4_RG_GU|G4_RTILE|NVFP4_FOLD)', 'the experts', 'yes'),
   @('^XHOST', 'the expert cache and its file', 'no'),
@@ -377,6 +377,9 @@ $overrides["KV_V4R"] = "opt-in (KL-checked: the int8 cache's V rotated per head 
 # (feat/kv-v8r: the same rotation with the rows kept in int8: 1 V, 2 q and K, 3 both)
 $overrides["KV_V8R"] = "default 3 in Qwen4's balanced mode on the A- and B-series (KL-checked: the int8 cache's rows " +
   "rotated per head, =1 V, =2 q and K, =3 both, =0 none), opt-in elsewhere: the owners' cards of the other kinds"
+# (feat/kv-forms: the user, 2026-12-26: 4-bit K / V to try on every model that takes it, in the three modes)
+$overrides["KV_FORM"] = "opt-in (KL-checked: k8v8, k8v4, k4v8, k4v4, with r for rotated rows, in any mode): each " +
+  "model's KL and speed on our cards pick what goes in its modes"
 # (2026-12-10: with ARC_KV_V4R, the last N keys' V also kept as int8 for the decode attention)
 $overrides["KV_V4R_WIN"] = "opt-in (KL-checked: with ARC_KV_V4R, the last N keys' V as int8 for the decode attention; the laptop's V4R KL back to the int8 cache's, tg flat at 8K / 32K): the owners' runs at depth, then a default with ARC_KV_V4R"
 $overrides["QWEN_PS"] = "alias of ARC_ATTN_PLAN's ps keys (a one-line note); retire after a release"

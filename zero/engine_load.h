@@ -36,11 +36,22 @@
       static std::once_flag once;
       std::call_once(once, [&] { note_kernel_dir(dir); });
     }
-    const int rot = kv8r();
+    if (kv_try_env().set && first_for_device("kv_try")) {
+      const gemm::KvTry t = kv_try_env();
+      const char* why = kv_try_refused();
+      if (!why && !opt.attn_int8) why = "--attn-f32 is set";
+      if (why)
+        LOG_WRN("inferzero: ARC_KV_FORM ignored: %s\n", why);
+      else
+        LOG_INF("inferzero: ARC_KV_FORM: the KV cache with K in %d bits and V in %d%s (%zu bytes a position and "
+                "kv head)\n", t.k4 ? 4 : 8, t.v4 ? 4 : 8, t.rot ? ", rotated per head" : "",
+                (size_t)kv_pos_bytes(hp.head_dim));
+    }
+    const int rot = kv_try().set ? 0 : kv8r();
     if (rot && first_for_device("kv8r"))
       LOG_INF("inferzero: the int8 KV cache with %s rotated per head (ARC_KV_V8R=0: off)\n",
               rot == 1 ? "V" : rot == 2 ? "q and K" : "q, K and V");
-    else if (kv8r_env() > 0 && !rot && first_for_device("kv8r_no"))
+    else if (kv8r_env() > 0 && !rot && !kv_try().set && first_for_device("kv8r_no"))
       LOG_WRN("inferzero: ARC_KV_V8R=%d ignored: %s\n", kv8r_env(), kv8r_refused());
     gemm_src_ = read_file(dir + "/gemm.cl");
     ops_.load(dir, KernelParts::kOps);
@@ -904,7 +915,9 @@
   }
   gemm::ModeForm mode_form() const {
     const int m = mode_asked();
-    return gemm::mode_form(mode_kind(), m >= 0 ? m : gemm::mode_default(mode_kind(), fn_qwen4_env()));
+    const gemm::ModeForm f =
+        gemm::mode_form(mode_kind(), m >= 0 ? m : gemm::mode_default(mode_kind(), fn_qwen4_env()));
+    return kv_try().set ? gemm::with_kv_try(mode_kind(), f) : f;
   }
   bool fn_precise() const { return mode_form().two_pass; }
   // (each of precise mode's parts alone, for measuring which one carries the default mode's error (the plan's F1,

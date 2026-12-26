@@ -494,7 +494,8 @@
     // (scores of a few log2 units, so P takes mid-range bytes too: random int8 rows of 256 dims sum to ~1e5, so q scales
     //  of ~1e-5 with k scales of ~5e-2; 10x larger made P nearly 0 or 255 everywhere)
     for (auto& v : qsc) v = 1e-5f * (1 + rnd() % 100);
-    for (auto& v : ksc) v = 1e-3f * (1 + rnd() % 100);
+    const float ksx = kv_k4() ? 16.0f : 1.0f;  // (K in 4 bits: values a sixteenth as large)
+    for (auto& v : ksc) v = 1e-3f * ksx * (1 + rnd() % 100);
     for (auto& v : vsc) v = 1e-3f * (1 + rnd() % 100);
     std::vector<cl_mem> bufs;
     auto mk = [&](const void* p, size_t bytes) { cl_mem m = buf(bytes, p); bufs.push_back(m); return m; };
@@ -687,7 +688,9 @@
         for (auto& v : vq) v = rnd();
         std::vector<float> qsc((size_t)c.M * nh), ksc((size_t)nbc * 16), vsc((size_t)nbc * 16), out((size_t)c.M * nh * hd);
         for (auto& v : qsc) v = 1e-5f * (1 + rnd() % 100);
-        for (auto& v : ksc) v = 1e-3f * (1 + rnd() % 100);
+        // (K in 4 bits: values a sixteenth as large, scales that much larger, so that the scores spread as int8's)
+        const float ksx = kv_k4() ? 16.0f : 1.0f;
+        for (auto& v : ksc) v = 1e-3f * ksx * (1 + rnd() % 100);
         for (auto& v : vsc) v = 1e-3f * (1 + rnd() % 100);
         const cl_mem bq = mk(qi.data(), qi.size() * 4), bqs = mk(qsc.data(), qsc.size() * 4), bk = mk(kq.data(), kq.size() * 4),
                      bks = mk(ksc.data(), ksc.size() * 4), bv = mk(vq.data(), vq.size() * 4), bvs = mk(vsc.data(), vsc.size() * 4);

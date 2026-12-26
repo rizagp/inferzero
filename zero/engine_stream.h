@@ -1759,14 +1759,14 @@
         const size_t kcb = opt.attn_int8 ? (ringb ? ringb : 64) : kvb;
         L.kc = buf(kcb);
         L.vc = buf(kcb);
-        // (ARC_KV_V4R: V in 4 bits, half of K's bytes; zeros are its empty nibbles, read with a zero scale)
-        const size_t vqb = kv_v4r() ? kvi / 4 : kvi / 2;
-        L.kq = buf(kvi / 2);
+        // (K or V in 4 bits, ARC_KV_FORM, ARC_KV_V4R: half its bytes; zeros are empty nibbles, read with a zero scale)
+        const size_t kqb = kv_k4() ? kvi / 4 : kvi / 2, vqb = kv_v4() ? kvi / 4 : kvi / 2;
+        L.kq = buf(kqb);
         L.vq = buf(vqb);
         L.ksc = buf(scb);
         L.vsc = buf(scb);
         for (cl_mem m : {L.kc, L.vc}) fill(m, kcb);
-        fill(L.kq, kvi / 2);
+        fill(L.kq, kqb);
         fill(L.vq, vqb);
         for (cl_mem m : {L.ksc, L.vsc}) fill(m, scb);
         if (kv_v4w()) {  // (ARC_KV_V4R_WIN: the recent keys' int8 V; zeros are empty tags)

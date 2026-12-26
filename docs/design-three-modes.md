@@ -113,6 +113,12 @@ Qwen4 UD-IQ4_XS at 2,048 positions; the speeds are 4K code prompts of 2026-12-24
 | fast | 0.0215, 94.8 % | 0.0278, 95.2 % | A770 | - | 0 |
 | fast, q and K rotated | 0.0228, 93.6 % | - | A770 | - | none: less exact, no faster there |
 
+The cache in 4 bits (`ARC_KV_FORM`; the user, 2026-12-26: to try on the models whose KL has room, in all three modes).
+Bytes a position and kv head at 256 dims and one scale a row: `k8v8` 520, `k8v4` 392, `k4v4` 264; `r` adds nothing. A
+mode keeps its passes and experts and takes this cache instead; where modes 1 and 2 differ in the cache alone (Qwen4,
+Flash Next, NemoChonk) they are then the same form, so one run stands for both. Each model's rows go here as they are
+measured, against `k8v8` and `k8v8r` of the same day; a form enters a mode only inside the mode's limits.
+
 Three dense and MoE models in today's form at 480 and 2,048 positions, prose and code, on a B580 and an A770 (the
 lowest and highest reading; the top token without near-ties):
 
