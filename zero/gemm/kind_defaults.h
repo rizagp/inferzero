@@ -324,7 +324,7 @@ struct KindEntry {
 inline const KindEntry& kind_entry(Kind k) {
   static const KindEntry e[(int)Kind::Count] = {
       {Kind::XeLP, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLP},
-      {Kind::XeLPG, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG, true, 16, false, false, true, 16,
+      {Kind::XeLPG, false, false, 0, 16, 4, 17, 4, 8, 1, 4, 1, false, kAttnXeLPG, true, 16, false, false, true, 16,
        kMoeXeLPG, true, true},
       {Kind::XeLPGPlus, false, false, 0, 16, 1, 17, 4, 8, 1, 4, 1, false, kAttnXeLPGPlus, true, 16, false, false, true,
        16, kMoeXeHPG, true, true, 0, true},

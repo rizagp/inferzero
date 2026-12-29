@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Xe-LPG prompt GEMMs: four column groups per work-group by default** (`zero/gemm/kind_defaults.h`).
+  `ARC_GEMM_CG=1/2` restores smaller groups. Bit-identical; kernel-kit gemm_qkv -12.5 % vs default, fast
+  4k A/B/B/A gemm_qkv -3.9 %, gemm_z -5.0 %, gemm_ssm_out -3.6 %, total profile -1.6 %.
 - **Files that hold chat markup or tool calls come back as they were.** An agent that copied or edited text such as
   `<|im_start|>` wrote an invisible character into it: the server put one there so that a file cannot pose as a chat
   turn, and the model copied it. That protection stays, but the model now reads the text exactly as written. It also

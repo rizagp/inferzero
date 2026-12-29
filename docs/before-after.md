@@ -79,6 +79,9 @@ That property is what every speed change is held to:
 - Tokenization equals `llama-tokenize`; chat templates render exactly like the GGUF's Jinja templates.
 
 ## Changes, newest first
+- **2026-12-29, Xe-LPG prompt GEMM: four column groups per work-group by default** (`zero/gemm/kind_defaults.h`;
+  `ARC_GEMM_CG=1/2` restores smaller). Bit-identical logits; fast 4k A/B/B/A: gemm_qkv -3.9 %, gemm_z -5.0 %,
+  gemm_ssm_out -3.6 %, gemm_o -2.1 %, total profile -1.6 %.
 
 - **2026-12-29, the Arc 140V measured with the cards' forms: prompts +48 to +96 %, generation +1 to +7 %** (CloudLand12,
   [#128](https://github.com/rizagp/inferzero/issues/128#issuecomment-8176831066); nothing changed here). A Core Ultra 7
