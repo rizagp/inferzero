@@ -448,8 +448,9 @@ struct GpuDefaults {
   // one sum a token, not two, since 2026-12-28: 1,031 -> 1,098
   bool h8_sums = false;  // (set in defaults_for)
   // Qwen4's fast mode: the mixers' down projection of prompt chunks in one int8 pass with scales per 32 values
-  // (ARC_HC_W8_ONE, engine_flashnext.h; KL-checked): on Alchemist since 2026-12-25, every XeHPG card with DPAS
-  // since 2026-12-26, Xe-LPG without XMX since 2026-12-27 (set in defaults_for)
+  // (ARC_HC_W8_ONE, engine_flashnext.h; KL-checked): opt-in on every kind for now. It was on Alchemist since
+  // 2026-12-25, the XeHPG / XeLPGPlus cards with DPAS since 2026-12-26 and Xe-LPG without XMX since 2026-12-27;
+  // off again because a short tool-choice request picked the wrong tool with the one pass on an A770 (#344)
   bool hc_w8_one = false;
   int gdn_rows = 8;  // (gdn_state's state rows a sub-group, 8 or 4, ARC_GDN_ROWS; set in defaults_for)
   // ARC_GDN_FAST (bitmask, opt-in, off on every kind): fast SLM-staged forms of gdn_ahead.cl's three kernels (bit 1:
@@ -754,7 +755,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   d.moe_one_t8 = x8 && dpas;
   // (2026-12-25, Qwen4 UD-IQ4_XS fast, a 4,096-token chunk's GPU time 2,351 -> 2,241 ms on an A770, the KL level)
   // (Xe-LPG, on DP4a: a Core Ultra 5 245K's iGPU, 2026-12-26, Qwen4 fast pp4096 433 / 435 -> 441 / 453 tok/s)
-  d.hc_w8_one = (x8 && dpas) || k == Kind::XeLPG;
+  // (off again, opt-in: on two A770s with Qwen4 UD-Q4_K_M fast the one pass answered 5 of 12 tool-choice draws
+  //  right against 12 with two passes (ARC_HC_W8_ONE=0) and 12/12 in Balanced, #344)
+  d.hc_w8_one = false;
   d.moe_lean = e.moe_lean && dpas;
   d.h8_dense = (e.h8_dense || x8) && dpas;
   d.moe_gemm_q8 = dpas ? e.moe_gemm_q8 : 0;

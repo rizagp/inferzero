@@ -270,11 +270,11 @@ $overrides["QSA_FX16"] = "opt-in (16-lane XMX; =2 emulated, the laptop's check; 
 $overrides["QSA_FX16_WG"] = "stays with ARC_QSA_FX16: its work-group (token groups of 8 x q heads), for the owners' sweep"
 # (feat/hc-w8: Flash Next's prompt mixers as two-pass int8 GEMMs; KL-checked, opt-in until measured)
 $overrides["HC_W8"] = "the default on the B-series, Xe3-LPG, Xe-LPG and the 140T since 2026-12-08, Lunar Lake since 2026-12-09, Alchemist since 2026-12-10 (DP4a, KL-checked; a 140V +5.6 % precise pp4096; an A770 +4.7 %, +18.7 % with MOE_Q2_GEMM, #125; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096, a 140T +10.9 % with MOE_Q2_GEMM and vb), =0 off; opt-in elsewhere"
-$overrides["HC_W8_ONE"] = "on for Alchemist since 2026-12-25 (every Alchemist card with DPAS " +
-  "and the Arc 140T / 130T since " +
-  "2026-12-26, Xe-LPG without XMX since 2026-12-27) (KL-checked, not bit for bit: an A770's 4K prompt -4.7 % GPU " +
-  "time, a 245K's iGPU +2 to +4 %, the KL level, #125, #307; " +
-  "docs/before-after.md), off elsewhere"
+$overrides["HC_W8_ONE"] = "opt-in everywhere since 2026-12-29 (was on for Alchemist since 2026-12-25, every " +
+  "Alchemist card with DPAS and the Arc 140T / 130T since 2026-12-26, Xe-LPG without XMX since 2026-12-27; off " +
+  "again because a tool-choice probe on two A770s picked the right tool in 5 of 12 fast-mode requests against 12 " +
+  "of 12 with two passes, #344) (KL-checked, not bit for bit: an A770's 4K prompt -4.7 % GPU time, a 245K's iGPU " +
+  "+2 to +4 %, the KL level, #125, #307; docs/before-after.md), =1 on"
 $overrides["MOE_Q2_GEMM"] = "on for Xe-LPG and the 140T, Alchemist since 2026-12-10 (an A770 +12.6 %, #125), " +
   "the B-series since 2026-12-16 (a B580 +2.8 %, #123), Lunar Lake since 2026-12-20 (a 140V +14.7 %, #128), " +
   "precise pp4096: Qwen4 precise mode's long chunks' gate / up " +

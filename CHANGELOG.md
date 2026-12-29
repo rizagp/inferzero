@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Qwen4's Fast mode picks the right tool again on every GPU.** The mixers' down projection runs in two int8 passes
+  by default again: with one pass, on two A770s, 5 of 12 tool-choice requests picked the right tool, against 12 of 12
+  with two passes and in Balanced mode. A 4K prompt is about 5 % slower without the one pass (2,759 -> 2,609
+  tokens/s); generation is as fast as before. `ARC_HC_W8_ONE=1` turns the one pass back on.
 - **Inkling 2 Mini generates 12 % faster on a Core Ultra 5 245K's iGPU, and up to 0.7 % faster on the A-series and the
   B-series.** Its attention for one token reserves only the shared local memory it uses. After 2,048 tokens: the 245K
   11.6 -> 13.0 tokens/s, a B580 46.3 -> 46.6, an A770 39.8 -> 39.9. The answers are the same. Every GPU uses it.

@@ -81,6 +81,14 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2026-12-29, Qwen4's fast mode back to two int8 passes for the mixers' down projection by default**
+  (`ARC_HC_W8_ONE` off on every kind, `zero/gemm/kind_defaults.h`; #344). On two A770s with Qwen4 UD-Q4_K_M, 12
+  tool-choice requests and a greedy request: with one pass 5 of 12 requests picked the right tool and the greedy
+  request was wrong; with `ARC_HC_W8_ONE=0` 12 of 12 and the greedy request right; Balanced 12 of 12 and the greedy
+  request right. Fast mode, the same host (`ARC_HC_W8_ONE=1` / `0`, A B B A): a 4K prompt 2,751.2 / 2,767.1 against
+  2,621.8 / 2,595.9 tokens/s (-5.4 % with two passes), tg128 66.64 / 66.17 against 66.66 / 66.79, tg512 66.20 /
+  65.14 against 66.29 / 66.29. Balanced and precise logits are bit for bit as before; fast mode's answers return to
+  the two-pass ones. `ARC_HC_W8_ONE=1` opts back in.
 - **2026-12-29, Inkling 2: the one-token attention's local memory sized for its keys** (`ink_attn_dec`,
   `zero/kernels/ops_inkling.cl`; every GPU, no switch). Before: the bias table took 1,025 distances a head, 12.3 KB a
   work-group, whatever the context. After: the distances one chunk of keys has, 768 bytes up to 4,096 keys, so more
