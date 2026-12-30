@@ -1526,6 +1526,9 @@
     cl_mem tab = xc_->xtab[L.il];
     if (!wq) wq = moe_wq_, wh = moe_wh_;
     int NN = G * N, xo = xoff(L, i);
+    // (--prof's bytes, as Engine::decode_w8: raw rows read plus W8 rows and their header written)
+    const uint64_t dec_bytes = (uint64_t)NN * nsb * (raw_padded_sb_bytes(type) + 256 +
+                                                       (is_per32_type(type) && !mins ? 32 : 40));
     if (sl) {
       int sl_ng = sl_rq && nsb <= 4 && N % 32 == 0 && 32 * nsb * sb_b <= 32768 ? 2 : 1;
       // (more of an expert's rows a work-group, so more of them share the tables' copy and the barrier, within 512
@@ -1543,6 +1546,7 @@
       set_args(k, 0, tab, NN, K, tabs_, wq, wh, tab, e0, N, xo);
       if (skip_e) set_args(k, 10, tstart);
       size_t g1 = (size_t)NN * nsb, l1 = (size_t)16 * sl_ng * nsb;
+      launch_bytes(dec_bytes);
       run(nm.c_str(), k, 1, &g1, &l1);
       return;
     }
@@ -1554,6 +1558,7 @@
     set_args(k, 0, tab, NN, K, tabs_, wq, wh, tab, e0, N, xo);
     if (skip_e) set_args(k, 10, tstart);
     size_t gws[2] = {(size_t)NN, (size_t)nsb}, lws[2] = {lx, 1};
+    launch_bytes(dec_bytes);
     run(nm.c_str(), k, 2, gws, lws);
   }
   // layer L's standard experts (hp.moe_std): their types, and their rows on the GPU unless they are streamed
