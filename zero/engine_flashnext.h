@@ -716,19 +716,52 @@
     }
     return a;
   }
-  // those rows into ple_host_ rows r0 .. (asked for in one list first: prefetch_rows, 2026-12-13)
-  void ple_rows(const int* tokens, int T, int p0, int p1, int r0) {
+  // those rows into dst[0 .. T) (asked for in one list first: prefetch_rows, 2026-12-13)
+  void ple_fill_rows(const int* tokens, int T, int p0, int p1, float* dst) {
     const int nh = (hp.ple_ng - 1) * hp.ple_per, dim = hp.ple_dim, E = hp.n_embd;
     const std::vector<const uint8_t*> a = ple_addr(tokens, T, p0, p1);
     plat::prefetch_rows(a, ple_table_->nbytes / ple_table_->dims[1]);
 #pragma omp parallel for if (T > 16)
     for (int t = 0; t < T; ++t)
       for (int h = 0; h < nh; ++h)
-        dequant_row(ple_table_->type, a[(size_t)t * nh + h], dim, &ple_host_[(size_t)(r0 + t) * E + (size_t)h * dim]);
+        dequant_row(ple_table_->type, a[(size_t)t * nh + h], dim, &dst[(size_t)t * E + (size_t)h * dim]);
   }
-  // The rows of the prompt's next T tokens (two tokens of the prompt before them) read in on a thread while the GPU
-  // works on the tokens before: forward's next chunk or segment then finds them in memory
+  void ple_rows(const int* tokens, int T, int p0, int p1, int r0) {
+    if (r0 == 0 && ple_ahead_valid_ && ple_ahead_T_ == T && ple_ahead_p0_ == p0 && ple_ahead_p1_ == p1 &&
+        (int)ple_ahead_ids_.size() == T &&
+        std::equal(ple_ahead_ids_.begin(), ple_ahead_ids_.end(), tokens)) {
+      bool ok = true;
+      if (ple_ahead_.valid()) {
+        try {
+          ple_ahead_.get();
+        } catch (const std::exception& e) {
+          ok = false;
+          zlog::eprintf("inferzero: ARC_PLE_AHEAD worker failed (%s): reading the rows normally\n", e.what());
+        }
+      }
+      ple_ahead_valid_ = false;
+      if (ok) {
+        std::swap(ple_host_, ple_host2_);
+        return;
+      }
+    }
+    if (ple_ahead_valid_) {  // (a different chunk: drop the ahead rows)
+      if (ple_ahead_.valid()) {
+        try { ple_ahead_.get(); } catch (const std::exception&) {}
+      }
+      ple_ahead_valid_ = false;
+    }
+    ple_fill_rows(tokens, T, p0, p1, &ple_host_[(size_t)r0 * hp.n_embd]);
+  }
+  // ARC_PLE_AHEAD=1 (bit for bit): the rows of the prompt's next T tokens (two tokens of the prompt before them)
+  // hashed, read and dequantized on a thread while the GPU works on the tokens before; the next chunk takes them
+  // from ple_host2_ by swapping the two buffers (the same token ids, context, T and p0 / p1), else it waits and
+  // drops them.
   std::future<void> ple_ahead_;
+  std::vector<float> ple_host2_;
+  bool ple_ahead_valid_ = false;
+  std::vector<int> ple_ahead_ids_;
+  int ple_ahead_T_ = 0, ple_ahead_p0_ = 0, ple_ahead_p1_ = 0;
   // ARC_PLE_WARM (2026-12-19, #122): the table read once, in order, into the page cache on a thread after the load.
   // Its rows are 16 random reads a token over the whole table (Qwen4: 11.5 GB, IQ4_NL), so new text reads cold
   // rows from the SSD at every step unless all of it is cached: the laptop's 125H, a token's 16 rows prefetched
@@ -819,12 +852,32 @@
 
  private:
   void ple_read_ahead(const int* tokens, int T) {
+    static const bool ahead_on =
+        getenv("ARC_PLE_AHEAD") ? atoi(getenv("ARC_PLE_AHEAD")) != 0 : gemm_defaults().ple_ahead;
     if (!has_ple() || T <= 0) return;
+    if (!ahead_on || !batch_.empty() || (size_t)T * hp.n_embd > ple_host2_.size()) {
+      ple_ahead_valid_ = false;
+      try {
+        ple_ahead_ = std::async(std::launch::async, [this, tk = std::vector<int>(tokens - 2, tokens + T), T] {
+          plat::prefetch_rows(ple_addr(tk.data() + 2, T, tk[1], tk[0]), ple_table_->nbytes / ple_table_->dims[1]);
+        });
+      } catch (const std::system_error&) {  // (no thread to be had: the rows are read when they are needed)
+      }
+      return;
+    }
+    if (ple_ahead_valid_ && ple_ahead_.valid()) {
+      try { ple_ahead_.get(); } catch (const std::exception&) {}
+    }
+    std::vector<int> tk(tokens - 2, tokens + T);
+    ple_ahead_T_ = T, ple_ahead_p0_ = tk[1], ple_ahead_p1_ = tk[0];
+    ple_ahead_ids_.assign(tokens, tokens + T);
     try {
-      ple_ahead_ = std::async(std::launch::async, [this, tk = std::vector<int>(tokens - 2, tokens + T), T] {
-        plat::prefetch_rows(ple_addr(tk.data() + 2, T, tk[1], tk[0]), ple_table_->nbytes / ple_table_->dims[1]);
+      ple_ahead_ = std::async(std::launch::async, [this, tk, T] {
+        ple_fill_rows(tk.data() + 2, T, tk[1], tk[0], ple_host2_.data());
       });
-    } catch (const std::system_error&) {  // (no thread to be had: the rows are read when they are needed)
+      ple_ahead_valid_ = true;
+    } catch (const std::system_error&) {
+      ple_ahead_valid_ = false;
     }
   }
   // the PLE block on the residual streams (before the layer's first mixer): gates from the key / query match, then

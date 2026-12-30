@@ -3016,6 +3016,12 @@ That property is what every speed change is held to:
   54 ok, 0 not ok, the decoding tile (=1) bit for bit with decode_w8 + the tile. Speed: none (an opt-in form removed);
   memory: none.
 
+- **2026-12-27, Qwen4 prompt: next-chunk PLE rows pre-decoded on a worker, opt-in (`ARC_PLE_AHEAD` on integrated GPUs (`=0` off); `zero/engine_flashnext.h`,
+- Second host buffer: `max_chunk * n_embd * 4` bytes (Qwen4 at chunk 4096: 32 MiB; chunk 8192: 64 MiB), shared system RAM.
+  `zero/engine_alloc.h`).** A double host buffer takes the next chunk's hashed, read and dequantized n-gram rows
+  while the GPU runs the current chunk; the next chunk swaps buffers on exact token/context/T match, else waits and
+  drops. Bit-identical (`f626211b…`, Qwen4 GSQ-RCO + ngram 16k prompt). A/B/B/A: `PLE rows` host time 1.99 / 1.47 ->
+  **1.10 / 1.06 s** (-35 %); prompt wall was clock-bound (37.0 / 31.7 vs 36.6 / 35.4 s).
 - **2026-12-21, Muse Glimmer on every weight type, checked with a tiny synthetic model** (`tools/make_tiny_glimmer.cpp`,
   `tools/tiny_gguf.h`; `tools/ref_glimmer.h` REF_ATTQ; `zero/gemm_check.h` the attention's shapes). No engine change:
   the check of every GGUF type the engine reads (CONTRIBUTING.md 3.2) without the 16 GB model. The tiny model has the
