@@ -3380,6 +3380,13 @@ That property is what every speed change is held to:
   54 ok, 0 not ok, the decoding tile (=1) bit for bit with decode_w8 + the tile. Speed: none (an opt-in form removed);
   memory: none.
 
+- **2026-12-29, precise Qwen4 `moe_rg` down projection: column-grouped work-groups, opt-in (`ARC_MOE_RG_NG`)**.
+  `moe_rg` staged the IQ codebook/aux tables in local memory per work-group. Gate/up (`N=512, K=2048`) had 32x256
+  work-groups with 8 superblocks each; down (`N=2048, K=512`) had 128x256 work-groups with only 2 superblocks, so
+  codebook staging and barriers dominated (1.44 TOPS / 10 GB/s vs gate 4.32 TOPS). `RG_NG` has each 16-lane work-group
+  loop over `RG_NG` column groups after one table stage; host grid is `N / RG_NG`. Qwen4 GSQ precise, 4k prompt
+  (`--ctx 8192 --chunk 4096`, `--prof`, A/B/B/A, bit-identical `9227332d…`): `moe_down` 3946/4387 -> 3327 ms
+  (IQ3_S down 2402/2672 -> 2124 ms), total profiled GPU 18.2/19.6 -> 17.2 s at `RG_NG=8/16`; default 8 on integrated 16-lane GPUs (`ARC_MOE_RG_NG=1` restores one); 8-lane builds stay 1.
 - **2026-12-21, Muse Glimmer on every weight type, checked with a tiny synthetic model** (`tools/make_tiny_glimmer.cpp`,
   `tools/tiny_gguf.h`; `tools/ref_glimmer.h` REF_ATTQ; `zero/gemm_check.h` the attention's shapes). No engine change:
   the check of every GGUF type the engine reads (CONTRIBUTING.md 3.2) without the 16 GB model. The tiny model has the

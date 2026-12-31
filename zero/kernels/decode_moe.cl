@@ -1171,7 +1171,12 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
   barrier(CLK_LOCAL_MEM_FENCE);
 #endif
 #endif
-  const int lane = get_sub_group_local_id(), gc = get_group_id(0), nsb = K / 256, t_end = tstart[ne];
+  const int lane = get_sub_group_local_id(), nsb = K / 256, t_end = tstart[ne];
+#ifndef RG_NG
+#define RG_NG 1
+#endif
+  for (int gi = 0; gi < RG_NG; ++gi) {
+  const int gc = get_group_id(0) * RG_NG + gi;
   for (int t = tstart[0] + gy; t < t_end; t += ngy) {
     const int e = tiles[1 + 3 * t], r0 = tiles[2 + 3 * t], nr = tiles[3 + 3 * t];
 #if RG_TK == 1
@@ -1404,6 +1409,7 @@ __kernel void moe_rg(__global const uchar* raw, int N, int K, __global const uin
       intel_sub_group_block_write(cp, as_uint(v));
     }
     }  // (h0)
+  }
   }
 }
 #endif  // RG_SG8

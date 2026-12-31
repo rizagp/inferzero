@@ -344,6 +344,7 @@ ARC_MOE_RG_GRF	the experts	yes	kind	the default (128, the DP4a form) on Lunar La
 ARC_MOE_RG_KQ	the experts	yes	kind	the default on Xe-LPG, Alchemist, the B-series and Xe3-LPG since 2026-12-08, Lunar Lake and the 140T since 2026-12-09 (KL-checked; a 140T +57 %, the laptop +23 %, a B390 +66 %, a 140V +90 % precise pp4096), =0 off; opt-in elsewhere until measured
 ARC_MOE_RG_MAX	the experts	yes	kind	catalog + tuner
 ARC_MOE_RG_MIN	the experts	yes	kind,test	catalog + tuner
+ARC_MOE_RG_NG	the experts	yes	docs	decide in Phase 1
 ARC_MOE_RG_NY	the experts	yes	docs	catalog + tuner
 ARC_MOE_RG_TH	the experts	yes	kind	by kind (=8 halves, =16 whole though it spills; bit for bit): whole on Xe-LPG, Alchemist
 ARC_MOE_RG_TM	the experts	yes	kind	opt-in (=32 / =64; 16-lane XMX, bit for bit, 0 scratch messages with ocloc 26.40): the B60 / B70 / B580 / B390 to measure, then the default where it wins

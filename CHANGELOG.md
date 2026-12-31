@@ -1257,6 +1257,13 @@
   5 % there with one conversation (#121); their gain of 3-7 % with 4-8 conversations at once stays only with
   `ARC_XHOST=2` set by hand.
   `ARC_XHOST=0` turns it off; iGPUs have no RAM tier and are unchanged.
+- **Precise-mode Qwen4 MoE down projection: multiple column groups per work-group, opt-in** (`ARC_MOE_RG_NG=8/16`,
+  `zero/kernels/decode_moe.cl` `moe_rg`, `zero/gemm/strategies/expert.h`). `moe_rg` staged the IQ codebook in local
+  memory once per work-group; the down projection's `N = 2048`, `K = 512` form has 4x the column groups and 1/4 the
+  K work of gate/up, so staging/barrier dominated. One work-group now covers `RG_NG` column groups around one staged
+  table; bit-identical logits (`9227332d…`, A/B/B/A) and `moe_down` IQ3_S 2402/2672 -> 2124 ms at `RG_NG=8/16`,
+  total profiled GPU time ~18.9 -> ~17.2 s. Default 8 on integrated 16-lane GPUs; 8-lane builds keep `RG_NG=1`; `ARC_MOE_RG_NG=1`
+  restores one.
 - **Muse Glimmer is checked on every weight type.** `tools/make_tiny_glimmer` writes a small Glimmer with the real
   file's layout and random weights, of any GGUF type or the real file's mix; it shares its encoders and writer with
   `make_tiny_inkling2` (`tools/tiny_gguf.h`). KL against the f32 reference on 26 types: 0.0006-0.0044 (the real mix
