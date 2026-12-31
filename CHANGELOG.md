@@ -1300,6 +1300,11 @@
   5 % there with one conversation (#121); their gain of 3-7 % with 4-8 conversations at once stays only with
   `ARC_XHOST=2` set by hand.
   `ARC_XHOST=0` turns it off; iGPUs have no RAM tier and are unchanged.
+- **Qwen4 / Flash Next prompt: `hc_upmix` with 16 sub-groups a work-group on Xe-LPG.** The HC mixers' up projection
+  and gated mean now run 16 sub-groups (256 threads, 256 tokens) a work-group so their columns' weights share L1
+  across more tokens, with `ARC_HC_UPMIX_WGY` to override. Bit-identical logits (`2d9e043d…` UD, `7cc304b7…` GSQ-RCO
+  + ngram). Qwen4 35B A3B 4k prompt fast A B B A: `hc_upmix` 648 / 634 -> 479 / 469 ms (share 7.1-7.2 -> 5.7-6.1 %,
+  4.24-4.34 -> 5.74-5.87 TOPS), GPU kernel total 8.79-9.12 -> 7.80-8.23 s; GSQ-RCO + ngram 591 / 536 -> 490 / 515 ms.
 - **Muse Glimmer is checked on every weight type.** `tools/make_tiny_glimmer` writes a small Glimmer with the real
   file's layout and random weights, of any GGUF type or the real file's mix; it shares its encoders and writer with
   `make_tiny_inkling2` (`tools/tiny_gguf.h`). KL against the f32 reference on 26 types: 0.0006-0.0044 (the real mix

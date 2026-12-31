@@ -303,6 +303,8 @@ $overrides["HC_UP_RT"] = ("opt-in everywhere (bit for bit): a verification pass'
 $overrides["HC_RINV"] = ("the default since 2026-12-07 with HC_UPN (bit for bit; Xe-LPG, a B580 and a " +
   "B390 faster); =0 off")
 # (feat/b60-hc: the mixers' shape as constants and the attention combine inside the FFN mixer, opt-in until a B60 measures)
+$overrides["HC_UPMIX_WGY"] = ("16 on Xe-LPG (bit for bit: hc_upmix 648/634 -> 479/469 ms); 4 elsewhere; " +
+  "does not change the 8-lane XMX or 2D-read forms (they keep 8 sub-groups)")
 $overrides["HC_UPMIX"] = "the default on Xe-LPG, the 140T, Alchemist and the B-series since 2026-12-15, on Xe3-LPG " +
   "since 2026-12-16, Lunar Lake since 2026-12-22 (a 130V +9 % fast, #128) " +
   "(bit for bit; the laptop +6.8 % fast pp4096, with ARC_HC_CNORM a B390 +25 %, " +

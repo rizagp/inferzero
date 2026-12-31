@@ -6,6 +6,20 @@
 // form's first use.
 // ARC_HC_UPMIX=1 / 0, else the kind's default (gemm::GpuDefaults::hc_upmix); =8 / 16 / 32: on, with so many tokens a
 // sub-group (else gemm::GpuDefaults::hc_upmix_tm when > 0).
+// the work-group's sub-groups along y (16 tokens each, sharing their columns' weights in L1): ARC_HC_UPMIX_WGY=1 / 2 /
+// 4 / 8 / 16, else the kind's (gemm::GpuDefaults::hc_upmix_wgy): 16 on Xe-LPG (256 work-items a work-group (16 sub-groups of 16 lanes), 256 tokens;
+// bit for bit: Qwen4 4k prompt hc_upmix 648 / 634 -> 479 / 469 ms), 4 elsewhere
+int hc_upmix_wgy() const {
+  static const int e = [] {
+    const char* s = getenv("ARC_HC_UPMIX_WGY");
+    if (!s) return -1;
+    const int v = atoi(s);
+    if (v == 1 || v == 2 || v == 4 || v == 8 || v == 16) return v;
+    zlog::eprintf("inferzero: ARC_HC_UPMIX_WGY=%s not supported (1, 2, 4, 8 or 16): the kind's default\n", s);
+    return -1;
+  }();
+  return e > 0 ? e : gemm_defaults().hc_upmix_wgy;
+}
 static int hc_upmix_env() {
   static const int e = [] {
     const char* s = getenv("ARC_HC_UPMIX");
@@ -120,8 +134,9 @@ void hc_upmix(cl_kernel k, const GpuWeight& up, const HcUpmixPlan& p, int Mp, cl
   set_args(k, 0, wq, wh, a0, s0, a1, s1, p.res ? x_ : hc_xn_, e, hc, hco_);
   if (p.res) set_args(k, 10, nw, rinv);
   const int rows = Mp / p.tm;
+  const int wgy_max = p.xmx8 || p.rows2d ? 8 : hc_upmix_wgy();
   int wgy = 1;
-  while (wgy < (p.xmx8 || p.rows2d ? 8 : 4) && rows % (wgy * 2) == 0) wgy *= 2;
+  while (wgy < wgy_max && rows % (wgy * 2) == 0) wgy *= 2;
   size_t gws[2] = {(size_t)E, (size_t)rows}, lws[2] = {(size_t)(p.xmx8 ? 8 : 16), (size_t)wgy};
   const uint64_t act = 2ull * Mp * (256 + 4) + 4ull * Mp * W + 4ull * Mp * E;
   // (the activation-bytes budget counts the planned products: Q8_0 rows' up was one, hc_gemm_q8s never was)

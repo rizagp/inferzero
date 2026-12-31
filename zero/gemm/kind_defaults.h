@@ -653,6 +653,8 @@ struct GpuDefaults {
   bool h8_rows = true;        // the int8 and float rows written where nothing reads them too, as ARC_H8_ROWS=1
   // hc_upmix's activation rows in 2D block reads on 16-lane XMX (-DHX_2D, ARC_HC_UPMIX_2D; set in defaults_for)
   bool hc_upmix_2d = false;
+  // hc_upmix's sub-groups along y (ARC_HC_UPMIX_WGY; set in defaults_for): 16 on Xe-LPG, 4 elsewhere
+  int hc_upmix_wgy = 4;
   // a prompt chunk's hc_down, both int8 passes in one launch (hc_x.cl hc_down2, ARC_HC_DOWN2; set in defaults_for)
   bool hc_down2 = false;
   // one token's expert gate / up with its superblock loop unrolled (decode_moe.cl -DMOE_NSB, ARC_MOE_T1_AHEAD; set
@@ -1029,6 +1031,8 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  prompts: an A770 Qwen4 fast +1.2-2.1 % and Tiel-Coder +3.4 % (#125), a B70 +2.6-4.4 % (#304), a B580 +1.5 %
   //  (#302); level where the one-scale experts leave it nothing to do)
   if (x8 || x16) d.w8_fast = 3;
+  // (2026-12-27, bit for bit: hc_upmix's work-group 4 -> 16 sub-groups along y on Xe-LPG)
+  d.hc_upmix_wgy = k == Kind::XeLPG ? 16 : 4;
   // (2026-12-19, bit for bit: hc_down's two passes in one launch. A B70's 4K prompt ran hc_down as 160 launches of
   //  0.22 ms, 35 % of its bandwidth and 23 % of XMX (#122). Off on every other kind until measured; the 140T measured
   //  it slower: hc_down 10.0 -> 6.0 GB/s, +32 % time on its DP4a (pengsolaris, #127, 2026-12-19).

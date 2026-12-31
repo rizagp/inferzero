@@ -3477,6 +3477,13 @@ That property is what every speed change is held to:
   54 ok, 0 not ok, the decoding tile (=1) bit for bit with decode_w8 + the tile. Speed: none (an opt-in form removed);
   memory: none.
 
+- **2026-12-27, Qwen4 / Flash Next prompt: `hc_upmix` with 16 sub-groups a work-group (`ARC_HC_UPMIX_WGY`; default
+  on Xe-LPG; `zero/gemm/strategies/mixer.h`, `zero/gemm/kind_defaults.h`).** 256 threads / 256 tokens a work-group
+  instead of 4 sub-groups / 64 tokens, sharing the columns' weights in L1 across more tokens; bit for bit. Qwen4 35B
+  A3B UD-IQ3_XXS 4k prompt fast Q8/Q8, A B B A, `--prof`: `hc_upmix` 648.3 / 633.8 -> **478.6 / 468.5 ms** (-26 %;
+  4.24-4.34 -> 5.74-5.87 TOPS), share 7.1-7.2 -> 5.7-6.1 %, GPU total 9121 / 8794 -> **7805 / 8228 ms**, prompt
+  391 / 383 -> 447 / 428 tok/s; GSQ-RCO + ngram 591.0 / 535.5 -> **490.3 / 515.2 ms**. Logits bit-identical on both
+  (`2d9e043d…`, `7cc304b7…`).
 - **2026-12-21, Muse Glimmer on every weight type, checked with a tiny synthetic model** (`tools/make_tiny_glimmer.cpp`,
   `tools/tiny_gguf.h`; `tools/ref_glimmer.h` REF_ATTQ; `zero/gemm_check.h` the attention's shapes). No engine change:
   the check of every GGUF type the engine reads (CONTRIBUTING.md 3.2) without the 16 GB model. The tiny model has the
