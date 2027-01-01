@@ -2,20 +2,20 @@
 // instead of hc_mix's int8 form; from inferzero-140V (NOTICE), changed. A part of class Engine (zero/engine.h),
 // included inside the class body, not a header of its own.
 //
-// At load every layer's down (Q8_0) and up (the file's Q6_K, or Q8_0) rows are laid 16 side by side (hx_turn); no other kernel
-// reads such rows, so hx_turn decides once, after the XMX check and once every kernel has built, and a pass of any
-// length takes the kernels here afterwards. The output's mixer and the MTP block's keep hc_mix.
+// At load every layer's down (Q8_0) and up (the file's Q6_K, or Q8_0) rows are laid 16 side by side (hx_turn); no
+// other kernel reads such rows, so hx_turn decides once, after the XMX check and once every kernel has built, and a
+// pass of any length takes the kernels here afterwards. The output's mixer and the MTP block's keep hc_mix.
 //
 // A prompt chunk (over 8 rows): from its first layer to its last the residual streams lie in x_ (or the chunk's view of
 // it) as halves in tiles of 16 tokens, in the buffer's first half; the streams' 1 / rms follow in its second half.
 // Whoever reads the streams as floats comes after hx_leave (the n-gram block, the end of the layers). hc_gate_, which
 // the int8 form fills with gates, holds the small arrays between these kernels.
 //
-// Without turned rows (hx_small_ false): prompt chunks only. hc_stage.cl stages a chunk's rows from the ones as loaded,
-// in any form of zero/hc_rows.h, and a pass of 1 - 8 rows runs as without ARC_HC_XM. So on 8 lanes (hx8_: Alchemist,
-// the Arc 140T / 130T; hc_xm8.cl) always, and on 16 for Flash Next and for the files whose rows are not Q8_0 (down) and
-// Q6_K or Q8_0 (up), and in the modes of two passes (Balanced, Precise), where the block's input keeps what its int8 values
-// miss (-DQ2_AQ) and, for a layer with float products of it, its floats (-DHX_FLT, hx_floats).
+// Without turned rows (hx_small_ false): prompt chunks only. hc_stage.cl stages a chunk's rows from the ones as
+// loaded, in any form of zero/hc_rows.h, and a pass of 1 - 8 rows runs as without ARC_HC_XM. So on 8 lanes (hx8_:
+// Alchemist, the Arc 140T / 130T; hc_xm8.cl) always, and on 16 for Flash Next and for the files whose rows are not
+// Q8_0 (down) and Q6_K or Q8_0 (up), and in the modes of two passes (Balanced, Precise), where the block's input keeps
+// what its int8 values miss (-DQ2_AQ) and, for a layer with float products of it, its floats (-DHX_FLT, hx_floats).
 
   bool hx_turned_ = false;             // the layers' mixers run here
   bool hx_small_ = false;              // ... passes of 1 - 8 rows too: the rows are turned, for no other kernel
@@ -143,7 +143,8 @@
       set_args(k, 0, down.raw, L.hc_norm[b], hx_w_[b][0]);
       size_t gws[2] = {(size_t)hx_n(), (size_t)hp.hce() / 256}, lws[2] = {hx_ln(), 1};
       run("hc_stage", k, 2, gws, lws);
-      cl_kernel u = hx_small_ ? hx_kernel("hx_stage_up", std::string("-DHX_STAGET") + hx_upd()) : hx_stage_kernel("hx_stage_up", up);
+      cl_kernel u = hx_small_ ? hx_kernel("hx_stage_up", std::string("-DHX_STAGET") + hx_upd())
+                              : hx_stage_kernel("hx_stage_up", up);
       set_args(u, 0, up.raw, hx_w_[b][1]);
       size_t g1 = hp.hce(), l1 = hx_ln();
       run("hc_stage", u, 1, &g1, &l1);

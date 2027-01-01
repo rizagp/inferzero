@@ -395,8 +395,8 @@ __kernel void hx_quant(__global const ushort* mixed, __global char* aq, __global
 // ==== A pass of 1 - 8 rows (TR): generation, a check of drafts. The projections' rows lie 16 side by side (dword x of
 // the group's row r at x * 16 + r; zero/gemm/strategies/mixer_xm.h turns them at load): down Q8_0 (68 dwords for 256
 // values: 8 half scales, the values), up the file's Q6_K (54: low nibbles, upper pairs of bits, 16 int8 scales, d) or,
-// -DHX_UPQ8, Q8_0 as down's. The streams stay floats. Two launches a mixer, three from five rows on; the block output's step into the streams is in
-// the first two
+// -DHX_UPQ8, Q8_0 as down's. The streams stay floats. Two launches a mixer, three from five rows on; the block
+// output's step into the streams is in the first two
 // (slices of SL values, 256 or 512, that the down projection's sums are made in: KS, KC a stream. A thread has 16 rows
 //  of one, so the shorter ones are for a GPU with threads for all of them)
 #ifndef SL
