@@ -103,7 +103,7 @@ static const GgufTensor* at(Mat& m) {
 static Form same(const hcrows::Src& src, int N, int K) {
   for (bool q8 : {false, true}) {
     const Form a = hcrows::form(src, N, K, q8), b = before(src, N, K, q8);
-    if (a == b) continue;
+    if (a == b || (a == Form::Q8F && b == Form::F32)) continue;  // (Q8F since 2027-01-01: f32 before)
     printf("FAIL %s [%d][%d] q8 %d: form %d, before %d\n", src[0]->name.c_str(), N, K, q8, (int)a, (int)b);
     ++fails;
   }
@@ -114,7 +114,7 @@ static void file(const char* path) {
   const GgufFile f(path);
   auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
   double t_new = 0, t_old = 0;
-  int n[5] = {}, all = 0;
+  int n[hcrows::kForms] = {}, all = 0;
   for (const GgufTensor& t : f.tensors) {
     if (t.name.find("hc_") == std::string::npos || t.dims.size() != 2 || t.dims[1] < 2) continue;
     const int K = (int)t.dims[0], N = (int)t.dims[1];
@@ -154,7 +154,33 @@ static void forms() {
   Mat nar = make(GGML_Q8_0, N, 320);
   CHECK(same({at(q8), at(inj)}, 176, K) == Form::Q8);
   CHECK(same({at(q8), nullptr}, 160, K) == Form::Q8);
-  CHECK(same({at(q8), at(inj5)}, 176, K) == Form::F32);
+  CHECK(same({at(q8), at(inj5)}, 176, K) == Form::Q8F);
+  CHECK(same({at(nar), at(inj5)}, 176, K) == Form::F32);  // (rows narrower than the matrix: f32 as before)
+  // the Q8F bytes: the size, and every value back bit for bit as the kernels read it (q8f_at)
+  {
+    Mat injf = make(GGML_F32, 4, K);
+    const hcrows::Src s{at(q8), at(injf)};
+    CHECK(same(s, 176, K) == Form::Q8F);
+    const std::vector<uint8_t> b = hcrows::q8f_pack(s, 176, K);
+    CHECK(b.size() == hcrows::q8f_bytes(176, K));
+    std::vector<float> want((size_t)176 * K, 0.0f);
+    dequant_row(GGML_Q8_0, q8.b.data(), N * K, want.data());
+    memcpy(&want[(size_t)N * K], injf.b.data(), injf.b.size());
+    bool ok = true;
+    for (int n = 0; n < 176; ++n)
+      for (int k = 0; k < K; ++k) {
+        float v = 0.0f;
+        if (n >= N) memcpy(&v, &b[(size_t)N * (K / 256) * 272 + ((size_t)(n - N) * K + k) * 4], 4);
+        else {
+          const uint8_t* p = &b[((size_t)n * (K / 256) + k / 256) * 272];
+          uint16_t h;
+          memcpy(&h, p + k % 256 / 32 * 2, 2);
+          v = fp16_to_f32(h) * (float)(int8_t)p[16 + k % 256];
+        }
+        ok = ok && v == want[(size_t)n * K + k];
+      }
+    CHECK(ok);
+  }
   CHECK(same({at(bf), at(injb)}, 176, K) == Form::BF16);
   CHECK(same({at(bf), at(inj)}, 176, K) == Form::F32);
   CHECK(same({at(q6), nullptr}, 160, K) == Form::F32);  // (as before: Q8S for a matrix of one tensor only)
@@ -196,12 +222,13 @@ static void forms() {
   }
   CHECK(eq);
   // the Arc 140T / 130T (f32 rows refused): what loads requantized, and which route a prompt chunk's mixer takes
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < hcrows::kForms; ++i) {
     const Form f = (Form)i;
     for (int m = 0; m < 4; ++m) {
       const bool exact = m & 1, can = m & 2;
       CHECK(!hcrows::requantized(f, false, exact, can));  // (the other kinds: never)
-      CHECK(hcrows::requantized(f, true, exact, can) == (f == Form::F32 || (f == Form::Q4S && !(exact && can))));
+      CHECK(hcrows::requantized(f, true, exact, can) ==
+            (f == Form::F32 || f == Form::Q8F || (f == Form::Q4S && !(exact && can))));
     }
   }
   for (int on = 0; on < 2; ++on) {

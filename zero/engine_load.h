@@ -1098,14 +1098,15 @@
   // type). hc_gemm_f32 multiplies each value as d x q, the f32 form's products (prompt logits unchanged); hc_down1 /
   // hc_up1 sum a lane's 16 q x x and then multiply by d, another rounding (decode KL 0.0039 -> 0.0013, precise mode,
   // all of it rounding order: docs/before-after.md 2026-12-07). Qwen4 had them as
-  // f32, ~8.5 MB a mixer, 81 a token: 33-35 % of its generation's GPU time on the laptop. Else f32 as before.
-  // ARC_HC_Q8EXACT=0: f32 as before.
+  // f32, ~8.5 MB a mixer, 81 a token: 33-35 % of its generation's GPU time on the laptop. A down projection of Q8_0
+  // rows with f32 inject rows (Unsloth's Flash Next files) as both, hcrows::Form::Q8F (2027-01-01: 13.8 -> 4.1 MB),
+  // with the f32 rows' products in their order, so the same bits. Else f32 as before. ARC_HC_Q8EXACT=0: f32 as before.
   // Q6_K rows (Qwen4's up projections) as -DHC_Q8S (ops_flashnext.cl): each 16 values' scale d x sc as f32, the values
   // q - 32 as int8; s x q is the file's value exactly, checked value by value (zero/hc_rows.h). Its kernels
   // take each product as (s x q) x x, the f32 rows' sums bit for bit at 320 bytes a superblock against 1,024
   // (2026-12-07; ARC_HC_Q8EXACT=0: f32 as before)
   // (a whole matrix falls back to f32 if one value does not come back: the load's log line says how many did)
-  int hc_rows_n_[6] = {};  // (the mixer matrices loaded as Q8_0 / Q8S / BF16 / f32 / Q4S / Q8_0 not exact)
+  int hc_rows_n_[hcrows::kForms + 1] = {};  // (the mixer matrices loaded in each Form; the last: as Q8_0, not exact)
   int ple_file_n_ = 0;  // (precise mode's PLE matrices loaded as the file's weights, not f32 rows: load_exact)
   // (the Arc 140T / 130T: no f32 mixer rows at all, hc_q8exact below. A matrix neither Q8 form holds exactly, such as
   //  Qwen4 UD files' Q5_K MTP block (blk.40.hc_*, nextn.hc_head_*: 6 matrices), loads as Q8_0 requantized there: with
@@ -1166,6 +1167,16 @@
     static const int env = getenv("ARC_HC_Q6S") ? (atoi(getenv("ARC_HC_Q6S")) != 0 ? 1 : 0) : -1;
     return env >= 0 ? env == 1 : gemm_defaults().hc_q6s;
   }
+  // (hcrows::Form::Q8F: the file's Q8_0 rows, then the last 16 in f32)
+  GpuWeight hc_q8f_weight(const hcrows::Src& src, int N, int K) {
+    GpuWeight w;
+    w.type = kHcQ8F, w.N = N, w.K = K;
+    w.raw = buf(hcrows::q8f_bytes(N, K) + kRawSlack, nullptr);
+    if (!w.raw) return w;  // (a load on paper)
+    const std::vector<uint8_t> rows = hcrows::q8f_pack(src, N, K);
+    CL_CHECK(clEnqueueWriteBuffer(cl_.queue, w.raw, CL_TRUE, 0, rows.size(), rows.data(), 0, nullptr, nullptr));
+    return w;
+  }
   // (int8_ok: hcrows::requantized)
   GpuWeight hc_mixer_weight(const hcrows::Src& src, int N, int K, bool int8_ok = false) {
     const auto values = [&] { return hc_rows_f32(src, N, K); };
@@ -1179,8 +1190,9 @@
     // (the 140T: requantized, above; Q4S too there, whose prompt rows hc_gemm_f32 would take, the form that lost it,
     //  unless ARC_HC_EXACT=1 and the int8 GEMMs can take them all: hc_w8_ok)
     const bool requant = q8ok && hcrows::requantized(form, hc_f32_rows_refused(), hc_exact_env(), int8_ok);
-    ++hc_rows_n_[requant ? 5 : (int)form];
+    ++hc_rows_n_[requant ? hcrows::kForms : (int)form];
     if (requant || form == hcrows::Form::Q8) return q8_weight();
+    if (form == hcrows::Form::Q8F) return hc_q8f_weight(src, N, K);
     const bool q4 = form == hcrows::Form::Q4S;
     if (form != hcrows::Form::Q8S && !q4) return hc_exact_weight(values, N, K, form == hcrows::Form::BF16);
     GpuWeight w;
@@ -1199,6 +1211,7 @@
   static std::string hc_weight_defs(const GpuWeight& w) { return hc_wdefs((int)w.type); }
   static std::string hc_wdefs(int type) {
     return type == GGML_F32    ? " -DHC_F32"
+           : type == (int)kHcQ8F ? " -DHC_F32 -DHC_Q8F"
            : type == GGML_BF16 ? " -DHC_BF16"
            : type == (int)kHcQ8S ? " -DHC_Q8S"
            : type == (int)kHcQ6S ? " -DHC_Q6S"

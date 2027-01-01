@@ -11,7 +11,19 @@
 // -DTM: tokens a sub-group, a multiple of 8. -DBF_EMU: DPAS emulated on the vector units (tests, any GPU).
 // grid (LN x ceil(N / LN), ceil(T / TM)). K a multiple of 16.
 
-#ifdef W_F32
+#ifdef HC_Q8F
+// -DHC_Q8F (Flash Next's down projection in Unsloth's files): an f32 form (HC_F32 / W_F32) whose rows are Q8_0, 272
+// bytes a superblock (8 f16 scales, one per 32 values, then the int8 values in order), but the last 16, which are f32:
+// 16 values of row n of N from value k on, as the floats the f32 rows would hold, so every sum is theirs bit for bit
+inline float16 q8f_at(__global const uchar* w, int N, int K, int n, int k) {
+  const size_t rb = (size_t)(K / 256) * 272;
+  if (n >= N - 16) return vload16(0, (__global const float*)(w + (size_t)(N - 16) * rb) + (size_t)(n - N + 16) * K + k);
+  __global const uchar* p = w + (size_t)n * rb + k / 256 * 272;
+  return vload_half(k % 256 / 32, (__global const half*)p) * convert_float16(as_char16(vload4(0,
+      (__global const uint*)(p + 16 + k % 256))));
+}
+#define FW_T uchar
+#elif defined(W_F32)
 #define FW_T float
 #else
 #define FW_T ushort
@@ -70,7 +82,9 @@ __attribute__((intel_reqd_sub_group_size(LN)))
 __kernel void gemm_f32_x(__global const float* restrict x, int ldx, int K, __global const FW_T* restrict w, int N,
                          int T, __global float* restrict out, int ldo) {
   const int lane = get_sub_group_local_id(), n = (int)get_global_id(0), t0 = (int)get_global_id(1) * TM;
+#ifndef HC_Q8F
   __global const FW_T* wr = w + (size_t)min(n, N - 1) * K;
+#endif
   float8 acc[TM / 8];
 #pragma unroll
   for (int i = 0; i < TM / 8; ++i) acc[i] = (float8)(0.0f);
@@ -79,7 +93,11 @@ __kernel void gemm_f32_x(__global const float* restrict x, int ldx, int K, __glo
     int bh[8];
 #ifdef W_F32
     int bl[8];
+#ifdef HC_Q8F
+    const float16 wv = q8f_at(w, N, K, min(n, N - 1), k);
+#else
     const float16 wv = vload16(0, wr + k);
+#endif
     const float wa[16] = {wv.s0, wv.s1, wv.s2, wv.s3, wv.s4, wv.s5, wv.s6, wv.s7,
                           wv.s8, wv.s9, wv.sa, wv.sb, wv.sc, wv.sd, wv.se, wv.sf};
 #pragma unroll

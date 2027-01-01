@@ -169,7 +169,7 @@ struct F32In {
   int ld_in = 0, K = 0;  // their stride and length (gemv_bf16: ld_in == K)
   int lo_in = 0;         // hc_gemm_f32: the input's first hc_lr columns as silu(in / hc_n)
   cl_mem w = nullptr;    // the rows
-  int wtype = 0;         // their GGML type: F32 or BF16 (hc_gemm_f32: another type is its default form)
+  int wtype = 0;         // their GGML type: F32, BF16 or the engine's kHcQ8F (hc_gemm_f32: another is its default form)
   int N = 0;             // the rows of w
   cl_mem C = nullptr;    // the output and its row stride
   int ldc = 0;

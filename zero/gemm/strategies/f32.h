@@ -34,7 +34,8 @@ gemm::Plan plan_f32(const gemm::F32In& a) {
   p.route = gemm::Route::F32;
   p.shape = gemm::shape_of(a.T);
   gemm::F32Params& f = p.f32;
-  if (a.T > 8 && !a.lo_in && a.K % 16 == 0 && (a.wtype == GGML_F32 || a.wtype == GGML_BF16) && f32x_ok()) {
+  if (a.T > 8 && !a.lo_in && a.K % 16 == 0 && (a.wtype == GGML_F32 || a.wtype == GGML_BF16 || a.wtype == (int)kHcQ8F) &&
+      f32x_ok()) {
     f.form = 2, f.lanes = f32x_lanes(), f.tm = f32x_tm();
     p.why = "gemm_f32_x";
   } else if (a.T >= a.tiles_from) {
@@ -120,12 +121,17 @@ void mm_f32_x(const char* name, const gemm::F32In& a, const gemm::F32Params& f) 
   const bool emu = f32x_mode() >= 2;
   cl_kernel k = kernel("f32x", std::string(emu ? "-cl-intel-256-GRF-per-thread -DBF_EMU " : "") + "-DLN=" +
                                    std::to_string(f.lanes) + " -DTM=" + std::to_string(f.tm) +
-                                   (a.wtype == GGML_F32 ? " -DW_F32" : ""), "gemm_f32_x");
+                                   (a.wtype == GGML_F32         ? " -DW_F32"
+                                    : a.wtype == (int)kHcQ8F ? " -DW_F32 -DHC_Q8F"
+                                                             : ""),
+                       "gemm_f32_x");
   int ldx = a.ld_in, K = a.K, N = a.N, T = a.T, ldo = a.ldc;
   set_args(k, 0, a.in, ldx, K, a.w, N, T, a.C, ldo);
   size_t g[2] = {(size_t)(N + f.lanes - 1) / f.lanes * f.lanes, (size_t)(T + f.tm - 1) / f.tm};
   size_t l[2] = {(size_t)f.lanes, 1};
-  launch_flops((uint64_t)N * K * (a.wtype == GGML_F32 ? 4 : 2) + (uint64_t)T * (K + N) * 4, 2ull * T * N * K, true);
+  const uint64_t wb = a.wtype == (int)kHcQ8F ? (uint64_t)hcrows::q8f_bytes(N, K)
+                                             : (uint64_t)N * K * (a.wtype == GGML_F32 ? 4 : 2);
+  launch_flops(wb + (uint64_t)T * (K + N) * 4, 2ull * T * N * K, true);
   run(name, k, 2, g, l);
 }
 // gemm_f32_x may run here: wanted, and its first-use check against gemv_bf16 passed (once a device)
