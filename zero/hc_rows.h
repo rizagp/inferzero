@@ -12,9 +12,12 @@
 namespace hcrows {
 // Q8: Q8_0 rows that hold the values exactly. Q8S: Q6_K's own steps with its scales as f32 (320 bytes a superblock),
 // exact too. Q4S: Q4_K's own 4-bit steps with its scales and mins as f32 (192 bytes a superblock), exact as well
-// (2026-12-22, #125: a UD-IQ2_XXS file's up projections are Q4_K; f32 rows before). (The numbers index
-// Engine::hc_rows_n_)
-enum class Form { Q8 = 0, Q8S = 1, BF16 = 2, F32 = 3, Q4S = 4 };
+// (2026-12-22, #125: a UD-IQ2_XXS file's up projections are Q4_K; f32 rows before). Q8F: a down
+// projection whose low-rank rows are the file's Q8_0 blocks and whose last 16 rows (the inject logits' and the padding)
+// are f32, exact: Unsloth's Flash Next files, whose inject rows are F32 (f32 in full before, 3.4 times the bytes).
+// (The numbers index Engine::hc_rows_n_)
+enum class Form { Q8 = 0, Q8S = 1, BF16 = 2, F32 = 3, Q4S = 4, Q8F = 5 };
+constexpr int kForms = 6;
 // Q6S: a Q8S matrix's values in 224 bytes a superblock (ARC_HC_Q6S; the choice between the two is the GPU kind's, not
 // the values': Form says Q8S for both)
 constexpr int kQ8sBytes = 320, kQ4sBytes = 192, kQ6sBytes = 224;
@@ -139,6 +142,28 @@ inline bool own_q8_blocks(const Src& src, int N, int K) {
   }
   return n <= N;
 }
+// Q8F's bytes: N - 16 rows of Q8_0 (272 bytes for 256 values), then 16 of f32
+inline size_t q8f_bytes(int N, int K) { return (size_t)(N - 16) * (K / 256) * 272 + (size_t)16 * K * 4; }
+inline bool q8f_rows(const Src& src, int N, int K) {
+  return src.size() == 2 && src[0] && src[1] && src[0]->type == GGML_Q8_0 && src[0]->dims[0] == (uint64_t)K &&
+         src[0]->dims[1] == (uint64_t)(N - 16) && src[1]->dims[0] == (uint64_t)K && src[1]->dims[1] <= 16 &&
+         K % 256 == 0 && N % 16 == 0 && (size_t)src[0]->nbytes == (size_t)(N - 16) * (K / 32) * 34;
+}
+inline std::vector<uint8_t> q8f_pack(const Src& src, int N, int K) {
+  std::vector<uint8_t> rows(q8f_bytes(N, K), 0);
+  const int64_t nsb = (int64_t)(N - 16) * (K / 256);
+#pragma omp parallel for
+  for (int64_t s = 0; s < nsb; ++s)  // (a superblock's 8 scales, then its values in order)
+    for (int b = 0; b < 8; ++b) {
+      const uint8_t* p = src[0]->data + (size_t)(s * 8 + b) * 34;
+      memcpy(&rows[(size_t)s * 272 + 2 * b], p, 2);
+      memcpy(&rows[(size_t)s * 272 + 16 + 32 * b], p + 2, 32);
+    }
+  std::vector<float> f((size_t)src[1]->nelements());
+  dequant_row(src[1]->type, src[1]->data, (int)f.size(), f.data());
+  memcpy(&rows[(size_t)nsb * 272], f.data(), f.size() * 4);
+  return rows;
+}
 // the form of the matrix [N][K] made of src's rows, each padded with zeros to K, zero rows below them. q8: the exact
 // Q8 forms are allowed (ARC_HC_Q8EXACT)
 inline Form form(const Src& src, int N, int K, bool q8) {
@@ -157,6 +182,7 @@ inline Form form(const Src& src, int N, int K, bool q8) {
              return memcmp(p.data(), r.data(), p.size() * sizeof(float)) == 0;
            }));
   if (back) return Form::Q8;
+  if (q8f_rows(src, N, K)) return Form::Q8F;
   // (Q8S / Q4S: a matrix of one tensor, whole superblocks a row, no padding)
   const GgufTensor* t = src.size() == 1 ? src[0] : nullptr;
   if (!t || (t->type != GGML_Q6_K && t->type != GGML_Q4_K) || t->dims[0] != (uint64_t)K || K % 256 ||
@@ -165,10 +191,11 @@ inline Form form(const Src& src, int N, int K, bool q8) {
   return t->type == GGML_Q4_K ? Form::Q4S : Form::Q8S;
 }
 // The Arc 140T / 130T, whose f32 mixer rows are refused (#127: hc_gemm_f32 lost the GPU on them): whether a matrix of
-// this form loads as Q8_0 requantized there. f32 rows always; Q4_K's own steps too, unless exact (ARC_HC_EXACT=1) and
-// int8_ok: every prompt chunk's product with them can be one of the int8 GEMMs (int8_route), so none needs hc_gemm_f32
+// this form loads as Q8_0 requantized there. f32 rows always, Q8F's too; Q4_K's own steps, unless exact
+// (ARC_HC_EXACT=1) and int8_ok: every prompt chunk's product with them can be one of the int8 GEMMs (int8_route), so
+// none needs hc_gemm_f32
 inline bool requantized(Form f, bool refused, bool exact, bool int8_ok) {
-  return refused && (f == Form::F32 || (f == Form::Q4S && !(exact && int8_ok)));
+  return refused && (f == Form::F32 || f == Form::Q8F || (f == Form::Q4S && !(exact && int8_ok)));
 }
 // A prompt chunk's mixer on the int8 GEMMs (Engine::hc_w8_ok), not hc_gemm_f32: possible: its rows' types and sizes
 // allow it; on: ARC_HC_W8's choice or the kind's; q4s_refused: Q4_K's own steps on the 140T / 130T, which take the

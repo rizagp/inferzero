@@ -996,8 +996,9 @@ static bool precise_model(const std::string& model, int opt_precise = -1) {  // 
 static std::string hc_rows_tag(const std::string& model) {
   if (model_facts(model).arch != "qwen4exp") return std::string();
   // (and the Q8_0-exact rows, 2026-12-07: Qwen4's mixers 0.5 GiB smaller than the f32 of before; "8" when on, "8f"
-  //  since a Q8_0 file's own blocks are used, 2026-12-11: 1 GiB less on the GSQ-RCO files)
-  return std::string(Engine::hc_bf16_env() ? "|hcb" : "|hcq") + (Engine::hc_q8exact_env() ? "8f" : "") +
+  //  since a Q8_0 file's own blocks are used, 2026-12-11: 1 GiB less on the GSQ-RCO files;
+  //  "8g" since Q8_0 rows with float inject rows stay Q8_0, 2027-01-01: 0.9 GiB less on Unsloth's Flash Next)
+  return std::string(Engine::hc_bf16_env() ? "|hcb" : "|hcq") + (Engine::hc_q8exact_env() ? "8g" : "") +
          (Engine::hc_exact_env() ? "x" : "");
 }
 // (precise mode with the int8 KV cache, Qwen4's default since 2026-12-22, Flash Next's since 2026-12-27

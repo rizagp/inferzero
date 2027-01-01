@@ -245,7 +245,7 @@
       //  the norm and the activations, -DHC_WAHEAD; the fixed shape, Q8 / Q8S weights)
       static const int wa_env = getenv("ARC_HC_DOWN_AHEAD") ? (atoi(getenv("ARC_HC_DOWN_AHEAD")) != 0 ? 1 : 0) : -1;
       const bool wahead = (wa_env >= 0 ? wa_env == 1 : gemm_defaults().hc_down_ahead) && !shp.empty() &&
-                          down.type != GGML_F32 && down.type != GGML_BF16 && down.type != kHcQ6S;
+                          down.type != GGML_F32 && down.type != GGML_BF16 && down.type != kHcQ6S && down.type != kHcQ8F;
       // (ARC_HC_UPN, 2026-12-07: hc_up1 with every stream's row loaded before the reductions, -DHC_UPN; bit for bit.
       //  Single tokens only: with 8 rows and Q8S its HC x 8 sums spill on mtl / dg2-g10 (60 scratch messages, ocloc
       //  26.24); the verification passes keep the other form, the same sums. On by default since 2026-12-07 with
