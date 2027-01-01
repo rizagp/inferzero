@@ -1107,7 +1107,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       leave_out_ = opt.no_weights && !opt.dry;  // (the model's own matrices only: engine_load.h upload_padded)
       load_weights();
       leave_out_ = false;
-      hx_turn();  // (ARC_HC_XM: the mixers' rows 16 side by side, strategies/mixer_xm.h)
+      hx_turn();  // (ARC_HC_XM: the mixers' rows side by side, strategies/mixer_xm.h)
       if (!opt.dry && std::any_of(std::begin(hc_rows_n_), std::end(hc_rows_n_), [](int n) { return n != 0; }))
         LOG_INF("inferzero: HC mixer matrices: %d as Q8_0, %d as Q8_0 with 16 rows in f32, %d as %s, %d as Q4_K's "
                 "steps, %d as BF16, %d as f32 (the exact forms by default; ARC_HC_Q8EXACT=0 would load f32)\n",

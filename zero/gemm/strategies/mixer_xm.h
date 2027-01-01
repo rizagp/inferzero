@@ -13,8 +13,9 @@
 //
 // Without turned rows (hx_small_ false): prompt chunks only. hc_stage.cl stages a chunk's rows from the ones as
 // loaded, in any form of zero/hc_rows.h, and a pass of 1 - 8 rows runs as without ARC_HC_XM. So on 8 lanes (hx8_:
-// Alchemist, the Arc 140T / 130T; hc_xm8.cl) always, and on 16 for Flash Next and for the files whose rows are not
-// Q8_0 (down) and Q6_K or Q8_0 (up).
+// Alchemist, the Arc 140T / 130T; hc_xm8.cl) unless ARC_HC_XM has 4 added, and on 16 for Flash Next and for the files
+// whose rows are not Q8_0 (down) and Q6_K or Q8_0 (up). With the 4 the rows are turned on 8 lanes too, 8 side by side,
+// and hc_xm8.cl has the small passes: two launches for any number of rows, each a work-group of 8-row threads a core.
 //
 // In the modes of two passes (Balanced, Precise) the block's input keeps what its int8 values miss too (-DQ2_AQ), a
 // chunk's made from the 16-bit values, a small pass's from the floats; and a chunk's stands in hco_ as floats for a
@@ -53,6 +54,7 @@
   // The values of a slice of the down projection's sums (-DSL), a thread for 16 of its rows: 256 where the GPU has the
   // threads for all of those at once (128 registers: one row to four), else 512
   int hx1_slice(int T) const {
+    if (hx8_) return 256;
     const size_t items = (size_t)(hx_n() / 16) * (hp.hce() / 256);
     return T <= 4 && xm_groups() * 64 >= items ? 256 : 512;
   }
@@ -60,6 +62,7 @@
   // of its own does (hx1_quant). A group's threads are all four streams' of those outputs, and there are as many groups
   // as the cores hold one each, in powers of two: 16 of 128 on 20 cores, 8 of 256 on 8
   int hx1_qend(int T) const {
+    if (hx8_) return 64;  // (32 threads of 8 rows, 32 groups)
     if (T > 4) return 0;
     int n = 256;
     while (n > 64 && (size_t)hp.n_embd / n * 2 <= xm_groups()) n /= 2;
@@ -67,6 +70,7 @@
   }
   std::string hx_passes() const { return q2mm_ ? q2_defs_ : std::string(); }  // (the block's input: its int8 passes)
   std::string hx1_qdefs(int T) const {
+    if (hx8_) return hx_passes();
     const int n = hx1_qend(T);
     return n ? " -DHX_QEND=" + std::to_string(n) + hx_passes() : "";
   }
@@ -199,13 +203,17 @@
     h8_pre_live_ = false, h8_last_K_ = -1;
   }
 
+  // (whether a small pass's kernels take the larger register file: with 128 they spill from these rows on)
+  bool hx1_big(int T) const { return T > (hx8_ ? 2 : 4); }
+
   // ---- a pass of 1 - 8 rows: the mixer in front of block b, with the block output before it still to add (hx_pend_)
   void hx1_mix(Layer& L, int b, int T, int Mp) {
     const size_t KS = hp.hce() / 256, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64, G = 8 * 4 * 4;
     cl_mem p = hx1_b_, sq = from(hx1_b_, P), gw = from(hx1_b_, P + S), mp = from(hx1_b_, P + S + (G + 63) / 64 * 64);
-    const bool big = T > 4;
+    const bool big = hx1_big(T);
     const size_t l = big ? 512 : 1024;
     size_t g1 = xm_groups() * l, l1 = l;
+    if (hx8_) l1 = (size_t)hx_n(), g1 = KS * l1;  // (a work-group a slice: a thread for 8 of the rows)
     int add = hx_pend_ ? 1 : 0;
     float eps = hp.eps;
     {
@@ -271,16 +279,17 @@
     if (&L == &layers_.back()) hx_leave(T);
   }
 
-  // ---- at load: the projections' rows 16 side by side
+  // ---- at load: the projections' rows 16 side by side, 8 on 8 lanes
   // (rb: a row's bytes, a multiple of 4)
   void hx_turn_rows(uint32_t* o, const uint8_t* in, size_t rb, int rows) const {
     const size_t nd = rb / 4;
+    const int n = (int)hx_ln();
 #pragma omp parallel for
-    for (int g = 0; g < rows / 16; ++g)
-      for (int r = 0; r < 16; ++r) {
-        const uint32_t* p = (const uint32_t*)(in + (size_t)(g * 16 + r) * rb);
-        uint32_t* q = o + (size_t)g * nd * 16 + r;
-        for (size_t x = 0; x < nd; ++x) q[x * 16] = p[x];
+    for (int g = 0; g < rows / n; ++g)
+      for (int r = 0; r < n; ++r) {
+        const uint32_t* p = (const uint32_t*)(in + (size_t)(g * n + r) * rb);
+        uint32_t* q = o + (size_t)g * nd * n + r;
+        for (size_t x = 0; x < nd; ++x) q[x * n] = p[x];
       }
   }
   const GgufTensor* hx_up_file(const Layer& L, int b) const {
@@ -303,7 +312,8 @@
     return (form(d.type) || d.type == kHcQ8F) && d.raw && !d.host && d.N == hx_n() && d.K == hp.hce() &&
            form(u.type) && u.raw && !u.host && u.N == hp.hce() && u.K == hc_lr_pad();
   }
-  // (ARC_HC_XM=2, 8 lanes: work-groups of up to 64 threads, a core each, not 32)
+  // (ARC_HC_XM on 8 lanes: 1, or 2 for a chunk's work-groups of up to 64 threads, a core each, not 32; 4 added: the
+  //  small passes too)
   void hx_turn() {
     const char* e = getenv("ARC_HC_XM");
     const bool x8 = cl_.sg8, asked = e && *e;
@@ -320,7 +330,8 @@
     else if (max_chunk % 64) why = "it needs prompt chunks of a multiple of 64 tokens";
     else if (!act32_for(false)) why = "it needs input scales a block of 32";
     const bool qwen4 = hp.qwen4 && hp.n_embd == 2048 && hp.hc_lr == 256, two = fn_precise() || q2mm_;
-    bool turn = !x8 && qwen4, plain = true, floats = false;
+    const int xm = e ? atoi(e) : 0;
+    bool turn = (!x8 || (xm > 0 && (xm & 4))) && qwen4, plain = true, floats = false;
     const bool q8 = !layers_.empty() && layers_.front().hc_up[0].type == GGML_Q8_0;
     for (const Layer& L : layers_) {
       if (why) break;
@@ -339,7 +350,7 @@
     hx_upq8_ = turn && q8;
     const size_t nd = (size_t)hx_n() * (hp.hce() / 256) * 272, nu = (size_t)hp.hce() * hx_up_row(), W = hp.hce();
     const size_t KS = W / 256, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64;
-    hx8_ = x8, hx_small_ = turn, hx8_th_ = e && atoi(e) == 2 ? 64 : 32;
+    hx8_ = x8, hx_small_ = turn, hx8_th_ = xm > 0 && (xm & 2) ? 64 : 32;
     const bool was = zrt::oom_throws;
     zrt::oom_throws = true;    // (no room: the int8 mixers, not the end of the load)
     std::vector<cl_mem> made;  // (the staged rows' four, the small passes', each layer's two up projections)
@@ -360,9 +371,9 @@
           throw std::runtime_error("hc_stage.cl spills");
       }
       for (int T = 1; T <= 8 && turn; ++T)
-        need("hx1_down", "-DHX1_DOWN" + hx1_defs(T), T > 4),
-            need("hx1_up", "-DHX1_UP" + hx1_defs(T) + hx1_qdefs(T) + hx_upd(), T > 4);
-      if (turn) need("hx1_quant", "-DHX1_QUANT" + hx_passes(), false);
+        need("hx1_down", "-DHX1_DOWN" + hx1_defs(T), hx1_big(T)),
+            need("hx1_up", "-DHX1_UP" + hx1_defs(T) + hx1_qdefs(T) + hx_upd(), hx1_big(T));
+      if (turn && !x8) need("hx1_quant", "-DHX1_QUANT" + hx_passes(), false);
       const auto room = [&](size_t n) { made.push_back(buf(n)); };
       for (int b = 0; b < 2; ++b) room((size_t)hx_n() * W * 2 + 4096), room(W * hp.hc_lr * 2 + 4096);
       if (turn) room(P + S + 8 * 4 * 4 + 8 * W * 4 + 192);

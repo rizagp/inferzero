@@ -6,7 +6,7 @@
 //    threads (down: WR x LR / 32), 32 WR tokens, shares what it reads through local memory. With up to 32 threads two
 //    groups run on a core of 64, whose 64 KB hold both;
 //  - the rows are staged from the ones as loaded, in any form (hc_stage.cl), which a pass of 1 - 8 rows goes on
-//    reading as before: nothing is turned at load.
+//    reading as before; or, with the small passes' kernels at the end of this file, from rows turned at load.
 // -DSPLIT: the split DPAS: two neighbours (the same tokens, other outputs) hold half the inputs' rows each.
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 #pragma OPENCL EXTENSION cl_intel_subgroups : enable
@@ -351,6 +351,282 @@ __kernel void hx_quant(__global const uint* mixed, __global char* aq, __global f
       absum[p * (size_t)Q2_AB + (size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
       if (lane < 4) asc[p * (size_t)Q2_SC + (size_t)(c / 32 + lane) * M + m] = ((const float*)&s)[lane];
     }
+  }
+}
+#endif
+
+// ==== A pass of 1 - 8 rows (TR): generation, a check of drafts, as in hc_xm.cl but for 8 lanes. The projections' rows
+// lie 8 side by side (dword x of the group's row r at x * 8 + r; zero/gemm/strategies/mixer_xm.h turns them at load):
+// down Q8_0 (68 dwords for 256 values: 8 half scales, the values), up the file's Q6_K (54: low nibbles, upper pairs of
+// bits, 16 int8 scales, d) or, -DHX_UPQ8, Q8_0. Two launches a mixer, each a work-group a core of the A770 (32), whose
+// threads have 8 rows each: every thread asks for all its rows at once, before the inputs the group shares are made.
+#if defined(HX1_DOWN) || defined(HX1_UP) || defined(HX_STAGET)
+#define KS (HC * E / 256)  // (slices of 256 values the down projection's sums are made in, KC a stream)
+#define KC (E / 256)
+#define NG8 (LR / 8 + 2)   // (the down projection's groups of 8 rows: the low-rank ones, the inject logits, zeros)
+#define DNR (LR + 16)
+inline float h2f(uint v) { return convert_float(as_half((ushort)v)); }
+inline uint h2(half v) { return upsample(as_ushort(v), as_ushort(v)); }
+// Four int8 (or, less 32, uint8) values of 8 rows times s (each row's, twice), as two pairs of halves: 1536 + b by its
+// bits, less OFF. Written out: the compiler takes about three times as many instructions for convert_half4(v) * s
+#define PAIRS(o, r, s, BT, OFF) __asm__("{\n.decl RB v_type=G type=" BT " num_elts=32 alias=<%1,0>\n" \
+  ".decl P0 v_type=G type=hf num_elts=32 alias=<%0,0>\n.decl U0 v_type=G type=w num_elts=32 alias=<%0,0>\n" \
+  ".decl SC v_type=G type=hf num_elts=16 alias=<%2,0>\n" \
+  "add (M1_NM, 16) U0(0,0)<1> RB(0,0)<4;2,1> 0x6600:w\nadd (M1_NM, 16) U0(1,0)<1> RB(0,2)<4;2,1> 0x6600:w\n" \
+  "add (M1_NM, 16) P0(0,0)<1> P0(0,0)<1;1,0> " OFF ":hf\nadd (M1_NM, 16) P0(1,0)<1> P0(1,0)<1;1,0> " OFF ":hf\n" \
+  "mul (M1_NM, 16) P0(0,0)<1> P0(0,0)<1;1,0> SC(0,0)<1;1,0>\n" \
+  "mul (M1_NM, 16) P0(1,0)<1> P0(1,0)<1;1,0> SC(0,0)<1;1,0>\n}\n" : "=rw"(o) : "rw"(r), "rw"(s));
+inline uint2 pairs_s(uint v, uint s) { uint2 o; PAIRS(o, v, s, "b", "0xE600") return o; }
+inline uint2 pairs_u(uint v, uint s) { uint2 o; PAIRS(o, v, s, "ub", "0xE620") return o; }
+// (16 values of a Q6_K row, a quarter of a half of the block, from its words of nibbles and of upper bits)
+inline uint q6(uint lo, uint hi, int u) {
+  return ((lo >> (u >= 2 ? 4 : 0)) & 0x0F0F0F0Fu) | ((hi >> (2 * u)) & 0x03030303u) << 4;
+}
+#endif
+
+#if defined(HX1_DOWN) || defined(HX1_UP)
+#ifndef TR
+#define TR 1
+#endif
+// (the DPAS takes 1, 2, 4 or 8 rows: zeros for the others)
+#if TR == 1
+#define TM 1
+typedef int ain_t;
+typedef float acc_t;
+#elif TR == 2
+#define TM 2
+typedef int2 ain_t;
+typedef float2 acc_t;
+#elif TR <= 4
+#define TM 4
+typedef int4 ain_t;
+typedef float4 acc_t;
+#else
+#define TM 8
+typedef int8 ain_t;
+typedef float8 acc_t;
+#endif
+#define MULR(acc, a, w) acc = intel_sub_group_f16_f16_matrix_mad_k16(a, as_int8(w), acc)
+// (1 / rms of row t's stream c from its slices' squares)
+inline float hx_ri(__global const float* sq, int t, int c, float eps) {
+  const float8 v = vload8(0, sq + t * KS + c * KC);
+  const float4 u = v.lo + v.hi;
+  return rsqrt((u.x + u.y + u.z + u.w) / E + eps);
+}
+#endif
+
+#ifdef HX1_DOWN
+// p [t][NG8][KS][8]: the sums over each slice, a group of rows' together; sq [t][KS]: the streams' squares over it;
+// gw [t][HC]: the weights of the block's output in the streams (2 sigmoid(inject / HC), 0 with add 0), kept for
+// hx1_up. A work-group is a slice, its threads the groups of rows. grid (KS * NG8 * 8), local (NG8 * 8)
+SG8
+__kernel void hx1_down(__global const float* x, __global const float* out, __global const float* inj,
+    __global const float* nw, __global const uint* w, __global float* p, __global float* sq, __global float* gw,
+    int add) {
+  __local ushort la[TR * 256];
+  __local float ls[TR * 32];
+  const int s = get_group_id(0), g = get_sub_group_id(), c = s / KC, k0 = s * 256 + g * 8, lane =
+      get_sub_group_local_id();
+  __global const uint* wp = w + ((size_t)g * KS + s) * 68 * 8;
+  const uint4 sc = intel_sub_group_block_read4(wp);
+  uint8 r[8];
+  UNROLL for (int b = 0; b < 8; ++b) r[b] = RD8(wp + 32 + b * 64);
+  if (g < 32) {
+    const float nwv = as_float(intel_sub_group_block_read((__global const uint*)nw + k0));
+    UNROLL for (int t = 0; t < TR; ++t) {
+      float v = as_float(intel_sub_group_block_read((__global const uint*)x + (size_t)t * HC * E + k0));
+      if (add) v += 2.0f / (1.0f + exp(-inj[t * DNR + LR + c] * (1.0f / HC))) *
+                    as_float(intel_sub_group_block_read((__global const uint*)out + (size_t)t * E + k0 % E));
+      intel_sub_group_block_write_us(la + t * 256 + g * 8, as_ushort(convert_half(v * nwv)));
+      const float ss = sub_group_reduce_add(v * v);
+      if (lane == 0) ls[t * 32 + g] = ss;
+    }
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (g == 0) UNROLL for (int t = 0; t < TR; ++t) {
+    const float4 v = as_float4(intel_sub_group_block_read4((__local const uint*)ls + t * 32));
+    const float ss = sub_group_reduce_add(v.x + v.y + v.z + v.w);
+    if (lane == 0) {
+      sq[t * KS + s] = ss;
+      if (s % KC == 0) gw[t * HC + c] = add ? 2.0f / (1.0f + exp(-inj[t * DNR + LR + c] * (1.0f / HC))) : 0.0f;
+    }
+  }
+  acc_t acc = 0;
+  uint8 a[TR];
+  UNROLL for (int q = 0; q < 16; ++q) {  // (16 values; a scale for 32)
+    if (q % 8 == 0) UNROLL for (int t = 0; t < TR; ++t) a[t] = RDL8((__local const uint*)la + t * 128 + q * 8);
+    const uint sw = ((uint*)&sc)[q / 4];
+    const uint sv = h2(as_half((ushort)(q / 2 & 1 ? sw >> 16 : sw)));
+    const uint4 v = q & 1 ? r[q / 2].hi : r[q / 2].lo;
+    ain_t an = 0;
+    UNROLL for (int t = 0; t < TR; ++t) ((int*)&an)[t] = as_int(((uint*)&a[t])[q % 8]);
+    MULR(acc, an, ((uint8)(pairs_s(v.x, sv), pairs_s(v.y, sv), pairs_s(v.z, sv), pairs_s(v.w, sv))));
+  }
+  UNROLL for (int t = 0; t < TR; ++t)
+    intel_sub_group_block_write((__global uint*)p + (((size_t)t * NG8 + g) * KS + s) * 8, as_uint(((float*)&acc)[t]));
+}
+#endif
+
+#ifdef HX1_UP
+// Adds the block's output to the streams, x, and makes the next block's input: the sum of the normed, gated streams as
+// floats (mixed) and as int8, a scale every 32 values (aq, asc, absum, with -DQ2_AQ's second pass; rows T .. M - 1 are
+// left as they are); lo's inject logits into inj for the next step. A work-group has 64 outputs of all four streams,
+// its threads 8 of one's. grid (HC * E), local (64 * HC)
+#ifdef Q2_AQ
+#define QPS 2
+#else
+#define QPS 1
+#define Q2_AQ 0
+#define Q2_SC 0
+#define Q2_AB 0
+#endif
+// a group of 8 low-rank values of row t (or the inject logits'): the streams' sums, each by its 1 / rms
+inline float hx_low(__global const float* p, __global const float* sq, int t, int n, float eps) {
+  float v = 0;
+  UNROLL for (int c = 0; c < HC; ++c) {
+    const float8 d = as_float8(RD8(p + (((size_t)t * NG8 + n) * KS + c * KC) * 8));
+    const float4 u = d.lo + d.hi;
+    v += hx_ri(sq, t, c, eps) * (u.x + u.y + u.z + u.w);
+  }
+  return v;
+}
+SG8
+__kernel void hx1_up(__global float* x, __global const float* out, __global float* inj, __global const float* nw,
+    __global const uint* w, __global const float* p, __global const float* sq, __global const float* gw,
+    __global float* mp, float eps, int add, __global float* mixed, __global uchar* aq, __global float* asc,
+    __global ushort* absum, int M) {
+  __local ushort la[TR * LR];
+  __local float ms[TR * HC * 64];
+  const int sg = get_sub_group_id(), nsg = get_num_sub_groups(), lane = get_sub_group_local_id(), gi = get_group_id(0);
+  const int c = sg / 8, e = gi * 64 + sg % 8 * 8;
+#ifdef HX_UPQ8
+  __global const uint* wp = w + (size_t)(c * E + e) * 68;
+  const uint4 sc = intel_sub_group_block_read4(wp);
+  uint8 r[8];
+  UNROLL for (int b = 0; b < 8; ++b) r[b] = RD8(wp + 32 + b * 64);
+#else
+  __global const uint* wp = w + (size_t)(c * E + e) * 54;
+  uint8 lo[4], hi[2];
+  UNROLL for (int b = 0; b < 4; ++b) lo[b] = RD8(wp + b * 64);
+  UNROLL for (int b = 0; b < 2; ++b) hi[b] = RD8(wp + 256 + b * 64);
+  const uint4 sd = intel_sub_group_block_read4(wp + 384);
+  const float d = h2f(intel_sub_group_block_read(wp + 416));
+#endif
+  const float nwv = as_float(intel_sub_group_block_read((__global const uint*)nw + c * E + e)) * (1.0f / HC);
+  float xv[TR];
+  UNROLL for (int t = 0; t < TR; ++t) {
+    __global uint* xp = (__global uint*)x + ((size_t)t * HC + c) * E + e;
+    xv[t] = as_float(intel_sub_group_block_read(xp));
+    if (add) {
+      xv[t] += gw[t * HC + c] * as_float(intel_sub_group_block_read((__global const uint*)out + (size_t)t * E + e));
+      intel_sub_group_block_write(xp, as_uint(xv[t]));
+    }
+  }
+  for (int i = sg; i < TR * (LR / 8); i += nsg) {
+    const int t = i / (LR / 8), n = i % (LR / 8);
+    const float v = hx_low(p, sq, t, n, eps) * (1.0f / HC);
+    intel_sub_group_block_write_us(la + t * LR + n * 8, as_ushort(convert_half(v / (1.0f + exp(-v)))));
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  acc_t acc = 0;
+  uint8 a[TR];
+  UNROLL for (int q = 0; q < LR / 16; ++q) {  // (16 values)
+    if (q % 8 == 0) UNROLL for (int t = 0; t < TR; ++t) a[t] = RDL8((__local const uint*)la + t * (LR / 2) + q * 8);
+    ain_t an = 0;
+    UNROLL for (int t = 0; t < TR; ++t) ((int*)&an)[t] = as_int(((uint*)&a[t])[q % 8]);
+#ifdef HX_UPQ8
+    const uint sw = ((uint*)&sc)[q / 4];
+    const uint sv = h2(as_half((ushort)(q / 2 & 1 ? sw >> 16 : sw)));
+    const uint4 v = q & 1 ? r[q / 2].hi : r[q / 2].lo;
+    MULR(acc, an, ((uint8)(pairs_s(v.x, sv), pairs_s(v.y, sv), pairs_s(v.z, sv), pairs_s(v.w, sv))));
+#else
+    const int n = q / 8, u = q % 8 / 2;  // (quarter u of a half n of the block)
+    const uint4 L = q & 1 ? lo[n * 2 + (u & 1)].hi : lo[n * 2 + (u & 1)].lo, H = q & 1 ? hi[n].hi : hi[n].lo;
+    const uint sv = h2(convert_half(d * convert_float((char)(((uint*)&sd)[q / 4] >> (8 * (q % 4))))));
+    MULR(acc, an, ((uint8)(pairs_u(q6(L.x, H.x, u), sv), pairs_u(q6(L.y, H.y, u), sv), pairs_u(q6(L.z, H.z, u), sv),
+        pairs_u(q6(L.w, H.w, u), sv))));
+#endif
+  }
+  UNROLL for (int t = 0; t < TR; ++t)
+    intel_sub_group_block_write((__local uint*)ms + (t * HC + c) * 64 + sg % 8 * 8,
+        as_uint(xv[t] * hx_ri(sq, t, c, eps) * nwv / (1.0f + exp(-((float*)&acc)[t]))));
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (sg < TR * 2) {  // (32 values of a row)
+    const int t = sg / 2, b = sg % 2, e0 = gi * 64 + b * 32;
+    float4 v = 0;
+    UNROLL for (int i = 0; i < HC; ++i)
+      v += as_float4(intel_sub_group_block_read4((__local const uint*)ms + (t * HC + i) * 64 + b * 32));
+    intel_sub_group_block_write4((__global uint*)mixed + (size_t)t * E + e0, as_uint4(v));
+    UNROLL for (int j = 0; j < QPS; ++j) {
+      const float4 f = fabs(v);
+      const float m = sub_group_reduce_max(fmax(fmax(f.x, f.y), fmax(f.z, f.w))), k = m > 0.0f ? 127.0f / m : 0.0f;
+      const int4 o = convert_int4_rte(v * k);
+      const int s0 = sub_group_reduce_add(o.x + o.y), s1 = sub_group_reduce_add(o.z + o.w);
+      intel_sub_group_block_write_uc4(aq + j * (size_t)Q2_AQ + (size_t)t * E + e0, convert_uchar4(o & 255));
+      if (lane == 0) {
+        __global ushort* ab = absum + j * (size_t)Q2_AB + (size_t)(e0 / 16) * M + t;
+        ab[0] = (ushort)(short)s0, ab[M] = (ushort)(short)s1;
+        asc[j * (size_t)Q2_SC + (size_t)(e0 / 32) * M + t] = m * (1.0f / 127.0f);
+      }
+      v -= convert_float4(o) * (m * (1.0f / 127.0f));
+    }
+  } else if (gi == 0 && sg >= 32 - TR) {  // (a thread without them: the inject logits)
+    const int t = sg - (32 - TR);
+    const float v = hx_low(p, sq, t, LR / 8, eps);
+    if (lane < HC) inj[t * DNR + LR + lane] = v;
+  }
+}
+#endif
+
+#ifdef HX_STAGET
+// The turned rows as pairs of halves for a chunk's products: hc_stage.cl's values and places bit for bit. down: times
+// the norm's weights nw [HC][E], grid (LR + 16, HC * E / 256); up: grid (HC * E). local (8, 1)
+#define ST8(SCALE, V, NW) { \
+    uint8 o; \
+    UNROLL for (int i = 0; i < 4; ++i) { \
+      const float4 f = (SCALE) * (V) * (NW); \
+      ((uint2*)&o)[i] = as_uint2(convert_half4(f)); \
+    } \
+    WR8(at, o); \
+  }
+SG8
+__kernel void hx_stage_down(__global const uint* w, __global const float* nw, __global uint* o8) {
+  const int g = get_group_id(0), s = get_group_id(1);
+  __global const uint* wp = w + ((size_t)g * KS + s) * 68 * 8;
+  const uint4 sc = intel_sub_group_block_read4(wp);
+  LOOP for (int q = 0; q < 16; ++q) {
+    const uint sw = ((const uint*)&sc)[q / 4];
+    const float sv = h2f(q / 2 & 1 ? sw >> 16 : sw);
+    const uint4 r = intel_sub_group_block_read4(wp + 32 + q * 32);
+    __global uint* at = o8 + (((size_t)s * 16 + q) * 2 * NGR + g) * 64;
+    ST8(sv, convert_float4(as_char4(((const uint*)&r)[i])), vload4(i, nw + s * 256 + q * 16))
+  }
+}
+SG8
+__kernel void hx_stage_up(__global const uint* w, __global uint* o8) {
+  const int g = get_group_id(0);
+#ifdef HX_UPQ8
+  __global const uint* wp = w + (size_t)g * 68 * 8;
+  const uint4 sc = intel_sub_group_block_read4(wp);
+#else
+  __global const uint* wp = w + (size_t)g * 54 * 8;
+  const uint4 sd = intel_sub_group_block_read4(wp + 384);
+  const float d = h2f(intel_sub_group_block_read(wp + 416));
+#endif
+  LOOP for (int q = 0; q < LR / 16; ++q) {
+    __global uint* at = o8 + (((size_t)(g / 16) * (LR / 16) + q) * 16 + g % 16) * 64;
+#ifdef HX_UPQ8
+    const uint sw = ((const uint*)&sc)[q / 4];
+    const float sv = h2f(q / 2 & 1 ? sw >> 16 : sw);
+    const uint4 r = intel_sub_group_block_read4(wp + 32 + q * 32);
+    ST8(sv, convert_float4(as_char4(((const uint*)&r)[i])), 1.0f)
+#else
+    const int n = q / 8, u = q % 8 / 2, h = q % 2;
+    const uint4 L = intel_sub_group_block_read4(wp + (n * 16 + (u & 1) * 8 + h * 4) * 8),
+                H = intel_sub_group_block_read4(wp + (32 + n * 8 + h * 4) * 8);
+    const float sv = d * convert_float((char)(((const uint*)&sd)[q / 4] >> (8 * (q % 4))));
+    ST8(sv, (convert_float4(as_uchar4(q6(((const uint*)&L)[i], ((const uint*)&H)[i], u))) - 32.0f), 1.0f)
+#endif
   }
 }
 #endif
