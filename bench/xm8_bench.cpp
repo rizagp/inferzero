@@ -168,6 +168,8 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     forms.push_back({"two rows a tile", cl.kernel(cl.build(xm8, dn + "-DTMX=2 -DNA=16"), "xm8_mm")});
   }
   cl_kernel hq1 = cl.kernel(cl.build(xm8, kStd + "-DXCACHE -DSG=8 -DQT=12 -DK=512 -DN=2048 -DXM8_QUANT"), "xm8_quant");
+  const std::string hq = kStd + "-DXCACHE -DSG=8 -DQT=12 -DK=512 -DN=2048 -DXM8_QUANT -DXM8_H";
+  cl_kernel hq2 = cl.kernel(cl.build(xm8, hq), "xm8_quant");
   cl_kernel in1 = cl.kernel(cl.build(moe, kStd + kBig + "-DNE=256 -DNU=8 -DTM=8 -DROW_KI=2048"), "moe_row_quant");
 
   std::vector<cl_mem> at0, at1;
@@ -198,7 +200,7 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     for (int t = 0; t < 8; ++t) asc[one ? (size_t)b * M + t : (size_t)t * (E / 32) + b] = fs[t];
   cl_mem aqb = mem(cl, aq), ascb = mem(cl, asc), fsb = mem(cl, fs), inb = mem(cl, in);
   cl_mem h0 = mem(cl, nt * F * 4), h1 = mem(cl, nt * F * 8), y0 = mem(cl, nt * E * 4), y1 = mem(cl, nt * E * 4);
-  cl_mem hq = mem(cl, nt * F + 512), hsc = mem(cl, (size_t)F / 32 * kSlots * 4), sq = mem(cl, nt * F + 512);
+  cl_mem hqb = mem(cl, nt * F + 512), hsc = mem(cl, (size_t)F / 32 * kSlots * 4), sq = mem(cl, nt * F + 512);
   cl_mem ss = mem(cl, nt * 4), ia = mem(cl, (size_t)8 * E), is = mem(cl, 64);
 
   const int up = (int)kUp, down = (int)kDown;
@@ -215,12 +217,16 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     run(cl, {gu1, {2 * F / 16 * 8, nt}, {64, 1}});
   };
   auto quant0 = [&](int) {
-    set_args(hq0, 0, h0, F, kSlots, hq, hsc);
+    set_args(hq0, 0, h0, F, kSlots, hqb, hsc);
     run(cl, {hq0, {F / 256 * 16, nt}, {16, 1}});
   };
   auto quant1 = [&](int i) {
     set_args(hq1, 0, steps[i % kSets].tiles, h1, sq, ss);
     run(cl, {hq1, {64, nt}, {64, 1}});
+  };
+  auto quant2 = [&](int i) {
+    set_args(hq2, 0, steps[i % kSets].tiles, h0, sq, ss);
+    run(cl, {hq2, {64, nt}, {64, 1}});
   };
   auto down0 = [&](cl_kernel k, cl_mem hin, int i) {
     const Step& s = steps[i % kSets];
@@ -299,9 +305,10 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
       for (auto& f : forms) {
         dn1 = f.second, down1(0);
         const auto n = read(cl, y1, nt * E);
-        double half[2] = {0, 0};
+        double half[2] = {0, 0}, rms = 1e-30;
+        for (float z : v) rms += (double)z * z / v.size();
         for (size_t z = 0; z < n.size(); ++z)
-          half[z / 8 % 2] = std::max(half[z / 8 % 2], std::fabs((double)n[z] - v[z]) / (std::fabs(v[z]) + 1e-3));
+          half[z / 8 % 2] = std::max(half[z / 8 % 2], std::fabs((double)n[z] - v[z]) / std::sqrt(rms));
         printf(" | %s %.0e %.0e", f.first, half[0], half[1]);
       }
       puts("");
@@ -325,7 +332,7 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     a(0), b(0), clFinish(cl.queue);
     for (int i = 0; i < 12; ++i) ((i + 1) / 2 % 2 ? tb : ta).push_back(us_of(cl, turns, (i + 1) / 2 % 2 ? b : a));
     const double o = median(ta), w = median(tb);
-    printf("  %-22s today %7.1f us (%.1f to %.1f)%s   8 lanes XMX %7.1f us (%.1f to %.1f)%s  %+.1f %%\n", name, o,
+    printf("  %-24s today %7.1f us (%.1f to %.1f)%s   8 lanes XMX %7.1f us (%.1f to %.1f)%s  %+.1f %%\n", name, o,
            *std::min_element(ta.begin(), ta.end()), *std::max_element(ta.begin(), ta.end()),
            kb ? (", " + std::to_string((int)(kb / o)) + " GB/s").c_str() : "", w,
            *std::min_element(tb.begin(), tb.end()), *std::max_element(tb.begin(), tb.end()),
@@ -335,13 +342,15 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
   if (one) {
     turns4("down, its input too", md, [&](int i) { down0(dq0, h0, i); }, [&](int i) { quant1(i), down1(i); });
     turns4("down alone", md, [&](int i) { down0(dn0, sq, i); }, down1);
-    turns4("the layer's experts", mg + md, [&](int i) { gate0(i), down0(dq0, h0, i); },
-           [&](int i) { gate1(i), quant1(i), down1(i); });
+    const Fn all0 = [&](int i) { gate0(i), down0(dq0, h0, i); };
+    turns4("the layer's experts", mg + md, all0, [&](int i) { gate1(i), quant1(i), down1(i); });
+    turns4("the same, down alone new", mg + md, all0, [&](int i) { gate0(i), quant2(i), down1(i); });
   } else {
     turns4("the down's input", 0, quant0, quant1);
-    turns4("down alone", md, [&](int i) { down0(dn0, hq, i); }, down1);
-    turns4("the layer's experts", mg + md, [&](int i) { gate0(i), quant0(i), down0(dn0, hq, i); },
-           [&](int i) { gate1(i), quant1(i), down1(i); });
+    turns4("down alone", md, [&](int i) { down0(dn0, hqb, i); }, down1);
+    const Fn all0 = [&](int i) { gate0(i), quant0(i), down0(dn0, hqb, i); };
+    turns4("the layer's experts", mg + md, all0, [&](int i) { gate1(i), quant1(i), down1(i); });
+    turns4("the same, down alone new", mg + md, all0, [&](int i) { gate0(i), quant2(i), down1(i); });
   }
   for (size_t f = 1; f < forms.size(); ++f) {
     dn1 = forms[f].second;
@@ -352,7 +361,7 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     for (cl_mem m : *v) clReleaseMemObject(m);
   for (Step& s : steps)
     for (cl_mem m : {s.tiles, s.tokens, s.weights}) clReleaseMemObject(m);
-  for (cl_mem m : {aqb, ascb, fsb, inb, h0, h1, y0, y1, hq, hsc, sq, ss, ia, is}) clReleaseMemObject(m);
+  for (cl_mem m : {aqb, ascb, fsb, inb, h0, h1, y0, y1, hqb, hsc, sq, ss, ia, is}) clReleaseMemObject(m);
   return bad;
 }
 }  // namespace

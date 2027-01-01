@@ -26,10 +26,14 @@ __kernel void xm8_quant(__global const int* tiles, __global const float* gu, __g
 #pragma unroll
     for (int j = 0; j < K / 256; ++j) {
       const int x = j * 256 + get_sub_group_id() * SG * 4;
+#ifdef XM8_H  // (gu: moe_gateup_q's rows, silu(gate) * up already)
+      v[j] = as_float4(intel_sub_group_block_read4((__global const uint*)gu + (size_t)s * K + x));
+#else
       __global const uint* p = (__global const uint*)gu + (size_t)s * 2 * K + x;
       const float4 g = as_float4(intel_sub_group_block_read4(p));
       const float4 u = as_float4(intel_sub_group_block_read4(p + K));
       v[j] = g / (1.0f + exp(-g)) * u;
+#endif
       const float2 a = fmax(fabs(v[j].lo), fabs(v[j].hi));
       m = fmax(m, fmax(a.x, a.y));
     }
