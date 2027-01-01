@@ -394,8 +394,8 @@ __kernel void hx_quant(__global const ushort* mixed, __global char* aq, __global
 
 // ==== A pass of 1 - 8 rows (TR): generation, a check of drafts. The projections' rows lie 16 side by side (dword x of
 // the group's row r at x * 16 + r; zero/gemm/strategies/mixer_xm.h turns them at load): down Q8_0 (68 dwords for 256
-// values: 8 half scales, the values), up the file's Q6_K (54: low nibbles, upper pairs of bits, 16 int8 scales, d). The
-// streams stay floats. Two launches a mixer, three from five rows on; the block output's step into the streams is in
+// values: 8 half scales, the values), up the file's Q6_K (54: low nibbles, upper pairs of bits, 16 int8 scales, d) or,
+// -DHX_UPQ8, Q8_0 as down's. The streams stay floats. Two launches a mixer, three from five rows on; the block output's step into the streams is in
 // the first two
 // (slices of SL values, 256 or 512, that the down projection's sums are made in: KS, KC a stream. A thread has 16 rows
 //  of one, so the shorter ones are for a GPU with threads for all of them)
@@ -582,8 +582,35 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
 #else
   const int vi = get_group_id(0) + sg * ng;
 #endif
-  __global const uint* wp = w + (size_t)vi * 54 * 16;
   const bool on = vi < HC * E / 16;
+#ifdef HX_UPQ8
+  // (32 values a piece of 8 dwords: four of the eight asked for here, each later one where the one 4 before is used)
+  __global const uint* wp = w + (size_t)vi * 68 * 16;
+  uint8 rr[4] = {0, 0, 0, 0};
+  uint4 sc = 0;
+  if (on) {
+    sc = intel_sub_group_block_read4(wp);
+    _Pragma("unroll") for (int b = 0; b < 4; ++b) rr[b] = intel_sub_group_block_read8(wp + 64 + b * 128);
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (!on) return;
+  hr_t acc = 0;
+  _Pragma("unroll") for (int b = 0; b < 8; ++b) {
+    const uint sw = ((uint*)&sc)[b / 2], s2 = hx_2h(as_half((ushort)(b & 1 ? sw >> 16 : sw)));
+    const uint8 r = rr[b % 4];
+    if (b < 4) rr[b] = intel_sub_group_block_read8(wp + 64 + (b + 4) * 128);
+    _Pragma("unroll") for (int h = 0; h < 2; ++h) {
+      hr_t a;
+      _Pragma("unroll") for (int t = 0; t < TR; ++t) ((half*)&a)[t] = as_half(intel_sub_group_block_read_us(la + t * LR
+          + (b * 2 + h) * 16));
+      uint2 o[4];
+      _Pragma("unroll") for (int i = 0; i < 4; ++i) HX_PAIRS(o[i], ((uint*)&r)[4 * h + i], s2, "b", "0x6600", "0xE600")
+      const uint8 pw = (uint8)(o[0], o[1], o[2], o[3]);
+      HX_MULR(acc, a, pw)
+    }
+  }
+#else
+  __global const uint* wp = w + (size_t)vi * 54 * 16;
   uint8 l0 = 0, l1 = 0, l2 = 0, l3 = 0, h0 = 0, h1 = 0;
   uint4 sd = 0;
   uint dw = 0;
@@ -613,6 +640,7 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
     const uint8 pw = (uint8)(o[0], o[1], o[2], o[3]);
     HX_MULR(acc, a, pw)
   }
+#endif
   HX_EPILOGUE
 #ifdef HX_QEND
   barrier(CLK_LOCAL_MEM_FENCE);
@@ -695,6 +723,17 @@ __kernel void hx_stage_down(__global const uint* w, __global const float* nw, __
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_stage_up(__global const uint* w, __global ushort* o) {
   const int g = get_group_id(0);
+#ifdef HX_UPQ8
+  __global const uint* wp = w + (size_t)g * 68 * 16;
+  const uint4 sc = intel_sub_group_block_read4(wp);
+  _Pragma("unroll") for (int q = 0; q < 16; ++q) {
+    const uint sw = ((uint*)&sc)[q / 4], s2 = hx_2h(as_half((ushort)(q / 2 & 1 ? sw >> 16 : sw)));
+    const uint4 r = intel_sub_group_block_read4(wp + 64 + q * 64);
+    uint2 p[4];
+    _Pragma("unroll") for (int i = 0; i < 4; ++i) HX_PAIRS(p[i], ((uint*)&r)[i], s2, "b", "0x6600", "0xE600")
+    intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * 16 + q) * 256), (uint8)(p[0], p[1], p[2], p[3]));
+  }
+#else
   __global const uint* wp = w + (size_t)g * 54 * 16;
   const uint4 sd = intel_sub_group_block_read4(wp + 48 * 16);
   const float d = xm_halff(intel_sub_group_block_read(wp + 52 * 16));
@@ -711,5 +750,6 @@ __kernel void hx_stage_up(__global const uint* w, __global ushort* o) {
     }
     intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * 16 + q) * 256), (uint8)(p[0], p[1], p[2], p[3]));
   }
+#endif
 }
 #endif
