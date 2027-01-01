@@ -641,6 +641,10 @@
       hxm8_src_ = read_file(opt.kernel_dir + "/hc_xm8.cl");
       if (hxm8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/hc_xm8.cl");
     }
+    if (which == "hxs" && hxs_src_.empty()) {  // (their rows in 16-bit floats, from any form, for both)
+      hxs_src_ = read_file(opt.kernel_dir + "/hc_stage.cl");
+      if (hxs_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/hc_stage.cl");
+    }
     if (which == "xe" && xe_src_.empty()) {  // (the same for a chunk, a tile in one launch)
       xe_src_ = read_file(opt.kernel_dir + "/moe_xe.cl");
       if (xe_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/moe_xe.cl");
@@ -734,7 +738,7 @@
                              : which == "mxw8" ? mxw8_src_ : which == "w8x" ? w8x_src_ : which == "one" ? one_src_
                              : which == "xm" ? xm_src_ : which == "xe" ? xe_src_
                              : which == "hxm" ? hxm_src_
-                             : which == "hxm8" ? hxm8_src_
+                             : which == "hxm8" ? hxm8_src_ : which == "hxs" ? hxs_src_
                              : which == "gdna" ? gdna_src_ : which == "hcx" ? hcx_src_
                              : which == "f32x" ? f32x_src_
                              : ops_.for_kernel(name);

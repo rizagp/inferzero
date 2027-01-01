@@ -3,9 +3,9 @@
 // Three things differ:
 //  - DPAS sums halves in floats here, rounded to halves once, after the last one;
 //  - half the register file: a thread has 32 tokens x 32 outputs (down), 32 x 16 (up), and a work-group of WR x 8
-//    threads, 32 WR tokens, shares what it reads through local memory. WR 4: two groups fill a core of 64 threads, its
-//    64 KB hold both;
-//  - the rows are staged from the plain ones (Q8_0; Q6_K as Q8S or Q6S rows), which a pass of 1 - 8 rows goes on
+//    threads (down: WR x LR / 32), 32 WR tokens, shares what it reads through local memory. With up to 32 threads two
+//    groups run on a core of 64, whose 64 KB hold both;
+//  - the rows are staged from the ones as loaded, in any form (hc_stage.cl), which a pass of 1 - 8 rows goes on
 //    reading as before: nothing is turned at load.
 // -DSPLIT: the split DPAS: two neighbours (the same tokens, other outputs) hold half the inputs' rows each.
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
@@ -331,51 +331,6 @@ __kernel void hx_quant(__global const uint* mixed, __global char* aq, __global f
     intel_sub_group_block_write_us8((__global ushort*)(aq + (size_t)m * E + c), q);
     absum[(size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
     if (lane < 4) asc[(size_t)(c / 32 + lane) * M + m] = ((const float*)&s)[lane];
-  }
-}
-#endif
-
-#ifdef HX_STAGET
-// The projections' rows as pairs of halves for the products above, from the plain rows, lane l row 8 g + l: made for
-// each chunk. The same values as hc_xm.cl's: b scale (half) times the norm's weight (half), or b (d sc as a half).
-// down: Q8_0 (272 bytes for 256 values), grid (8 * 2 * NGR, HC * E / 256); up: -DUP_SB=320 (Q8S: 16 float scales, 256
-// int8) or 224 (Q6S: ops_flashnext.cl), grid (HC * E, 1). local (8, 1)
-inline half2 two(uint v, half s) { const char4 b = as_char4(v); return convert_half2(b.xy) * s; }
-SG8
-__kernel void hx_stage_down(__global const uchar* w, __global const float* nw, __global uint* o) {
-  const int g = get_group_id(0), s = get_group_id(1), c = s / (E / 256), s0 = s % (E / 256);
-  __global const uchar* r = w + ((size_t)(g * 8 + (int)get_sub_group_local_id()) * (HC * E / 256) + s) * 272;
-  const ushort8 sc = vload8(0, (__global const ushort*)r);
-  LOOP for (int q = 0; q < 16; ++q) {
-    const uint4 v = vload4(1 + q, (__global const uint*)r);
-    const half16 n = convert_half16(vload16(0, nw + s * 256 + q * 16));
-    const half d = as_half(((const ushort*)&sc)[q / 2]);
-    uint8 p;
-    UNROLL for (int j = 0; j < 8; ++j) ((uint*)&p)[j] = as_uint(two(((const uint*)&v)[j / 2] >> (16 * (j & 1)), d)
-        * (half2)(((const half*)&n)[2 * j], ((const half*)&n)[2 * j + 1]));
-    WR8(o + (((size_t)c * KE + s0 * 16 + q) * 2 * NGR + g) * 64, p);
-  }
-}
-SG8
-__kernel void hx_stage_up(__global const uchar* w, __global uint* o) {
-  const int g = get_group_id(0);  // (8 rows: of stream g / (E / 8), panel g % 16 of 128 values)
-  __global const uchar* r = w + (size_t)(g * 8 + (int)get_sub_group_local_id()) * UP_SB;
-  LOOP for (int q = 0; q < 16; ++q) {
-    uint4 v;
-#if UP_SB == 224
-    const half d = convert_half(*(__global const float*)r * (float)((__global const char*)r)[16 + q]);
-    const uint3 b = vload3(0, (__global const uint*)(r + 32 + 12 * q));
-    UNROLL for (int h = 0; h < 4; ++h) {
-      const uint lo = (h < 2 ? b.x : b.y) >> (4 * (h & 1)) & 0x0F0F0F0Fu, hi = b.z >> (2 * h) & 0x03030303u;
-      ((uint*)&v)[h] = ((lo | hi << 4) + 0x60606060u) ^ 0x80808080u;  // (- 32 in each byte)
-    }
-#else
-    const half d = convert_half(((__global const float*)r)[q]);
-    v = vload4(4 + q, (__global const uint*)r);
-#endif
-    uint8 p;
-    UNROLL for (int j = 0; j < 8; ++j) ((uint*)&p)[j] = as_uint(two(((const uint*)&v)[j / 2] >> (16 * (j & 1)), d));
-    WR8(o + (((size_t)(g / 16) * (LR / 16) + q) * 16 + g % 16) * 64, p);
   }
 }
 #endif

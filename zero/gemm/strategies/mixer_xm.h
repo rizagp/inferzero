@@ -11,12 +11,15 @@
 // Whoever reads the streams as floats comes after hx_leave (the n-gram block, the end of the layers). hc_gate_, which
 // the int8 form fills with gates, holds the small arrays between these kernels.
 //
-// 8 lanes (hx8_: Alchemist, the Arc 140T / 130T): prompt chunks only. Nothing is turned at load, hc_xm8.cl stages a
-// chunk's rows from the plain ones, and a pass of 1 - 8 rows runs as without ARC_HC_XM.
+// Without turned rows (hx_small_ false): prompt chunks only. hc_stage.cl stages a chunk's rows from the ones as loaded,
+// in any form of zero/hc_rows.h, and a pass of 1 - 8 rows runs as without ARC_HC_XM. So on 8 lanes (hx8_: Alchemist,
+// the Arc 140T / 130T; hc_xm8.cl) always, and on 16 for Flash Next and for the files whose rows are not Q8_0 (down) and
+// Q6_K (up).
 
-  bool hx_turned_ = false;             // the layers' mixers are laid out for these kernels, and for no others
-  bool hx8_ = false;                   // ... on 8 lanes: prompt chunks only, the rows as they were loaded
-  int hx8_wr_ = 4;                     // (a work-group there: 8 x this many threads, 32 x this many tokens)
+  bool hx_turned_ = false;             // the layers' mixers run here
+  bool hx_small_ = false;              // ... passes of 1 - 8 rows too: the rows are turned, for no other kernel
+  bool hx8_ = false;                   // ... on 8 lanes
+  int hx8_th_ = 32;                    // (the threads a work-group there has at most)
   cl_mem hx_w_[2][2] = {};             // a chunk's staged rows: [attention / FFN mixer][down / up]
   const void* hx_own_[2] = {};         // (whose they are: a layer's chunks after the first find them made)
   std::set<cl_mem> hx_live_;           // the streams that are in halves now
@@ -26,7 +29,16 @@
   cl_mem hx1_b_ = nullptr;
   int hx_n() const { return hp.hc_lr + 16; }  // (down's outputs: the low rank, the 4 inject logits, zeros)
   cl_kernel hx_kernel(const char* name, const std::string& defs, bool big = true) {
-    return kernel(hx8_ ? "hxm8" : "hxm", (big ? "-cl-intel-256-GRF-per-thread " : "") + defs, name);
+    return kernel(hx8_ ? "hxm8" : "hxm", (big ? "-cl-intel-256-GRF-per-thread " : "") + defs + hx_sizes(), name);
+  }
+  // (the sizes the kernels are built for where they are not Qwen4's: Flash Next's 2,560 values a stream, low rank 320)
+  std::string hx_sizes() const {
+    return (hp.n_embd == 2048 ? "" : " -DE=" + std::to_string(hp.n_embd)) +
+           (hp.hc_lr == 256 ? "" : " -DLR=" + std::to_string(hp.hc_lr));
+  }
+  // the kernel that stages a matrix's rows from the ones as loaded
+  cl_kernel hx_stage_kernel(const char* name, const GpuWeight& w) {
+    return kernel("hxs", "-DSG=" + std::to_string(hx_ln()) + hc_weight_defs(w) + hx_sizes(), name);
   }
   std::string hx1_defs(int T) const {
     return " -DTR=" + std::to_string(T) + (hx1_slice(T) == 512 ? "" : " -DSL=" + std::to_string(hx1_slice(T)));
@@ -55,20 +67,21 @@
     if (hx8_) return hx_down_defs() + " -DHX_PEND";
     return "-DHX_DOWN -DHX_PEND -DHX_YB=" + std::to_string(hp.n_embd * 4 - 1);
   }
-  std::string hx_down_defs() const { return "-DHX_DOWN" + (hx8_ ? hx8_defs() : ""); }
-  std::string hx_up_defs() const { return "-DHX_UP" + (hx8_ ? hx8_defs() : ""); }
-  std::string hx8_stage_defs(const GpuWeight& up) const {
-    return "-DHX_STAGET -DUP_SB=" + std::to_string(up.type == kHcQ6S ? 224 : 320);
-  }
+  std::string hx_down_defs() const { return "-DHX_DOWN" + (hx8_ ? hx8_defs(hx8_wr_down()) : ""); }
+  std::string hx_up_defs() const { return "-DHX_UP" + (hx8_ ? hx8_defs(hx8_wr_up()) : ""); }
   bool hx_on(int T) const { return hx_turned_ && T > 8; }
   // whether a pass of T rows runs here (run_layer)
-  bool hx_takes(int T) const { return hx_turned_ && (!hx8_ || T > 8); }
+  bool hx_takes(int T) const { return hx_turned_ && (hx_small_ || T > 8); }
   size_t hx_ln() const { return hx8_ ? 8 : 16; }  // (the lanes; a thread of the small launches has as many tokens)
-  std::string hx8_defs() const {
-    return " -DWR=" + std::to_string(hx8_wr_) + (gemm_kind() == gemm::Kind::XeHPG ? " -DSPLIT" : "");
+  // (a work-group's rows of threads on 8 lanes, 32 tokens each: the down projection has LR / 32 threads in a row, 10
+  //  for Flash Next, where 3 rows let two groups into a core of 64 threads; the up projection 8)
+  int hx8_wr_down() const { return hx8_th_ / (hp.hc_lr / 32); }
+  int hx8_wr_up() const { return hx8_th_ / 8; }
+  std::string hx8_defs(int wr) const {
+    return " -DWR=" + std::to_string(wr) + (gemm_kind() == gemm::Kind::XeHPG ? " -DSPLIT" : "");
   }
-  // hc_gate_'s parts: down's sums [T][4][272] halves, the up projection's input [T][256] halves, the streams' weights
-  // [T][4] floats (the last block's and the next one's), the block's input [T][E] halves
+  // hc_gate_'s parts: down's sums [T][4][LR + 16] halves, the up projection's input [T][LR] halves, the streams'
+  // weights [T][4] floats (the last block's and the next one's), the block's input [T][E] halves
   cl_mem hx_p() { return hc_gate_; }
   cl_mem hx_a() { return from(hc_gate_, (size_t)max_chunk * 4 * hx_n() * 2); }
   cl_mem hx_g(int i) {
@@ -114,27 +127,26 @@
   // a chunk's mixer in front of block b (0 the attention's, 1 the FFN's): its input quantized into aq_ / asc_ / absum_
   void hx_mix(Layer& L, int b, int T, int Mp) {
     const GpuWeight &down = L.hc_down[b], &up = L.hc_up[b];
-    const std::string st = hx8_ ? hx8_stage_defs(L.hc_up[b]) : "-DHX_STAGET";
     if (hx_own_[b] != &L) {
-      cl_kernel k = hx_kernel("hx_stage_down", st);
+      cl_kernel k = hx_small_ ? hx_kernel("hx_stage_down", "-DHX_STAGET") : hx_stage_kernel("hx_stage_down", down);
       set_args(k, 0, down.raw, L.hc_norm[b], hx_w_[b][0]);
       size_t gws[2] = {(size_t)hx_n(), (size_t)hp.hce() / 256}, lws[2] = {hx_ln(), 1};
       run("hc_stage", k, 2, gws, lws);
-      cl_kernel u = hx_kernel("hx_stage_up", st);
+      cl_kernel u = hx_small_ ? hx_kernel("hx_stage_up", "-DHX_STAGET") : hx_stage_kernel("hx_stage_up", up);
       set_args(u, 0, up.raw, hx_w_[b][1]);
       size_t g1 = hp.hce(), l1 = hx_ln();
       run("hc_stage", u, 1, &g1, &l1);
       hx_own_[b] = &L;
     }
     int tiles = (T + 63) / 64, MM = Mp, end = tiles * 64;
-    // (8 lanes: work-groups of 32 x hx8_wr_ tokens)
-    const size_t wr = hx8_wr_, tg = ((size_t)end + 32 * wr - 1) / (32 * wr), l8[2] = {64, wr};
+    // (8 lanes: work-groups of 32 x wr tokens)
+    const auto groups8 = [&](size_t wr) { return ((size_t)end + 32 * wr - 1) / (32 * wr); };
     {
       cl_kernel k = hx_kernel("hx_down", hx_due_ ? hx_pend_defs() : hx_down_defs());
       float eps = hp.eps;
       set_args(k, 0, x_, hx_w_[b][0], hx_p(), hco_, hx_g(hx_gi_), hx_rinv(), eps);
       if (hx8_) set_args(k, 7, end);
-      size_t g8[2] = {tg * hp.hc_n * 64, wr};
+      const size_t wr = hx8_wr_down(), l8[2] = {(size_t)hp.hc_lr / 4, wr}, g8[2] = {groups8(wr) * hp.hc_n * l8[0], wr};
       size_t ld = hp.hc_lr / 4, gd = (size_t)tiles * hp.hc_n * ld;  // (LR / 64 threads a group)
       launch_bytes((uint64_t)T * (hp.hce() * 2 + (hx_due_ ? hp.hce() * 2 + hp.hce() * 4 : 0)) +
                        (uint64_t)hx_n() * hp.hce() * 2,
@@ -155,7 +167,8 @@
       set_args(k, 0, x_, hx_w_[b][1], hx_a(), hx_rinv(), L.hc_norm[b], hx_m(), n);
       launch_bytes((uint64_t)T * (hp.hce() * 2 + hp.n_embd * 2) + (uint64_t)hp.hce() * hp.hc_lr * 2,
                    2ull * T * hp.hc_lr * hp.hce(), false);
-      size_t g1 = xm_groups() * 512, l1 = 512, g8[2] = {tg * (hp.n_embd / 128) * 64, wr};
+      const size_t wr = hx8_wr_up(), l8[2] = {64, wr}, g8[2] = {groups8(wr) * (hp.n_embd / 128) * 64, wr};
+      size_t g1 = xm_groups() * 512, l1 = 512;
       if (hx8_) run("hc_up", k, 2, g8, l8);
       else run("hc_up", k, 1, &g1, &l1);
     }
@@ -261,20 +274,22 @@
     return d.type == GGML_Q8_0 && d.N == hx_n() && d.raw && !d.wq && !d.host && u.raw && !u.wq && !u.host && t &&
            t->type == GGML_Q6_K && t->data && t->nbytes == (size_t)hp.hce() * 210;
   }
-  // (8 lanes: the rows as loaded, Q8_0 down and Q6_K's values up)
-  bool hx8_rows_ok(const Layer& L, int b) const {
+  // (whether hc_stage.cl reads the rows as loaded: every form of zero/hc_rows.h, on this card)
+  bool hx_plain_ok(const Layer& L, int b) const {
+    const auto form = [](uint32_t t) {
+      return t == GGML_Q8_0 || t == GGML_F32 || t == GGML_BF16 || t == kHcQ8S || t == kHcQ6S || t == kHcQ4S;
+    };
     const GpuWeight &d = L.hc_down[b], &u = L.hc_up[b];
-    return d.type == GGML_Q8_0 && d.N == hx_n() && d.raw && !d.host && u.raw && !u.host && u.N == hp.hce() &&
-           u.K == 256 && (u.type == kHcQ6S || u.type == kHcQ8S);
+    return (form(d.type) || d.type == kHcQ8F) && d.raw && !d.host && d.N == hx_n() && d.K == hp.hce() &&
+           form(u.type) && u.raw && !u.host && u.N == hp.hce() && u.K == hc_lr_pad();
   }
-  // (ARC_HC_XM=2, 8 lanes: work-groups of 64 threads and 256 tokens, not 32 and 128)
+  // (ARC_HC_XM=2, 8 lanes: work-groups of up to 64 threads, a core each, not 32)
   void hx_turn() {
     const char* e = getenv("ARC_HC_XM");
-    const bool x8 = cl_.sg8;
+    const bool x8 = cl_.sg8, asked = e && *e;
     if (!hp.hc || opt.dry || opt.no_weights || !(e && *e ? atoi(e) != 0 : gemm_defaults().hc_xm)) return;
     const char* why = nullptr;
-    if (!hp.qwen4 || hp.n_embd != 2048 || hp.hc_n != 4 || hp.hc_lr != 256 || hc_lr_pad() != 256)
-      why = "Qwen4's mixers only";
+    if (hp.n_embd % 512 || hp.hc_n != 4 || (hp.hc_lr != 256 && hp.hc_lr != 320)) why = "not for mixers of this size";
     else if (fn_precise() || q2mm_) why = "fast mode only";
     else if (!xmx_ || !cl_.xmx) why = "it needs XMX that passed its check";
     else if (!x8 && !zrt::cores64()) why = "it needs cores of 64 threads";
@@ -285,20 +300,23 @@
     else if (dbg_rows) why = "not with the debug rows";
     else if (max_chunk % 64) why = "it needs prompt chunks of a multiple of 64 tokens";
     else if (!act32_for(false)) why = "it needs input scales a block of 32";
-    const auto rows_ok = [&](const Layer& L, int b) { return x8 ? hx8_rows_ok(L, b) : hx_rows_ok(L, b); };
+    const bool qwen4 = hp.qwen4 && hp.n_embd == 2048 && hp.hc_lr == 256;
+    bool turn = !x8 && qwen4, plain = true;
     for (const Layer& L : layers_) {
       if (why) break;
       // (they read the block's input as floats, which a chunk's mixer does not write)
       if (L.router_bf16 || L.ab_f32 || L.ix_w) why = "a layer reads the mixers' output as floats";
-      else if (!rows_ok(L, 0) || !rows_ok(L, 1)) why = "its rows are not Q8_0 (down) and the file's Q6_K (up)";
+      turn = turn && hx_rows_ok(L, 0) && hx_rows_ok(L, 1), plain = plain && hx_plain_ok(L, 0) && hx_plain_ok(L, 1);
     }
+    if (!why && !turn && !plain) why = "a mixer's rows are not on the card in a form it reads";
+    if (!why && !turn && !asked) return;  // (a GPU kind's default is the turned form's: what it was timed with)
     if (why) {
-      if (e && *e) LOG_WRN("inferzero: ARC_HC_XM: not taken (%s)\n", why);
+      if (asked) LOG_WRN("inferzero: ARC_HC_XM: not taken (%s)\n", why);
       return;
     }
     const size_t nd = (size_t)hx_n() * (hp.hce() / 256) * 272, nu = (size_t)hp.hce() * 216, W = hp.hce();
     const size_t KS = W / 256, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64;
-    hx8_ = x8, hx8_wr_ = e && atoi(e) == 2 ? 8 : 4;
+    hx8_ = x8, hx_small_ = turn, hx8_th_ = e && atoi(e) == 2 ? 64 : 32;
     const bool was = zrt::oom_throws;
     zrt::oom_throws = true;    // (no room: the int8 mixers, not the end of the load)
     std::vector<cl_mem> made;  // (the staged rows' four, the small passes', each layer's two up projections)
@@ -310,29 +328,33 @@
       need("hx_add", "-DHX_ADD"), need("hx_down", hx_down_defs()), need("hx_down", hx_pend_defs());
       need("hx_lo", "-DHX_LO"), need("hx_up", hx_up_defs());
       need("hx_quant", "-DHX_QUANT", false);
-      const std::string st = x8 ? hx8_stage_defs(layers_[0].hc_up[0]) : "-DHX_STAGET";
-      for (const char* k : {"hx_stage_down", "hx_stage_up"}) need(k, st);
-      for (int T = 1; T <= 8 && !x8; ++T)
+      if (turn) for (const char* k : {"hx_stage_down", "hx_stage_up"}) need(k, "-DHX_STAGET");
+      for (size_t i = 0; !turn && i < 2 * layers_.size(); ++i) {
+        const Layer& L = layers_[i / 2];
+        if (kernel_spill(hx_stage_kernel("hx_stage_down", L.hc_down[i % 2])) ||
+            kernel_spill(hx_stage_kernel("hx_stage_up", L.hc_up[i % 2])))
+          throw std::runtime_error("hc_stage.cl spills");
+      }
+      for (int T = 1; T <= 8 && turn; ++T)
         need("hx1_down", "-DHX1_DOWN" + hx1_defs(T), T > 4),
             need("hx1_up", "-DHX1_UP" + hx1_defs(T) + hx1_qdefs(T), T > 4);
-      if (!x8) need("hx1_quant", "-DHX1_QUANT", false);
+      if (turn) need("hx1_quant", "-DHX1_QUANT", false);
       const auto room = [&](size_t n) { made.push_back(buf(n)); };
       for (int b = 0; b < 2; ++b) room((size_t)hx_n() * W * 2 + 4096), room(W * hp.hc_lr * 2 + 4096);
-      if (!x8) room(P + S + 8 * 4 * 4 + 8 * W * 4 + 192);
-      for (size_t i = 0; !x8 && i < 2 * layers_.size(); ++i) room(nu + kRawSlack);
+      if (turn) room(P + S + 8 * 4 * 4 + 8 * W * 4 + 192);
+      for (size_t i = 0; turn && i < 2 * layers_.size(); ++i) room(nu + kRawSlack);
     } catch (const std::exception& x) {
       zrt::oom_throws = was;
       for (cl_mem m : made) free_buf(m);
-      hx8_ = false;
+      hx8_ = hx_small_ = false;
       LOG_WRN("inferzero: the mixers in 16-bit floats left out, the int8 ones instead: %s\n", x.what());
       return;
     }
     zrt::oom_throws = was;
     for (int b = 0; b < 2; ++b) hx_w_[b][0] = made[2 * b], hx_w_[b][1] = made[2 * b + 1];
-    if (x8) {
+    if (!turn) {
       hx_turned_ = true;
-      LOG_INF("inferzero: a prompt chunk's mixers in 16-bit floats on 8 lanes, groups of %d tokens (ARC_HC_XM)\n",
-              32 * hx8_wr_);
+      LOG_INF("inferzero: a prompt chunk's mixers in 16-bit floats on %d lanes (ARC_HC_XM)\n", (int)hx_ln());
       return;
     }
     hx1_b_ = made[4];
