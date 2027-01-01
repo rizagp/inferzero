@@ -230,7 +230,6 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
   int bad = 0;
   double dg = 0, dd = 0, dq = 0;
   for (int i = 0; i < 8; ++i) {
-    const Step& s = steps[i];
     gate0(i), gate1(i), quant1(i);
     const auto a = read(cl, h0, nt * F), b = read(cl, h1, nt * F * 2), sc = read(cl, ss, nt);
     std::vector<int8_t> got(nt * F);
@@ -252,7 +251,6 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     down0(dn0, sq, i), down1(i);
     const auto c = read(cl, y0, nt * E), d = read(cl, y1, nt * E);
     for (size_t j = 0; j < nt; ++j) dd = std::max(dd, apart(&c[j * E], &d[j * E], E));
-    (void)s;
   }
   input1(0);
   std::vector<int8_t> ai((size_t)T * E);
@@ -261,7 +259,8 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
   for (size_t i = 0; i < ai.size(); ++i) off = std::max(off, std::abs(ai[i] - aq[i]));
   bad = dg > 1e-4 || dd > 1e-4 || dq > 0.51 || off > 1;
   printf("%d row%s, %.1f experts a step: gate/up apart %.1e, down %.1e of a row's rms; the hidden rows' codes at most "
-         "%.3f from the value, the input's %d: %s\n", T, one ? "" : "s", seen, dg, dd, dq, off, bad ? "DIFFERENT" : "equal");
+         "%.3f from the value, the input's %d: %s\n",
+         T, one ? "" : "s", seen, dg, dd, dq, off, bad ? "DIFFERENT" : "equal");
   if (bad) return 1;
 
   const double mg = seen * kDown / 1e3, md = seen * (kDn * E * (F / 256)) / 1e3;  // (KB, so KB / us = GB/s)
