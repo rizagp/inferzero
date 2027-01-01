@@ -14,8 +14,11 @@
 // Without turned rows (hx_small_ false): prompt chunks only. hc_stage.cl stages a chunk's rows from the ones as
 // loaded, in any form of zero/hc_rows.h, and a pass of 1 - 8 rows runs as without ARC_HC_XM. So on 8 lanes (hx8_:
 // Alchemist, the Arc 140T / 130T; hc_xm8.cl) always, and on 16 for Flash Next and for the files whose rows are not
-// Q8_0 (down) and Q6_K or Q8_0 (up), and in the modes of two passes (Balanced, Precise), where the block's input keeps
-// what its int8 values miss (-DQ2_AQ) and, for a layer with float products of it, its floats (-DHX_FLT, hx_floats).
+// Q8_0 (down) and Q6_K or Q8_0 (up).
+//
+// In the modes of two passes (Balanced, Precise) the block's input keeps what its int8 values miss too (-DQ2_AQ), a
+// chunk's made from the 16-bit values, a small pass's from the floats; and a chunk's stands in hco_ as floats for a
+// layer with float products of it (-DHX_FLT, hx_floats), as a small pass's always does.
 
   bool hx_turned_ = false;             // the layers' mixers run here
   bool hx_small_ = false;              // ... passes of 1 - 8 rows too: the rows are turned, for no other kernel
@@ -62,9 +65,10 @@
     while (n > 64 && (size_t)hp.n_embd / n * 2 <= xm_groups()) n /= 2;
     return n;
   }
+  std::string hx_passes() const { return q2mm_ ? q2_defs_ : std::string(); }  // (the block's input: its int8 passes)
   std::string hx1_qdefs(int T) const {
     const int n = hx1_qend(T);
-    return n ? " -DHX_QEND=" + std::to_string(n) : "";
+    return n ? " -DHX_QEND=" + std::to_string(n) + hx_passes() : "";
   }
   // (hx_down with the block before's output still to add)
   std::string hx_pend_defs() const {
@@ -77,7 +81,7 @@
   //  where the layer reads those: the DeltaNet's decay / update projections, the router)
   bool hx_floats(const Layer& L, int b) const { return b ? L.router_bf16 != nullptr : L.ab_f32 != nullptr; }
   std::string hx_quant_defs(bool floats) const {
-    return "-DHX_QUANT" + (q2mm_ ? q2_defs_ : std::string()) + (floats ? " -DHX_FLT" : "");
+    return "-DHX_QUANT" + hx_passes() + (floats ? " -DHX_FLT" : "");
   }
   bool hx_quant_big(bool floats) const { return hx8_ || floats; }  // (with 128 registers these spill)
   bool hx_on(int T) const { return hx_turned_ && T > 8; }
@@ -223,7 +227,7 @@
       run("hc_up1", k, 1, &gu, &lu);
     }
     if (!qend) {
-      cl_kernel k = hx_kernel("hx1_quant", "-DHX1_QUANT", false);
+      cl_kernel k = hx_kernel("hx1_quant", "-DHX1_QUANT" + hx_passes(), false);
       set_args(k, 0, mp, hco_, aq_, asc_, absum_, MM, T);
       const size_t lq = hp.n_embd / 8;
       size_t gws[2] = {lq, (size_t)Mp}, lws[2] = {lq, 1};
@@ -316,7 +320,7 @@
     else if (max_chunk % 64) why = "it needs prompt chunks of a multiple of 64 tokens";
     else if (!act32_for(false)) why = "it needs input scales a block of 32";
     const bool qwen4 = hp.qwen4 && hp.n_embd == 2048 && hp.hc_lr == 256, two = fn_precise() || q2mm_;
-    bool turn = !x8 && qwen4 && !two, plain = true, floats = false;
+    bool turn = !x8 && qwen4, plain = true, floats = false;
     const bool q8 = !layers_.empty() && layers_.front().hc_up[0].type == GGML_Q8_0;
     for (const Layer& L : layers_) {
       if (why) break;
@@ -325,9 +329,9 @@
       turn = turn && hx_rows_ok(L, 0, q8) && hx_rows_ok(L, 1, q8);
       plain = plain && hx_plain_ok(L, 0) && hx_plain_ok(L, 1);
     }
-    turn = turn && !floats;  // (a small pass's mixer writes the int8 rows alone)
     if (!why && !turn && !plain) why = "a mixer's rows are not on the card in a form it reads";
-    if (!why && (!turn || q8) && !asked) return;  // (a GPU kind's default is what it was timed with: turned, up Q6_K)
+    // (a GPU kind's default is what it was timed with: turned, up Q6_K, fast mode)
+    if (!why && (!turn || q8 || two) && !asked) return;
     if (why) {
       if (asked) LOG_WRN("inferzero: ARC_HC_XM: not taken (%s)\n", why);
       return;
@@ -358,7 +362,7 @@
       for (int T = 1; T <= 8 && turn; ++T)
         need("hx1_down", "-DHX1_DOWN" + hx1_defs(T), T > 4),
             need("hx1_up", "-DHX1_UP" + hx1_defs(T) + hx1_qdefs(T) + hx_upd(), T > 4);
-      if (turn) need("hx1_quant", "-DHX1_QUANT", false);
+      if (turn) need("hx1_quant", "-DHX1_QUANT" + hx_passes(), false);
       const auto room = [&](size_t n) { made.push_back(buf(n)); };
       for (int b = 0; b < 2; ++b) room((size_t)hx_n() * W * 2 + 4096), room(W * hp.hc_lr * 2 + 4096);
       if (turn) room(P + S + 8 * 4 * 4 + 8 * W * 4 + 192);
@@ -405,5 +409,6 @@
         CL_CHECK(clEnqueueWriteBuffer(cl_.queue, u.raw, CL_TRUE, 0, nu, o.data(), 0, nullptr, nullptr));
       }
     hx_turned_ = true;
-    LOG_INF("inferzero: the mixers in 16-bit floats, their rows turned (ARC_HC_XM)\n");
+    LOG_INF("inferzero: the mixers in 16-bit floats, their rows turned%s (ARC_HC_XM)\n",
+            two ? ", the blocks' input in two passes" : "");
   }

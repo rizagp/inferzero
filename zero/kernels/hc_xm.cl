@@ -338,11 +338,7 @@ __kernel void hx_up(__global const ushort* xh, __global const ushort* w, __globa
 }
 #endif
 
-#ifdef HX_QUANT
-// The block's input: mixed's rows as int8 with a scale every 32 values, as ops.cl quant_store16 (act32) leaves them: aq
-// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. -DQ2_AQ, _SC, _AB (two-pass modes): what the int8 values
-// miss of the 16-bit ones, rounded the same way, that much further on in each. -DHX_FLT: the rows as floats too, x
-// [token][E], for a layer with float products of its input. grid (16 * E / 128, M / 16), local (16, 1)
+// (the int8 passes the block's input is written in: hx_quant, hx1_quant, hx1_up)
 #ifdef Q2_AQ
 #define HX_PASSES 2
 #else
@@ -351,6 +347,11 @@ __kernel void hx_up(__global const ushort* xh, __global const ushort* w, __globa
 #define Q2_SC 0
 #define Q2_AB 0
 #endif
+#ifdef HX_QUANT
+// The block's input: mixed's rows as int8 with a scale every 32 values, as ops.cl quant_store16 (act32) leaves them: aq
+// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. -DQ2_AQ, _SC, _AB (two-pass modes): what the int8 values
+// miss of the 16-bit ones, rounded the same way, that much further on in each. -DHX_FLT: the rows as floats too, x
+// [token][E], for a layer with float products of its input. grid (16 * E / 128, M / 16), local (16, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_quant(__global const ushort* mixed, __global char* aq, __global float* asc, __global ushort* absum,
                        int M, int T
@@ -527,9 +528,9 @@ __kernel void hx1_down(__global const float* x, __global const float* out, __glo
 //  16 rows of w. grid (groups * L), local L
 // (the 16 rows' values of a stream: the block's output added, normed, gated)
 // -DHX_QEND=n (one row to four): a work-group has n outputs (64, 128 or 256) of all four streams, so it adds the
-// streams itself and makes the block's input as hx1_quant does (mixed, aq, asc, absum; rows T .. M - 1 are left as they
-// are); mp is not written. hx1_quant's launch and the wait for it go. grid (E / n * L), local L = n * HC: a thread for
-// 16 rows of w
+// streams itself and makes the block's input as hx1_quant does (mixed, aq, asc, absum, -DQ2_AQ's second pass too; rows
+// T .. M - 1 are left as they are); mp is not written. hx1_quant's launch and the wait for it go. grid (E / n * L),
+// local L = n * HC: a thread for 16 rows of w
 #ifdef HX_QEND
 #define QG (HX_QEND / 16)  // (a stream's threads in a work-group)
 #define HX_OUTV(val) \
@@ -650,13 +651,19 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
     _Pragma("unroll") for (int c = 0; c < HC; ++c) v += as_float2(intel_sub_group_block_read2((__local const uint*)ms
         + (t * HC + c) * HX_QEND + b * 32));
     intel_sub_group_block_write2((__global uint*)mixed + (size_t)t * E + e0, as_uint2(v));
-    const float a = sub_group_reduce_max(fmax(fabs(v.x), fabs(v.y))), r = a > 0.0f ? 127.0f / a : 0.0f;
-    const int i0 = convert_int_rte(v.x * r), i1 = convert_int_rte(v.y * r), s0 = sub_group_reduce_add(i0), s1 =
-        sub_group_reduce_add(i1);
-    intel_sub_group_block_write_uc2((__global uchar*)aq + (size_t)t * E + e0, (uchar2)((uchar)(i0 & 255),
-        (uchar)(i1 & 255)));
-    if (lane == 0) absum[(size_t)(e0 / 16) * M + t] = (ushort)(short)s0, absum[(size_t)(e0 / 16 + 1) * M + t] =
-        (ushort)(short)s1, asc[(size_t)(e0 / 32) * M + t] = a * (1.0f / 127.0f);
+    _Pragma("unroll") for (int p = 0; p < HX_PASSES; ++p) {
+      const float a = sub_group_reduce_max(fmax(fabs(v.x), fabs(v.y))), r = a > 0.0f ? 127.0f / a : 0.0f;
+      const int i0 = convert_int_rte(v.x * r), i1 = convert_int_rte(v.y * r), s0 = sub_group_reduce_add(i0), s1 =
+          sub_group_reduce_add(i1);
+      intel_sub_group_block_write_uc2((__global uchar*)aq + p * (size_t)Q2_AQ + (size_t)t * E + e0,
+          (uchar2)((uchar)(i0 & 255), (uchar)(i1 & 255)));
+      if (lane == 0) {
+        __global ushort* ab = absum + p * (size_t)Q2_AB + (size_t)(e0 / 16) * M + t;
+        ab[0] = (ushort)(short)s0, ab[M] = (ushort)(short)s1;
+        asc[p * (size_t)Q2_SC + (size_t)(e0 / 32) * M + t] = a * (1.0f / 127.0f);
+      }
+      v -= (float2)(convert_float(i0), convert_float(i1)) * (a * (1.0f / 127.0f));
+    }
   }
 #endif
 }
@@ -664,7 +671,7 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
 
 #ifdef HX1_QUANT
 // the block's input: mixed [t][E] floats = the sum of mp's streams, and as int8: aq / asc a scale every 32 values (rows
-// T .. M - 1 zeros), as ops.cl quant_store16 leaves them. grid (E / 8, M), local (E / 8, 1)
+// T .. M - 1 zeros), as ops.cl quant_store16 leaves them, in two passes with -DQ2_AQ. grid (E / 8, M), local (E / 8, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx1_quant(__global const float* mp, __global float* mixed, __global char* aq, __global float* asc,
     __global ushort* absum, int M, int T) {
@@ -676,21 +683,27 @@ __kernel void hx1_quant(__global const float* mp, __global float* mixed, __globa
         + ((size_t)m * HC + c) * E + c0));
     intel_sub_group_block_write8((__global uint*)mixed + (size_t)m * E + c0, as_uint8(v));
   }
-  uchar8 q;
-  float4 s;
-  int8 ab;  // (each 16 values' sum: the K-quants' minimums)
-  _Pragma("unroll") for (int b = 0; b < 4; ++b) {
-    const float u0 = ((float*)&v)[2 * b], u1 = ((float*)&v)[2 * b + 1];
-    const float a = sub_group_reduce_max(fmax(fabs(u0), fabs(u1))), r = a > 0.0f ? 127.0f / a : 0.0f;
-    ((float*)&s)[b] = a * (1.0f / 127.0f);
-    const int i0 = convert_int_rte(u0 * r), i1 = convert_int_rte(u1 * r);
-    ((uchar*)&q)[2 * b] = (uchar)(i0 & 255), ((uchar*)&q)[2 * b + 1] = (uchar)(i1 & 255);
-    ((int*)&ab)[2 * b] = sub_group_reduce_add(i0), ((int*)&ab)[2 * b + 1] = sub_group_reduce_add(i1);
+  _Pragma("unroll") for (int p = 0; p < HX_PASSES; ++p) {
+    uchar8 q;
+    float4 s;
+    int8 ab;  // (each 16 values' sum: the K-quants' minimums)
+    _Pragma("unroll") for (int b = 0; b < 4; ++b) {
+      const float u0 = ((float*)&v)[2 * b], u1 = ((float*)&v)[2 * b + 1];
+      const float a = sub_group_reduce_max(fmax(fabs(u0), fabs(u1))), r = a > 0.0f ? 127.0f / a : 0.0f;
+      const float sc = a * (1.0f / 127.0f);
+      ((float*)&s)[b] = sc;
+      const int i0 = convert_int_rte(u0 * r), i1 = convert_int_rte(u1 * r);
+      ((uchar*)&q)[2 * b] = (uchar)(i0 & 255), ((uchar*)&q)[2 * b + 1] = (uchar)(i1 & 255);
+      ((int*)&ab)[2 * b] = sub_group_reduce_add(i0), ((int*)&ab)[2 * b + 1] = sub_group_reduce_add(i1);
+      ((float*)&v)[2 * b] = u0 - convert_float(i0) * sc, ((float*)&v)[2 * b + 1] = u1 - convert_float(i1) * sc;
+    }
+    intel_sub_group_block_write_uc8((__global uchar*)aq + p * (size_t)Q2_AQ + (size_t)m * E + c0, q);
+    if (lane < 8) absum[p * (size_t)Q2_AB + (size_t)(c0 / 16 + lane) * M + m] = (ushort)(short)(lane < 4 ? (lane < 2
+        ? (lane ? ab.s1 : ab.s0) : (lane == 2 ? ab.s2 : ab.s3)) : (lane < 6 ? (lane == 4 ? ab.s4 : ab.s5)
+        : (lane == 6 ? ab.s6 : ab.s7)));
+    if (lane < 4) asc[p * (size_t)Q2_SC + (size_t)(c0 / 32 + lane) * M + m] = lane == 0 ? s.x : lane == 1 ? s.y
+        : lane == 2 ? s.z : s.w;
   }
-  intel_sub_group_block_write_uc8((__global uchar*)aq + (size_t)m * E + c0, q);
-  if (lane < 8) absum[(size_t)(c0 / 16 + lane) * M + m] = (ushort)(short)(lane < 4 ? (lane < 2 ? (lane ? ab.s1 : ab.s0)
-      : (lane == 2 ? ab.s2 : ab.s3)) : (lane < 6 ? (lane == 4 ? ab.s4 : ab.s5) : (lane == 6 ? ab.s6 : ab.s7)));
-  if (lane < 4) asc[(size_t)(c0 / 32 + lane) * M + m] = lane == 0 ? s.x : lane == 1 ? s.y : lane == 2 ? s.z : s.w;
 }
 #endif
 
