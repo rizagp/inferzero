@@ -340,31 +340,54 @@ __kernel void hx_up(__global const ushort* xh, __global const ushort* w, __globa
 
 #ifdef HX_QUANT
 // The block's input: mixed's rows as int8 with a scale every 32 values, as ops.cl quant_store16 (act32) leaves them: aq
-// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. grid (16 * E / 128, M / 16), local (16, 1)
+// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. -DQ2_AQ, _SC, _AB (the modes of two passes): what the int8 values
+// miss of the 16-bit ones, rounded the same way, that much further on in each. -DHX_FLT: the rows as floats too, x
+// [token][E], for a layer with float products of its input. grid (16 * E / 128, M / 16), local (16, 1)
+#ifdef Q2_AQ
+#define HX_PASSES 2
+#else
+#define HX_PASSES 1
+#define Q2_AQ 0
+#define Q2_SC 0
+#define Q2_AB 0
+#endif
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_quant(__global const ushort* mixed, __global char* aq, __global float* asc, __global ushort* absum,
-                       int M, int T) {
+                       int M, int T
+#ifdef HX_FLT
+                       , __global float* xf
+#endif
+                       ) {
   const int c = get_group_id(0) * 128, t = get_group_id(1), lane = get_sub_group_local_id();
   half16 x[8];
   _Pragma("unroll") for (int j = 0; j < 8; ++j) x[j] = H16(rd16(mixed + ((size_t)t * (E / 16) + c / 16 + j) * 256));
   _Pragma("unroll") for (int i = 0; i < 16; ++i) {
     const int m = t * 16 + i;
     if (m >= M) break;
-    uchar8 q;
-    float4 s;
-    int8 ab;
-    _Pragma("unroll") for (int b = 0; b < 4; ++b) {
-      const half u = m < T ? ((half*)&x[2 * b])[i] : 0.0h, v = m < T ? ((half*)&x[2 * b + 1])[i] : 0.0h;
-      const float a = convert_float(sub_group_reduce_max(fmax(fabs(u), fabs(v))));
-      const float r = a > 0.0f ? 127.0f / a : 0.0f;
-      ((float*)&s)[b] = a * (1.0f / 127.0f);
-      const char i0 = convert_char_rte(convert_float(u) * r), i1 = convert_char_rte(convert_float(v) * r);
-      ((uchar*)&q)[2 * b] = as_uchar(i0), ((uchar*)&q)[2 * b + 1] = as_uchar(i1);
-      ((int*)&ab)[2 * b] = sub_group_reduce_add((int)i0), ((int*)&ab)[2 * b + 1] = sub_group_reduce_add((int)i1);
+    float v[8];
+    _Pragma("unroll") for (int j = 0; j < 8; ++j) v[j] = m < T ? convert_float(((half*)&x[j])[i]) : 0.0f;
+#ifdef HX_FLT
+    intel_sub_group_block_write8((__global uint*)xf + (size_t)m * E + c, (uint8)(as_uint(v[0]), as_uint(v[1]),
+        as_uint(v[2]), as_uint(v[3]), as_uint(v[4]), as_uint(v[5]), as_uint(v[6]), as_uint(v[7])));
+#endif
+    _Pragma("unroll") for (int p = 0; p < HX_PASSES; ++p) {
+      uchar8 q;
+      float4 s;
+      int8 ab;
+      _Pragma("unroll") for (int b = 0; b < 4; ++b) {
+        const float a = sub_group_reduce_max(fmax(fabs(v[2 * b]), fabs(v[2 * b + 1])));
+        const float r = a > 0.0f ? 127.0f / a : 0.0f, sc = a * (1.0f / 127.0f);
+        ((float*)&s)[b] = sc;
+        _Pragma("unroll") for (int j = 2 * b; j < 2 * b + 2; ++j) {
+          const char n = convert_char_rte(v[j] * r);
+          ((uchar*)&q)[j] = as_uchar(n), ((int*)&ab)[j] = sub_group_reduce_add((int)n);
+          v[j] -= convert_float(n) * sc;
+        }
+      }
+      intel_sub_group_block_write_uc8((__global uchar*)aq + p * (size_t)Q2_AQ + (size_t)m * E + c, q);
+      if (lane < 8) absum[p * (size_t)Q2_AB + (size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
+      if (lane < 4) asc[p * (size_t)Q2_SC + (size_t)(c / 32 + lane) * M + m] = ((const float*)&s)[lane];
     }
-    intel_sub_group_block_write_uc8((__global uchar*)aq + (size_t)m * E + c, q);
-    if (lane < 8) absum[(size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
-    if (lane < 4) asc[(size_t)(c / 32 + lane) * M + m] = lane == 0 ? s.x : lane == 1 ? s.y : lane == 2 ? s.z : s.w;
   }
 }
 #endif

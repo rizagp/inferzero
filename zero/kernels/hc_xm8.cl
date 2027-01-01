@@ -304,33 +304,51 @@ __kernel void hx_up(__global const uint* xh, __global const uint* w, __global co
 #endif
 
 #ifdef HX_QUANT
-// aq, asc, absum as hc_xm.cl's hx_quant. grid (8 * E / 128, M / 8), local (8, 1)
+// aq, asc, absum, xf as hc_xm.cl's hx_quant, its options too. grid (8 * E / 128, M / 8), local (8, 1)
+#ifdef Q2_AQ
+#define HX_PASSES 2
+#else
+#define HX_PASSES 1
+#define Q2_AQ 0
+#define Q2_SC 0
+#define Q2_AB 0
+#endif
 SG8
 __kernel void hx_quant(__global const uint* mixed, __global char* aq, __global float* asc, __global ushort* absum,
-                           int M, int T) {
+                       int M, int T
+#ifdef HX_FLT
+                       , __global float* xf
+#endif
+                       ) {
   const int c = get_group_id(0) * 128, t = get_group_id(1), lane = get_sub_group_local_id();
   uint8 x[8];
   UNROLL for (int j = 0; j < 8; ++j) x[j] = RD8(mixed + ((size_t)(t / 2) * KE + c / 16 + j) * 128 + (t & 1) * 64);
   UNROLL for (int i = 0; i < 8; ++i) {
     const int m = t * 8 + i;
     if (m >= M) break;
-    ushort8 q;
-    float4 s;
-    int8 ab;
-    UNROLL for (int b = 0; b < 4; ++b) {
-      const half2 u = m < T ? as_half2(((const uint*)&x[2 * b])[i]) : (half2)(0.0h),
-                  v = m < T ? as_half2(((const uint*)&x[2 * b + 1])[i]) : (half2)(0.0h);
-      const half2 w = fmax(fabs(u), fabs(v));
-      const float a = convert_float(sub_group_reduce_max(fmax(w.x, w.y))), r = a > 0.0f ? 127.0f / a : 0.0f;
-      ((float*)&s)[b] = a * (1.0f / 127.0f);
-      const char2 i0 = convert_char2_rte(convert_float2(u) * r), i1 = convert_char2_rte(convert_float2(v) * r);
-      ((ushort*)&q)[2 * b] = as_ushort(i0), ((ushort*)&q)[2 * b + 1] = as_ushort(i1);
-      ((int*)&ab)[2 * b] = sub_group_reduce_add((int)i0.x + i0.y);
-      ((int*)&ab)[2 * b + 1] = sub_group_reduce_add((int)i1.x + i1.y);
+    float2 v[8];  // (values 2 l and 2 l + 1 of each 16)
+    UNROLL for (int j = 0; j < 8; ++j) v[j] = m < T ? convert_float2(as_half2(((const uint*)&x[j])[i])) : (float2)(0.0f);
+#ifdef HX_FLT
+    UNROLL for (int j = 0; j < 8; ++j) vstore2(v[j], 0, xf + (size_t)m * E + c + j * 16 + 2 * lane);
+#endif
+    UNROLL for (int p = 0; p < HX_PASSES; ++p) {
+      ushort8 q;
+      float4 s;
+      int8 ab;
+      UNROLL for (int b = 0; b < 4; ++b) {
+        const float2 w = fmax(fabs(v[2 * b]), fabs(v[2 * b + 1]));
+        const float a = sub_group_reduce_max(fmax(w.x, w.y)), r = a > 0.0f ? 127.0f / a : 0.0f, sc = a * (1.0f / 127.0f);
+        ((float*)&s)[b] = sc;
+        UNROLL for (int j = 2 * b; j < 2 * b + 2; ++j) {
+          const char2 n = convert_char2_rte(v[j] * r);
+          ((ushort*)&q)[j] = as_ushort(n), ((int*)&ab)[j] = sub_group_reduce_add((int)n.x + n.y);
+          v[j] -= convert_float2(n) * sc;
+        }
+      }
+      intel_sub_group_block_write_us8((__global ushort*)(aq + p * (size_t)Q2_AQ + (size_t)m * E + c), q);
+      absum[p * (size_t)Q2_AB + (size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
+      if (lane < 4) asc[p * (size_t)Q2_SC + (size_t)(c / 32 + lane) * M + m] = ((const float*)&s)[lane];
     }
-    intel_sub_group_block_write_us8((__global ushort*)(aq + (size_t)m * E + c), q);
-    absum[(size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
-    if (lane < 4) asc[(size_t)(c / 32 + lane) * M + m] = ((const float*)&s)[lane];
   }
 }
 #endif

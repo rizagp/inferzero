@@ -73,7 +73,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `hc_xm.cl` | `hx_in` | item 7 | Mixer strategy, a chunk's streams into tiles of 16-bit floats | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_lo` | item 7 | Mixer strategy, its low-rank rows and the streams' weights | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_out` | item 7 | Mixer strategy, and back to floats | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
-| `hc_xm.cl` | `hx_quant` | item 7 | Mixer strategy, a chunk's block input in int8 | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
+| `hc_xm.cl` | `hx_quant` | item 7 | Mixer strategy, a chunk's block input in int8; in two passes and as floats too where the mode reads those (opt-in) | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_stage_down` | item 7 | Mixer strategy, the down rows in 16-bit floats, once a layer | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_stage_up` | item 7 | Mixer strategy, the up rows in 16-bit floats, once a layer | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
 | `hc_xm.cl` | `hx_up` | item 7 | Mixer strategy, a chunk's up projection, gates and mean | KL against f32, the B580 | default on the B-series and the 140V / 130V, fast mode (`ARC_HC_XM`) |
@@ -82,7 +82,7 @@ QTYPE 7 of `gemm.cl` (`kGemmQ8M`).
 | `hc_xm8.cl` | `hx_in` | item 7 | Mixer strategy, a chunk's streams into tiles of 16-bit floats, 8 lanes | KL against f32, the A770 | opt-in (`ARC_HC_XM`) |
 | `hc_xm8.cl` | `hx_lo` | item 7 | Mixer strategy, its low-rank rows and the streams' weights, 8 lanes | KL against f32, the A770 | opt-in (`ARC_HC_XM`) |
 | `hc_xm8.cl` | `hx_out` | item 7 | Mixer strategy, and back to floats, 8 lanes | KL against f32, the A770 | opt-in (`ARC_HC_XM`) |
-| `hc_xm8.cl` | `hx_quant` | item 7 | Mixer strategy, a chunk's block input in int8, 8 lanes | KL against f32, the A770 | opt-in (`ARC_HC_XM`) |
+| `hc_xm8.cl` | `hx_quant` | item 7 | Mixer strategy, a chunk's block input in int8, in two passes and as floats too where the mode reads those, 8 lanes | KL against f32, the A770 | opt-in (`ARC_HC_XM`) |
 | `hc_xm8.cl` | `hx_up` | item 7 | Mixer strategy, a chunk's up projection, gates and mean, 8 lanes | KL against f32, the A770 | opt-in (`ARC_HC_XM`) |
 | `hc_x.cl` | `hc_down2` | Phase 2 (the Qwen4 pilot, its blocks) | the HC mixers' two-pass int8 down projection of a prompt chunk in one launch (`ARC_HC_DOWN2`), `zero/gemm/strategies/mixer.h` | its first-use check against the two launches, golden Qwen4 | opt-in |
 | `ink_attn_x8.cl` | `ink_attn_x8` | item 7 (Inkling) | Inkling's prompt attention on 8-lane XMX (Alchemist, the Arc 140T), `ink_attn_x` with the keys and values in local memory, 10 x 8 rows a work-group (`zero/gemm/strategies/ink_attn.h`); `ARC_ATTN_PLAN=tile=3` there, checked against `ink_attn_pt` at start; Alchemist's default since 2026-12-22 (an A770's Inkling prompt +5.1 % / +7.2 % at 4K / 16K, #125), the 140T / 130T's since 2026-12-26 | KL against f32 on the laptop (`ARC_ATTN_XEMU=8`), then the A770's A B B A | default on Alchemist since 2026-12-22, on the 140T / 130T since 2026-12-26 |
