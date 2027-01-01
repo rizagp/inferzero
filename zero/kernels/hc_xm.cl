@@ -340,7 +340,7 @@ __kernel void hx_up(__global const ushort* xh, __global const ushort* w, __globa
 
 #ifdef HX_QUANT
 // The block's input: mixed's rows as int8 with a scale every 32 values, as ops.cl quant_store16 (act32) leaves them: aq
-// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. -DQ2_AQ, _SC, _AB (the modes of two passes): what the int8 values
+// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. -DQ2_AQ, _SC, _AB (two-pass modes): what the int8 values
 // miss of the 16-bit ones, rounded the same way, that much further on in each. -DHX_FLT: the rows as floats too, x
 // [token][E], for a layer with float products of its input. grid (16 * E / 128, M / 16), local (16, 1)
 #ifdef Q2_AQ
