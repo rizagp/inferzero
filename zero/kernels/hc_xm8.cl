@@ -327,7 +327,8 @@ __kernel void hx_quant(__global const uint* mixed, __global char* aq, __global f
     const int m = t * 8 + i;
     if (m >= M) break;
     float2 v[8];  // (values 2 l and 2 l + 1 of each 16)
-    UNROLL for (int j = 0; j < 8; ++j) v[j] = m < T ? convert_float2(as_half2(((const uint*)&x[j])[i])) : (float2)(0.0f);
+    UNROLL for (int j = 0; j < 8; ++j)
+      v[j] = m < T ? convert_float2(as_half2(((const uint*)&x[j])[i])) : (float2)(0.0f);
 #ifdef HX_FLT
     UNROLL for (int j = 0; j < 8; ++j) vstore2(v[j], 0, xf + (size_t)m * E + c + j * 16 + 2 * lane);
 #endif
@@ -337,7 +338,8 @@ __kernel void hx_quant(__global const uint* mixed, __global char* aq, __global f
       int8 ab;
       UNROLL for (int b = 0; b < 4; ++b) {
         const float2 w = fmax(fabs(v[2 * b]), fabs(v[2 * b + 1]));
-        const float a = sub_group_reduce_max(fmax(w.x, w.y)), r = a > 0.0f ? 127.0f / a : 0.0f, sc = a * (1.0f / 127.0f);
+        const float a = sub_group_reduce_max(fmax(w.x, w.y));
+        const float r = a > 0.0f ? 127.0f / a : 0.0f, sc = a * (1.0f / 127.0f);
         ((float*)&s)[b] = sc;
         UNROLL for (int j = 2 * b; j < 2 * b + 2; ++j) {
           const char2 n = convert_char2_rte(v[j] * r);
