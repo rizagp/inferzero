@@ -472,6 +472,8 @@ __kernel void hx1_down(__global const float* x, __global const float* out, __glo
 // floats (mixed) and as int8, a scale every 32 values (aq, asc, absum, with -DQ2_AQ's second pass; rows T .. M - 1 are
 // left as they are); lo's inject logits into inj for the next step. A work-group has 64 outputs of all four streams,
 // its threads 8 of one's. grid (HC * E), local (64 * HC)
+// out and mixed are the same buffer: a group must read and write the same outputs of it, all reads before the second
+// barrier, all writes after it. Another cut into groups needs another buffer.
 #ifdef Q2_AQ
 #define QPS 2
 #else

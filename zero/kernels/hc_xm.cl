@@ -530,7 +530,8 @@ __kernel void hx1_down(__global const float* x, __global const float* out, __glo
 // -DHX_QEND=n (one row to four): a work-group has n outputs (64, 128 or 256) of all four streams, so it adds the
 // streams itself and makes the block's input as hx1_quant does (mixed, aq, asc, absum, -DQ2_AQ's second pass too; rows
 // T .. M - 1 are left as they are); mp is not written. hx1_quant's launch and the wait for it go. grid (E / n * L),
-// local L = n * HC: a thread for 16 rows of w
+// local L = n * HC: a thread for 16 rows of w. out and mixed are then the same buffer: a group must read and write the
+// same outputs of it, all reads before the second barrier, all writes after it
 #ifdef HX_QEND
 #define QG (HX_QEND / 16)  // (a stream's threads in a work-group)
 #define HX_OUTV(val) \
