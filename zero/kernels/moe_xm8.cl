@@ -135,7 +135,12 @@ __kernel void xm8_mm(__global const ulong* addr, int off, int up, __global const
       for (int k = 0; k < 2; ++k) {
         const int i = 2 * j + k;
 #if QT == Q4_K
+#if defined(XM8_SUM) && TMX == 1  // (the row's four bytes a lane, summed over the lanes, without the matrix unit)
+        const char4 ab = as_char4(act[k]);
+        const rows_t sx = sub_group_reduce_add((int)ab.x + ab.y + ab.z + ab.w);
+#else
         const rows_t sx = xm8_dot(act[k], (uint8)0x01010101u);
+#endif
 #endif
 #pragma unroll
         for (int h = 0; h < 2; ++h) {

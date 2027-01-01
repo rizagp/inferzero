@@ -41,7 +41,7 @@ void run(ClRt& cl, const Launch& x) {
 }
 
 // Rows of random codes with scales as files have them, in the GPU's raw form
-void fill(uint8_t* to, uint32_t type, int rows, int nsb, std::mt19937& g) {
+void fill(uint8_t* to, uint32_t type, int rows, int nsb, std::mt19937& g, float* values = nullptr) {
   std::vector<uint8_t> f(gguf_sb_bytes(type));
   const size_t bp = raw_padded_sb_bytes(type);
   std::uniform_real_distribution<double> u(-0.5, 0.5);
@@ -51,6 +51,7 @@ void fill(uint8_t* to, uint32_t type, int rows, int nsb, std::mt19937& g) {
     memcpy(f.data(), &d, 2);
     if (type == GGML_Q4_K) memcpy(f.data() + 2, &m, 2);
     gpu_raw_sb(type, f.data(), to + i * bp);
+    if (values) dequant_row(type, f.data(), 256, values + (size_t)i * 256);
   }
 }
 // 16 rows side by side, one double word each in turn (ExpertStore::turn)
@@ -63,19 +64,21 @@ void turn(const uint8_t* from, uint8_t* to, int rows, size_t row_bytes) {
 
 struct Experts {
   cl_mem plain, turned;
+  std::vector<float> down;  // the distinct experts' down weights, for the sums on the CPU
 };
 Experts experts(ClRt& cl) {
   std::mt19937 g(5);
   std::vector<uint8_t> a(kRec * kDistinct), b(a.size());
+  std::vector<float> values((size_t)kDistinct * E * F);
   for (int e = 0; e < kDistinct; ++e) {
     uint8_t *p = a.data() + e * kRec, *q = b.data() + e * kRec;
     fill(p, GGML_IQ4_XS, 2 * F, E / 256, g);
-    fill(p + kDown, GGML_Q4_K, E, F / 256, g);
+    fill(p + kDown, GGML_Q4_K, E, F / 256, g, values.data() + (size_t)e * E * F);
     turn(p, q, 2 * F, E / 256 * kGu);
     turn(p + kDown, q + kDown, E, F / 256 * kDn);
   }
   const size_t all = kRec * NE * kLayers;
-  Experts x{mem(cl, all), mem(cl, all)};
+  Experts x{mem(cl, all), mem(cl, all), std::move(values)};
   for (size_t at = 0; at < all; at += a.size()) {
     CL_CHECK(clEnqueueWriteBuffer(cl.queue, x.plain, CL_TRUE, at, a.size(), a.data(), 0, nullptr, nullptr));
     CL_CHECK(clEnqueueWriteBuffer(cl.queue, x.turned, CL_TRUE, at, b.size(), b.data(), 0, nullptr, nullptr));
@@ -155,6 +158,15 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
   const std::string n = kStd + (one ? "" : kBig) + "-DXCACHE -DSG=8 -DTMX=" + r + " -DNA=" + std::to_string(8 * T);
   cl_kernel gu1 = cl.kernel(cl.build(xm8, n + " -DQT=23 -DK=2048 -DN=512"), "xm8_mm");
   cl_kernel dn1 = cl.kernel(cl.build(xm8, n + " -DQT=12 -DK=512 -DN=2048"), "xm8_mm");
+  // (one row's down again in other forms, to tell a fault of the source from one of the compiled code: 256 registers,
+  //  the codes' sum without the matrix unit, two rows a tile)
+  const std::string dn = kStd + "-DXCACHE -DSG=8 -DQT=12 -DK=512 -DN=2048 ";
+  std::vector<std::pair<const char*, cl_kernel>> forms{{"as written", dn1}};
+  if (one) {
+    forms.push_back({"256 registers", cl.kernel(cl.build(xm8, dn + kBig + "-DTMX=1 -DNA=8"), "xm8_mm")});
+    forms.push_back({"sum on the lanes", cl.kernel(cl.build(xm8, dn + "-DTMX=1 -DNA=8 -DXM8_SUM"), "xm8_mm")});
+    forms.push_back({"two rows a tile", cl.kernel(cl.build(xm8, dn + "-DTMX=2 -DNA=16"), "xm8_mm")});
+  }
   cl_kernel hq1 = cl.kernel(cl.build(xm8, kStd + "-DXCACHE -DSG=8 -DQT=12 -DK=512 -DN=2048 -DXM8_QUANT"), "xm8_quant");
   cl_kernel in1 = cl.kernel(cl.build(moe, kStd + kBig + "-DNE=256 -DNU=8 -DTM=8 -DROW_KI=2048"), "moe_row_quant");
 
@@ -221,6 +233,24 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     set_args(dn1, 0, at1[i % kLayers], down, up, s.tiles, sq, ss, s.tokens, s.weights, y1);
     run(cl, {dn1, {E / 16 * 8, nt}, {64, 1}});
   };
+  // The down product of a step's first experts on the CPU, from the int8 rows and scales the GPU made
+  auto on_cpu = [&](const Step& s, const std::vector<int8_t>& code, const std::vector<float>& scale) {
+    std::vector<float> y(nt * E);
+    for (int t = 0; t < s.t[0]; ++t)
+      for (int j = s.t[2 + 3 * t]; j < s.t[2 + 3 * t] + s.t[3 + 3 * t]; ++j)
+        for (int r = 0; r < E; ++r) {
+          const float* w = &x.down[((size_t)(s.t[1 + 3 * t] % kDistinct) * E + r) * F];
+          double v = 0;
+          for (int c = 0; c < F; ++c) v += (double)w[c] * code[j * F + c];
+          y[(size_t)j * E + r] = (float)(v * scale[j] * s.w[j]);
+        }
+    return y;
+  };
+  auto far = [&](const std::vector<float>& a, const std::vector<float>& b) {
+    double d = 0;
+    for (size_t j = 0; j < nt; ++j) d = std::max(d, apart(&a[j * E], &b[j * E], E));
+    return d;
+  };
   auto input1 = [&](int) {
     set_args(in1, 0, inb, ia, is);
     run(cl, {in1, {64, (size_t)T}, {64, 1}});
@@ -250,7 +280,33 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     CL_CHECK(clEnqueueWriteBuffer(cl.queue, hsc, CL_TRUE, 0, all.size() * 4, all.data(), 0, nullptr, nullptr));
     down0(dn0, sq, i), down1(i);
     const auto c = read(cl, y0, nt * E), d = read(cl, y1, nt * E);
-    for (size_t j = 0; j < nt; ++j) dd = std::max(dd, apart(&c[j * E], &d[j * E], E));
+    dd = std::max(dd, far(c, d));
+    if (i) continue;
+    const auto r = on_cpu(steps[0], got, sc);
+    printf("%d row%s, the down against the CPU's sums: today's %.1e of a row's rms", T, one ? "" : "s", far(r, c));
+    for (auto& f : forms) {
+      dn1 = f.second, down1(0);
+      printf(", the new one %s %.1e", f.first, far(r, read(cl, y1, nt * E)));
+    }
+    puts("");
+    // (one block of 32 input values at a time: where the sums part, in which half of a strip's 16 rows)
+    for (int b = 0; one && b < F / 32; ++b) {
+      std::vector<int8_t> only(got.size() + 512, 0);
+      for (size_t j = 0; j < nt; ++j) memcpy(&only[j * F + b * 32], &got[j * F + b * 32], 32);
+      CL_CHECK(clEnqueueWriteBuffer(cl.queue, sq, CL_TRUE, 0, only.size(), only.data(), 0, nullptr, nullptr));
+      const auto v = on_cpu(steps[0], only, sc);
+      printf("  block %2d: today's %.0e, the new", b, (down0(dn0, sq, 0), far(v, read(cl, y0, nt * E))));
+      for (auto& f : forms) {
+        dn1 = f.second, down1(0);
+        const auto n = read(cl, y1, nt * E);
+        double half[2] = {0, 0};
+        for (size_t z = 0; z < n.size(); ++z)
+          half[z / 8 % 2] = std::max(half[z / 8 % 2], std::fabs((double)n[z] - v[z]) / (std::fabs(v[z]) + 1e-3));
+        printf(" | %s %.0e %.0e", f.first, half[0], half[1]);
+      }
+      puts("");
+    }
+    dn1 = forms[0].second;
   }
   input1(0);
   std::vector<int8_t> ai((size_t)T * E);
@@ -261,7 +317,6 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
   printf("%d row%s, %.1f experts a step: gate/up apart %.1e, down %.1e of a row's rms; the hidden rows' codes at most "
          "%.3f from the value, the input's %d: %s\n",
          T, one ? "" : "s", seen, dg, dd, dq, off, bad ? "DIFFERENT" : "equal");
-  if (bad) return 1;
 
   const double mg = seen * kDown / 1e3, md = seen * (kDn * E * (F / 256)) / 1e3;  // (KB, so KB / us = GB/s)
   using Fn = std::function<void(int)>;
@@ -288,13 +343,17 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     turns4("the layer's experts", mg + md, [&](int i) { gate0(i), quant0(i), down0(dn0, hq, i); },
            [&](int i) { gate1(i), quant1(i), down1(i); });
   }
+  for (size_t f = 1; f < forms.size(); ++f) {
+    dn1 = forms[f].second;
+    printf("  down alone, %s: %.1f us\n", forms[f].first, (us_of(cl, 1, down1), us_of(cl, turns, down1)));
+  }
   printf("  the input, one scale a row: %.1f us\n", us_of(cl, turns, input1));
   for (auto* v : {&at0, &at1})
     for (cl_mem m : *v) clReleaseMemObject(m);
   for (Step& s : steps)
     for (cl_mem m : {s.tiles, s.tokens, s.weights}) clReleaseMemObject(m);
   for (cl_mem m : {aqb, ascb, fsb, inb, h0, h1, y0, y1, hq, hsc, sq, ss, ia, is}) clReleaseMemObject(m);
-  return 0;
+  return bad;
 }
 }  // namespace
 
