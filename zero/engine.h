@@ -2649,7 +2649,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (hp.hc) {  // Flash Next: each block reads the mixed streams and adds its output to every stream
       // (ARC_HC_RINV: each combine tagged 2 il + block; a mixer takes the streams' 1 / rms from the combine just before
       //  it, the tag it names: the previous layer's FFN combine, none before the first layer or the PLE layer's block)
-      if (hx_turned_) return hx_layer(L, T, Mp);  // (ARC_HC_XM: strategies/mixer_xm.h)
+      if (hx_takes(T)) return hx_layer(L, T, Mp);  // (ARC_HC_XM: strategies/mixer_xm.h)
       // (ARC_MOE_SEG's third step, moe_seg_part_ 2: the layer from its experts' down on; the part before ran in its
       //  first step, zero/engine_moe_seg.h)
       if (moe_seg_part_ != 2) {
