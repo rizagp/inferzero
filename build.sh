@@ -33,7 +33,7 @@ declare -A SRC=([runz]=zero/runz.cpp [serverz]=zero/serverz.cpp [mgpu_probe]=zer
                 [gguf_dump]=tools/gguf_dump.cpp [replay_probe]=bench/replay_probe.cpp [gemm_check]=tools/gemm_check.cpp
                 [membw_probe]=bench/membw_probe.cpp [clinfo]=tools/clinfo.cpp [gemv_grid]=bench/gemv_grid.cpp
                 [task_gen]=bench/task_gen.cpp [task_run]=bench/task_run.cpp [order_probe]=bench/order_probe.cpp
-                [pp_kit]=bench/pp_kit.cpp [gemv_bench]=bench/gemv_bench.cpp [vision_testz]=zero/vision_testz.cpp
+                [pp_kit]=bench/pp_kit.cpp [xm8_bench]=bench/xm8_bench.cpp [gemv_bench]=bench/gemv_bench.cpp [vision_testz]=zero/vision_testz.cpp
                  [hc_up1_check]=bench/hc_up1_check.cpp
                 [make_tiny_nemochonk]=tools/make_tiny_nemochonk.cpp
                 [make_tiny_nemotron]=tools/make_tiny_nemotron.cpp
