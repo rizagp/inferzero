@@ -180,6 +180,16 @@ before the two changes above, which keep the bits). One token at a time moves mo
 | one token at a time, code | 0.01681 (3,902) | 0.02012 (3,881) |
 | one token at a time, prose | 0.01530 (3,835) | 0.01768 (3,827) |
 
+- **2027-01-02, Qwen4's PLE key / value on 1,024-thread Xe-LPG: Q8_0 rows through the int8 two-pass GEMMs**
+  (`ARC_PLE_Q8`; `engine_load.h` load_weights; `ple_block`'s existing int8 path). Before: in the precise modes the pair
+  loaded as exact BF16 rows for `hc_gemm_f32`, two launches taking 186-250 ms in a 4,096-token USAGE.md prompt. After:
+  the pair loads as Q8_0 rows and runs as `ple_key` / `ple_value` in the ordinary two-pass int8 GEMMs; `hc_gemm_f32`
+  is gone and the PLE block's kernels take 58-73 ms, 130-190 ms less (about 0.8-1 % of the prompt). The 155H,
+  Qwen4-35B-A3B GSQ-RCO IQ3_XXS, `--prof`, `--npu on`. On 512 tokens of `bench/prompts/qwen-prose-3584.ids.txt`
+  against the f32 CPU reference (`--kl-ref`, `ARC_NPU_MIN=16`): KL 0.01066 -> **0.00943**, max 0.462 -> 0.150, top-1
+  492 / 512 -> 493 / 512, without near-ties 97.7 -> 98.3 %. Not bit for bit: KL-checked; `ARC_PLE_Q8=0` restores the
+  exact BF16 rows bit for bit.
+
 - **2027-01-02, Linux: four expert reads at once** (`ARC_XREAD_THREADS`; every MoE model whose experts come from the
   SSD). A read on Linux returns when it is done, and the engine asked for one after the other. Now four threads read,
   each a record of its own; on a hard disk, by the kernel's `rotational` flag, it stays one. Windows had 16 in flight

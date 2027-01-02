@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Qwen4 on 1,024-thread Xe-LPG iGPUs: the PLE key / value matrices run as Q8_0 two-pass GEMMs, about 1 % faster on a
+  4,096-token prompt.** In the precise modes the pair loaded as exact BF16 rows for `hc_gemm_f32`, two launches that took
+  186-250 ms. As Q8_0 rows they run in the ordinary int8 GEMMs: the PLE block's kernels take 58-73 ms instead, 130-190 ms
+  less. KL against the f32 reference 0.01066 -> **0.00943** (max 0.462 -> 0.150) on 512 tokens. `ARC_PLE_Q8=0` restores
+  the exact BF16 rows.
+
 - **Qwen4 in Fast on Arc B-series cards: short prompts about 23 % faster, long ones 3 %, writing 2.5 %.** The experts
   take each row of their input with one scale, in fewer and larger steps on the matrix units. On a B580 with UD-IQ4_XS a
   1,024-token prompt goes from 1,036 to 1,274 tok/s, a 4,096-token one from 4,431 to 4,564, and on the same text

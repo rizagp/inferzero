@@ -1073,6 +1073,12 @@
   // ARC_FN_KV16=1 (a test, 2026-11-21, the user for manoreken2's stray words, #4): only precise mode's attention part,
   // the K / V cache in f16 and the scores in f32, the default mode otherwise (one pass, the default experts and H8):
   // whether the int8 keys carry the cross-language words
+  // ARC_PLE_Q8: Qwen4's PLE key / value matrices as Q8_0 rows through the two-pass int8 GEMMs (precise modes), not
+  // exact BF16 rows for hc_gemm_f32; default on 1,024-thread Xe-LPG (the 155H: the pair's kernels 198-263 -> 58-73 ms)
+  bool ple_q8_rows() const {
+    static const int e = getenv("ARC_PLE_Q8") ? atoi(getenv("ARC_PLE_Q8")) : -1;
+    return e >= 0 ? e != 0 : hp.qwen4 && gemm_kind() == gemm::Kind::XeLPG && zrt::hw_threads() >= 1024;
+  }
   bool fn_kv16() const {
     static const bool env = getenv("ARC_FN_KV16") && atoi(getenv("ARC_FN_KV16")) != 0;
     return env;
@@ -1489,7 +1495,8 @@
         }
         if (il == hp.ple_layer) {
           // (precise mode: the file's BF16 rows, exact, for hc_gemm_f32 on f32 inputs; else Q8_0 for the int8 GEMMs)
-          const bool exact = fn_precise() && ple_exact_ok(p + "ple_key.weight", p + "ple_value.weight");  // (140T)
+          const bool exact = fn_precise() && !ple_q8_rows() &&
+                             ple_exact_ok(p + "ple_key.weight", p + "ple_value.weight");  // (140T)
           L.ple_key = exact ? load_exact(p + "ple_key.weight") : load_w(p + "ple_key.weight");
           L.ple_value = exact ? load_exact(p + "ple_value.weight") : load_w(p + "ple_value.weight");
           L.ple_nk = load_f32(p + "ple_norm_key.weight");
