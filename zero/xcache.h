@@ -197,6 +197,27 @@ inline std::vector<uint8_t> seen_of(const std::vector<int>& tl, int NE) {
 inline bool in_use(int key, int NE, int l, const std::vector<uint8_t>& seen) {
   return key >= 0 && key / NE == l && seen.size() == (size_t)NE && seen[key % NE] != 0;
 }
+// The layers before the current one with kernels in the command list being recorded (ARC_BATCH; zrt::Dev::rec_seq is
+// its number). With every expert cached no layer waits for the host, so one list holds several layers' kernels, and
+// they read their experts' addresses only when the list runs
+struct ListLayers {
+  struct Layer {
+    int l;
+    uint64_t list;
+    std::vector<uint8_t> seen;
+  };
+  std::vector<Layer> v;
+  // layer l has launched its last kernel, with list number `list` being recorded
+  void ended(int l, const std::vector<uint8_t>& seen, uint64_t list) {
+    std::erase_if(v, [&](const Layer& x) { return x.list != list; });
+    if (l >= 0) v.push_back({l, list, seen});
+  }
+  bool in_use(int key, int NE, uint64_t list) const {
+    for (const Layer& x : v)
+      if (x.list == list && xpools::in_use(key, NE, x.l, x.seen)) return true;
+    return false;
+  }
+};
 }  // namespace xpools
 
 // Where a prompt's expert goes in the LRU list. A prompt walks the layers in turn, so an expert it brings into the
@@ -379,6 +400,16 @@ struct XCache {
   // the layer of the last ensure() and the experts it set: kernels of that layer may still be launched
   int last_l = -1;
   std::vector<uint8_t> last_seen;
+  // and the layers before it whose kernels wait in the same recorded list. Until 2027-01-01 shrink() kept only
+  // last_l's experts: a list out of memory on a card that batches, every expert cached, ran again with the earlier
+  // layers' entries pointing at another expert, without a word
+  xpools::ListLayers list_layers_;
+  void note_layer(int l) {  // (before last_seen is set)
+    const zrt::Dev& d = zrt::D();
+    if (d.rec) list_layers_.ended(last_l, last_seen, d.rec_seq);
+    else list_layers_.v.clear();
+    last_l = l;
+  }
   uint64_t shrunk_bytes = 0;
 
   // Gives the last piece (<= 1 GiB) of the largest pool back to the driver: its experts leave the cache, except the
@@ -472,7 +503,7 @@ struct XCache {
   // is 100 % either way, but the count of hits is higher, so the stats' "experts:" line cannot be compared between
   // ARC_XALL=0 and 1, nor with logs from before 2026-12-12, for drafted or batched passes
   void skip_layer(int l, int used) {
-    last_l = l;
+    note_layer(l);
     if (last_seen.size() != (size_t)NE || last_seen[0] != 2) last_seen.assign(NE, 2);  // (2: all, set by this)
     hits += used;
   }
@@ -481,7 +512,7 @@ struct XCache {
   // keeps them. Until 2026-12-31 it kept the layer's before: a hit in the piece given back lost its record, and the
   // next kernel read another expert's through the table, without a word
   void hits_launch(int l, const std::vector<int>& tl) {
-    last_l = l;
+    note_layer(l);
     last_seen = xpools::seen_of(tl, NE);
   }
   // The GPU's own copy of layer l's xaddr row (engine_moe.h xt_tab_: a split token's missed experts read their
@@ -492,6 +523,33 @@ struct XCache {
   void gpu_row(int l, void* p) { row_l_ = l, row_gpu_ = p; }
   int row_l_ = -1;
   void* row_gpu_ = nullptr;
+  // The GPU's own copy of the whole table (engine_stream.h xtab_near, ARC_MOE_ADDR bit 1) and what it holds. A piece
+  // given back changes the table under launches tried again, so free_piece writes the copy again itself
+  void* tab_gpu_ = nullptr;
+  std::vector<uint64_t> tab_was_;  // (empty: nothing written yet, or a write that failed)
+  void gpu_table(void* p) { tab_gpu_ = p, tab_was_.clear(); }
+  bool table_current(int l) const {
+    const size_t at = (size_t)l * NE;
+    return !tab_was_.empty() && memcmp(xaddr + at, tab_was_.data() + at, (size_t)NE * 8) == 0;
+  }
+  // (waited for: the copy reads xaddr itself)
+  void write_table() {
+    const size_t n = (size_t)(NL + 1) * NE;
+    tab_was_.clear();
+    ZE_CHECK(zeCommandListAppendMemoryCopy(zrt::imm(), tab_gpu_, xaddr, n * 8, nullptr, 0, nullptr));
+    zrt::sync();
+    tab_was_.assign(xaddr, xaddr + n);
+  }
+  // Sets a launch's address arguments again (ARC_MOE_ADDR bit 2): called at the end of a shrink() that the launch's
+  // own failure, or that of the kernels recorded before it, brought about. Held only around that launch
+  std::function<void()> retake_;
+  struct Retake {
+    XCache& x;
+    Retake(XCache& c, std::function<void()> f) : x(c) { x.retake_ = std::move(f); }
+    ~Retake() { x.retake_ = nullptr; }
+    Retake(const Retake&) = delete;
+    Retake& operator=(const Retake&) = delete;
+  };
   bool in_shrink_ = false;  // (shrink's own copies out of memory: imm() -> flush -> the hook -> not again)
   struct ShrinkGuard {
     bool& b;
@@ -527,6 +585,7 @@ struct XCache {
     const uint64_t lo = (uint64_t)base, hi = lo + bytes;
     for (size_t i = 0; i < (size_t)(NL + 1) * NE; ++i)
       if (xaddr[i] >= lo && xaddr[i] < hi) xaddr[i] = xaddr_def_;
+    if (tab_gpu_ && !tab_was_.empty()) write_table();
   }
   // Gives piece c of pool p back, wherever it lies in the pool (shrink takes the last one): the experts in it leave
   // the cache, the slots after it move down by its slots and keep their addresses and their order of use. Only between
@@ -576,7 +635,11 @@ struct XCache {
     const int s0 = (int)(P->chunks.size() - 1) * per;
     char* base = (char*)P->chunks.back();
     const uint64_t bytes = (uint64_t)(P->n - s0) * P->rec + 65536;
-    const auto in_use = [&](int k) { return xpools::in_use(k, NE, last_l, last_seen); };
+    // (called for a recorded list: the experts of every layer with kernels in it)
+    const bool refused = zrt::D().rec_refused;
+    const uint64_t list = zrt::D().rec_seq;
+    const auto waits = [&](int k) { return refused && list_layers_.in_use(k, NE, list); };
+    const auto in_use = [&](int k) { return xpools::in_use(k, NE, last_l, last_seen) || waits(k); };
     // (the places of the piece's experts in use, found before anything is unlinked: too few of them, and the pool
     //  stays whole. It returned halfway until 2026-12-24, the piece's slots out of the list)
     std::vector<int> rescue, to;
@@ -584,7 +647,17 @@ struct XCache {
       if (in_use(P->key[s])) rescue.push_back(s), rescue.push_back(P->key[s]);
     for (int t = P->tail; t >= 0 && to.size() < rescue.size() / 2; t = P->prev[t])
       if (t < s0 && !in_use(P->key[t])) to.push_back(t);
-    if (to.size() < rescue.size() / 2) return false;
+    if (to.size() < rescue.size() / 2) {  // (the launch fails with the driver's error: nothing runs on moved addresses)
+      if (refused)
+        LOG_ERR("inferzero: the kernels waiting need %zu of the experts in the cache's last piece, with room for %zu\n",
+                rescue.size() / 2, to.size());
+      return false;
+    }
+    size_t early = 0;  // (of layers before the current one)
+    for (size_t i = 1; i < rescue.size(); i += 2) early += waits(rescue[i]) ? 1 : 0;
+    if (refused && !list_layers_.v.empty())
+      LOG_INF("inferzero: the kernel list that waits holds %zu layers' experts: %zu moved, %zu of them of earlier "
+              "layers\n", list_layers_.v.size() + 1, rescue.size() / 2, early);
     for (int s = s0; s < P->n; ++s) {
       const int k = P->key[s];
       // (a slot a failed prefetch freed keeps its place in the list: out of it too, before the arrays shrink)
@@ -618,9 +691,11 @@ struct XCache {
     P->next.resize(s0);
     P->chunks.pop_back();
     free_piece(base, bytes);
+    if (retake_) retake_();
     if (!budget)
       LOG_ERR("inferzero: the GPU ran out of memory (other programs use the shared GPU memory too): expert "
-              "cache reduced by %.2f GiB to %.2f GiB\n", bytes / 1073741824.0, cache_bytes / 1073741824.0);
+              "cache reduced by %.2f GiB to %.2f GiB, %zu experts in use moved\n", bytes / 1073741824.0,
+              cache_bytes / 1073741824.0, rescue.size() / 2);
     return true;
   }
 
@@ -685,14 +760,22 @@ struct XCache {
   // The RAM tier's complement is all_bytes() less this (issue #133, xbuf_auto's "GPU cache + RAM tier")
   uint64_t cache_real_bytes() const {
     uint64_t s = 0;
-    for (size_t p = 0; p < pools.size(); ++p) {
-      uint64_t sum = 0;
-      int k = 0;
-      for (size_t l = 0; l < lrec.size() && l < pool_of.size(); ++l)
-        if (pool_of[l] == (int)p && lrec[l]) sum += lrec[l], ++k;
-      s += k ? (uint64_t)((double)pools[p].n * sum / k) : (uint64_t)pools[p].n * pools[p].rec;
-    }
+    for (size_t p = 0; p < pools.size(); ++p) s += pool_real_bytes(pool_of, (int)p, pools[p].n, pools[p].rec);
     return std::min(s, cache_bytes);
+  }
+  // (the same of a cache that set_cache would make of `bytes`)
+  uint64_t real_bytes_of(uint64_t bytes) const {
+    const xpools::Plan G = xpools::choose(lrec, nloc(), bytes);
+    uint64_t s = 0;
+    for (size_t p = 0; p < G.n.size(); ++p) s += pool_real_bytes(G.pool_of, (int)p, G.n[p], G.rec[p]);
+    return s;
+  }
+  uint64_t pool_real_bytes(const std::vector<int>& of, int p, int n, uint64_t rec) const {
+    uint64_t sum = 0;
+    int k = 0;
+    for (size_t l = 0; l < lrec.size() && l < of.size(); ++l)
+      if (of[l] == p && lrec[l]) sum += lrec[l], ++k;
+    return k ? (uint64_t)((double)n * sum / k) : (uint64_t)n * rec;
   }
   // Least bytes set_cache takes: every pool holds at least one layer's experts (a prompt chunk uses all of them).
   uint64_t min_bytes() const {
@@ -915,6 +998,46 @@ struct XCache {
     const size_t n = st.take_zeroed(why);
     if (n) forget();
     return n;
+  }
+  // Complement mode: up to n pieces (1 GiB each) of the tier given back to the system, the emptiest first, the last one
+  // kept; the experts in them are read from the SSD again. Only between passes. Returns the pieces freed
+  bool late_write_ = false;  // (a prefetch failed: a copy of it may still write a record, settle_pf)
+  int tier_give(int n) {
+    if (!comp() || n <= 0) return 0;
+    auto pcs = st.comp_pieces();
+    if (pcs.size() < 2) return 0;
+    settle_all();
+    if (late_write_ || oom_said_) return 0;  // (so after a copy out of memory, demote: no piece is freed any more)
+    xh_release();
+    // (what is staged may point at a record: read again)
+    for (int h = 0; h < 2; ++h) stage_e[h].clear(), stage_src[h].clear(), stage_layer[h] = -1, stage_ra[h] = false;
+    std::sort(pcs.begin(), pcs.end());
+    std::vector<std::vector<std::pair<int, int>>> in(pcs.size());
+    std::vector<uint64_t> held(pcs.size(), 0);
+    for (int l = 0; l < NL; ++l)
+      for (int e = 0; e < NE; ++e)
+        if (const char* r = (const char*)st.ram_src(l, e)) {
+          const auto it = std::upper_bound(pcs.begin(), pcs.end(), r,
+                                           [](const char* a, const auto& b) { return a < b.first; });
+          if (it == pcs.begin()) continue;
+          const size_t i = (size_t)(it - pcs.begin()) - 1;
+          in[i].push_back({l, e}), held[i] += st.layers[l].rec;
+        }
+    std::vector<size_t> ord(pcs.size());
+    for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+    std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return held[a] < held[b]; });
+    const int k = std::min(n, (int)pcs.size() - 1);
+    xh_auto_ = false;  // (the tier no longer holds every expert the cache lacks)
+    for (int j = 0; j < k; ++j) {
+      for (const auto& [l, e] : in[ord[j]]) st.unhook(l, e);
+      st.comp_drop_piece(pcs[ord[j]].first);
+    }
+    // (their entries in the lists go now: an address may come again)
+    for (auto it = tq_.begin(); it != tq_.end();)
+      it = st.ram_src(it->first / NE, it->first % NE) == it->second ? std::next(it) : tq_.erase(it);
+    for (auto it = kept_.begin(); it != kept_.end();)
+      it = st.ram_src(*it / NE, *it % NE) ? std::next(it) : kept_.erase(it);
+    return k;
   }
   // every slot empty and nothing staged; in complement mode the tier empty too, its records free (they are copies of
   // slots). Nothing may run on this GPU meanwhile
@@ -1514,6 +1637,7 @@ struct XCache {
       }
     }
     // (a failed prefetch: its copies may not have run; the records are left unused rather than risk a late write)
+    if (!ok && !pf_dem_.empty()) late_write_ = true;
     pf_dem_.clear(), pf_hits_.clear();
   }
   // (complement mode: the tier full, a demotion takes the record of the expert demoted longest ago: an exclusive
@@ -2551,7 +2675,7 @@ struct XCache {
       if (bad) zlog::eprintf("XVERIFY layer %d (%s): %d slots differ from the file (first expert %d)\n", l,
                        prompt ? "prompt" : "generation", bad, first_bad);
     }
-    last_l = l;
+    note_layer(l);
     last_seen = seen;
     if (std::chrono::steady_clock::now() - saved_at > std::chrono::seconds(60)) save_state();
   }

@@ -80,11 +80,278 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
-- **2027-01-01, Qwen4's mixers in 16-bit floats, fast mode, the default on the B-series and Lunar Lake**
+### Qwen4's experts with one scale a row are Fast's default on 16-lane XMX (2027-01-02, `ARC_MOE_XM`)
+
+An expert's products take each input row with one scale, where every token had one for each 32 columns. Fast mode only,
+and only the layers whose experts are IQ4_XS with a Q4_K down: 40 of 40 in UD-IQ4_XS, 8 in UD-IQ3_XXS, none in
+UD-IQ2_XXS. On for the B-series where the card's expert cache and the RAM tier hold every expert (the table after this
+one), and by architecture, not timed by us, for the Arc 140V / 130V and B390. An Arc B580, UD-IQ4_XS, tok/s, the means of
+the turns:
+
+| | Earlier experts | One scale a row |
+|---|---|---|
+| a 4,096-token prompt, warm (`xmf0.0`) | 4,431 | 4,564 (+3.0 %) |
+| a 1,024-token prompt, warm | 1,036 | 1,274 (+23 %) |
+| the first 4,096-token prompt after a start, four expert reads at once (`prd0.0`) | 2,049 | 2,088 (+1.9 %) |
+| the first 1,024-token prompt, the same | 448 | 565 (+26 %) |
+| generation, 640 tokens after 4,096, both fed the same prose (`bfd0.0`) | 78.06 | 80.08 (+2.6 %) |
+| the same, code | 74.80 | 76.51 (+2.3 %) |
+| a 4,096-token prompt, a RAM tier of 11 GB | 4,423 | 4,545 (+2.8 %) |
+| UD-IQ3_XXS, a 4,096-token prompt | 4,280 | 4,316 (+0.8 %) |
+
+With less RAM for the experts, 44 % of them in the GPU's cache; generation is 640 tokens, both forms fed the same text,
+each form four times in turns:
+
+| | Earlier experts | One scale a row |
+|---|---|---|
+| a RAM tier of 11 GB, which holds all the rest (`xmd0.0`): generation, prose | 68.21 | 70.38 (+3.2 %) |
+| a 4,096-token prompt, warm, prose | 4,439 | 4,565 (+2.8 %) |
+| 4 GB, the rest read from the SSD, `ARC_XBUF=0` (`xmr0.0`): generation, prose | 51.45 | 50.54 (-1.8 %) |
+| generation, code | 45.54 | 44.83 (-1.6 %) |
+| a 4,096-token prompt, warm, prose | 2,586 | 2,531 (-2.2 %) |
+| the same, code | 2,571 | 2,529 (-1.7 %) |
+| 4 GB and 43 GB of RAM free for the OS file cache (`xmd0.0`): generation, prose | 67.03 | 66.71 (-0.5 %) |
+| a 4,096-token prompt, warm, prose | 3,357 | 3,429 (+2.1 %) |
+
+A record read while a token waits is turned on the CPU first, and the smaller cache misses 1 to 2 % more: 0.6 ms more
+a token with 4 GB, above what the kernels save. So without the switch the load asks once, before the cache is made,
+whether the cache and the tier hold every expert, and says in the log when they do not. `--ctx auto` and `--plan-for`
+decide the same way. The rule is for cards: an iGPU has no RAM tier and a larger part of its token in the experts, and
+the fork's gains were measured on an Arc 140V, so there the form is on whatever the cache holds.
+
+- Launches: 775 -> 736 a token once the experts in use have their rows' scales, 755 in the launch budget's run right
+  after a load, which makes them (`moe_rows`, `tkl0.0`); 2,173 -> 1,927 a prompt chunk of 512 tokens with expert misses.
+- The cache holds 37 experts fewer (4,489 -> 4,452, about 60 MB): on the same tokens it misses 2.3 % more on prose and
+  1.1 % more on code, which the speeds above include.
+- With each form writing its own text, generation read 69.2 -> 65.1 tok/s: that text misses 28 % more experts. So
+  forms whose logits differ are compared on given tokens (`runz --bench-fed`).
+- On Linux with one expert read at a time the first 4,096-token prompt lost 9.6 % (1,244 -> 1,125): a missing record is
+  turned on the CPU after it is read. With four reads at once the loss is gone.
+- KL against f32 over 4,096 positions, limit 0.05 in Fast, in the last table below. Tool choice: 214 -> 216 of 240.
+- A prompt's tile runs in one kernel that takes every register of a thread. Where the GPU's driver says that it spills,
+  the four kernels of `ARC_MOE_XE=0` run instead (ocloc 26.40 spills one register on the B390, none elsewhere).
+
+The steps before, generation in tok/s, each form run twice or four times in turns:
+
+- The weight rows' scales of every expert in the cache or the RAM tier are made at load (0.09 s for 10,240 experts), so
+  a missing expert is read in the RAM tier again instead of copied first. The logits are the same bits, fed 1, 2, 4 and 8
+  tokens at a time with misses.
+- One token's down projection makes each expert's input in every item of 32 outputs. The other kernel (`xm_dn1c`: once a
+  core, two threads an item) is gone: the same bits, and slower in every pair.
+
+| generation | today's experts | scales at first use | scales at load |
+|---|---|---|---|
+| whole model, RAM tier of 11 GB | 51.91 / 51.91 | 51.75 / 51.54 | 52.45 / 52.36 |
+| whole model, the tier's own size | not run | 63.58 / 63.67 | 63.48 / 63.72 |
+
+| the first 16 layers, no misses | `xm_dn1c` | `xm_dn1` |
+|---|---|---|
+| generation | 217.39 / 217.40 / 217.33 / 217.33 | 217.67 / 217.62 / 217.70 / 217.72 |
+| `moe_down`, ms of 64 tokens | 16.94 | 15.73 |
+
+With 11 GB the forms do not miss the same number of experts (6,096 / 5,046 and 4,723 / 6,392), so the 1 % there is this
+text's.
+
+The KL against f32 over 4,096 positions, limit 0.05 in Fast (the mixers in 16-bit floats in both columns; measured
+before the two changes above, which keep the bits). One token at a time moves most:
+
+| KL (same top token) | today's experts | one scale a row |
+|---|---|---|
+| a prompt of 4,096 tokens, prose | 0.02034 (3,826) | 0.02111 (3,800) |
+| a prompt of 4,096 tokens, code | 0.02289 (3,840) | 0.02370 (3,830) |
+| one token at a time, code | 0.01681 (3,902) | 0.02012 (3,881) |
+| one token at a time, prose | 0.01530 (3,835) | 0.01768 (3,827) |
+
+- **2027-01-02, Linux: four expert reads at once** (`ARC_XREAD_THREADS`; every MoE model whose experts come from the
+  SSD). A read on Linux returns when it is done, and the engine asked for one after the other. Now four threads read,
+  each a record of its own; on a hard disk, by the kernel's `rotational` flag, it stays one. Windows had 16 in flight
+  before and is as it was. A B580, `prd0.0`, Qwen4 UD-IQ4_XS in Fast, an NVMe SSD on PCIe 4.0 x4, logits equal:
+
+  | First prompt after a start | One read | Four |
+  |---|---|---|
+  | 4,096 tokens, mean of 4 runs in turns | 1,262 tok/s | 1,981 tok/s (+57 %) |
+  | 1,024 tokens, the same | 306 tok/s | 450 tok/s (+47 %) |
+  | the cache's fill, 7.65 GB | 5.2 s | 2.7 s |
+
+  - 4,096 tokens with 1 / 2 / 4 / 8 / 16 threads, two runs each: 1,244 / 2,006 / 2,193 / 1,970 / 1,909 tok/s.
+  - With a RAM tier of only 4 GB (`rgt0.0`, eight runs in turns on the same tokens, equal misses): a 512-token
+    prompt 190 -> 230 tok/s, generation with its misses 50.81 -> 51.23 tok/s, level.
+  - Later prompts find their experts in RAM and are as they were. Not timed: other models, a SATA
+    SSD, a network or FUSE drive, btrfs and ZFS (no flag to read on the last four: four threads). A virtual disk may
+    say that it turns: one read then, as before.
+
+- **2027-01-02, the block DeltaNet keeps the state's decay apart from its 16-bit floats, and is the default**
+  (`ARC_GDN_XM`; the dense Qwen3.5 / 3.6 / 3.8 in Fast and Balanced, Qwen4 in Balanced, on the B-series and, by
+  architecture, the Arc 140V / 130V and B390; the rest keeps the earlier kernels). A block multiplied the
+  state by its decay as a 16-bit float and rounded the product, an error that grew with the prompt. Now a 32-bit float
+  a head takes the decay, and a block only halves the state, which is exact. A B580, `gst0.0`, Qwen4 UD-IQ4_XS:
+
+  | KL, prose / code | Earlier kernels | Blocks of 2027-01-01 | The decay apart |
+  |---|---|---|---|
+  | Balanced, 4K, against f32 | 0.01018 / 0.01105 | 0.01072 / 0.01255 | 0.01040 / 0.01233 |
+  | Precise, 4K, against f32 (not taken there) | 0.00778 / 0.00939 | 0.00896 / 0.01139 | 0.00896 / 0.00990 |
+  | Balanced, tokens 12K to 16K, from `gdn_recur`'s logits (all in 32-bit floats; no f32 reference is that long) | 0.01093 / 0.00521 | 0.01491 / 0.00787 | 0.01131 / 0.00577 |
+  | Fast, the same | 0.0246 / 0.0125 | 0.02659 / 0.01429 | 0.02666 / 0.01230 |
+
+  - The 27B in Balanced, against f32: 0.00113 / 0.00125 -> 0.00112 / 0.00126.
+  - Not the Qwen3.6 35B UD-IQ4_XS: its KL in Fast, 2,048 positions, goes over 0.015 on one code text. A B580,
+    `gdm0.0`, earlier kernels -> the decay apart: 0.01106 -> 0.01570, a second code text 0.00583 -> 0.00623. One
+    position, 847, makes the difference: 2.74 -> 10.95 there, and 0.00973 -> 0.01036 without it. The next position
+    reads as the reference in both forms (KL 0.000, the blocks of 2027-01-01, `nrt0.0`), so the state is not damaged
+    there. Changes that leave the DeltaNet alone move that position as far (`od2`): the experts with one scale 5.73,
+    and with two passes of the dense products on top 8.18. `ARC_GDN_XM=1` still runs the blocks on it. Tool choice:
+    240 -> 239 of 240 in Fast and in Balanced.
+  - Speed, the earlier kernels -> the default, `gdm0.0`, 4,096 tokens, whole Qwen4, warm: Balanced 3,108.6 / 3,111.3 ->
+    3,314.0 / 3,315.2 tok/s (+6.6 %); Fast, where it is not the default, 4,394.1 / 4,393.0 -> 4,441.2 / 4,447.9 (+1.2 %).
+    Launches of a 512-token chunk: Qwen4 2,081 -> 2,021, the 27B 1,478 -> 1,382, the 9B 676 -> 628, the 4B 490 -> 442.
+  - Not Qwen4 in Fast: `tests/test_tool_choice.sh`, right answers of 240, `gdm0.0` and again `tqa0.0`: the earlier
+    kernels 214, the blocks 198 (22 lost, 6 gained), the earlier kernels' sums in another order
+    (`ARC_GDN_AHEAD=0`) 206 (15 lost, 7 gained). So about half of the loss is what any reordering does, but one question
+    is not: f32 starts its answer with a tool call at p 0.9999, the three forms at 0.92, 0.016 and 0.99, and the
+    blocks lost all six answers to it. Balanced 205 -> 209; the 27B loses none in either mode.
+  - Speed, the blocks of 2027-01-01 -> the decay apart: Qwen4's first 16 layers 8,170.9 / 8,166.6 -> 8,171.1 / 8,164.9
+    tok/s in Balanced, 11,197.6 / 11,221.2 -> 11,162.3 / 11,164.8 in Fast (-0.4 %); the whole model, its warm third runs,
+    3,286.4 / 3,287.2 -> 3,288.7 / 3,288.5; the 9B, 300 tokens, 3,175.6 / 3,170.2 -> 3,173.4 / 3,171.5.
+  - Removed: the form without it, and the one with the convolution in a launch of its own (as fast: the 9B at 4K 8,084.5 /
+    8,093.0 against 8,089.4 / 8,096.0).
+
+- **2027-01-01, the block DeltaNet's gated norm rotates its rows for the output product itself** (`gx_norm_rot`, with
+  `ARC_GDN_XM`; where that product runs in H8 in one pass: Qwen4's Fast mode, Qwen3.5 / 3.6 / 3.8). Before: the norm's
+  rows through memory as 32-bit floats, then `h8r_act`. Bit for bit the two launches (9B, Qwen4, 27B; last chunks of 9,
+  17, 100 and 4,095 tokens, with NaN in the buffers past the end). A B580, 4,096 tokens, `nrt0.0`, two turns each:
+
+  | Prompt | tok/s before -> after | Norm and rotations, ms |
+  |---|---|---|
+  | Qwen3.5 9B UD-Q4_K_XL, Fast | 8,078.2 / 8,086.8 -> 8,211.9 / 8,184.9 | 37.6 -> 30.7 |
+  | Qwen3.8 27B IQ3_S, first 16 layers | 10,998.7 / 11,047.5 -> 11,096.4 / 11,105.0 | 27.3 -> 22.9 |
+  | Qwen4 UD-IQ4_XS, Fast, first 16 layers | 11,256.0 / 11,221.5 -> 11,295.9 / 11,296.5 | 10.6 -> 7.2 |
+  | The same, 1,024 tokens | 6,534.2 / 6,504.1 -> 6,550.5 / 6,562.8 | |
+  | Qwen4, the whole model | 4,130.2 / 4,151.4 -> 4,153.1 / 4,153.4 | 27.3 -> 18.4 |
+
+  - Not taken: one token a read with 128 registers (9B 8,140.8 / 8,169.2, 27B 11,026.6 / 10,992.7, Qwen4's first 16
+    layers 11,276.5 / 11,267.9).
+
+- **2027-01-01, the DeltaNet of prompt chunks in blocks of 16 tokens on the matrix units, every mode** (`ARC_GDN_XM`, then `=2`,
+  `zero/kernels/gdn_xm.cl`; the form of 2027-01-02 above replaced it). Before: `gdn_ahead.cl`'s three kernels. A B580,
+  `gxd0.1`, two turns each, before -> after:
+
+  | Prompt | tok/s | DeltaNet, ms of the prompt |
+  |---|---|---|
+  | Qwen4 UD-IQ4_XS, Balanced, 4,096 tokens | 3,085.8 / 3,086.4 -> 3,288.6 / 3,290.0 | 129.8 -> 47.2 |
+  | Qwen4, Precise, first 16 layers, 4,096 | 6,903.4 / 6,909.2 -> 7,317.6 / 7,318.8 | 51.8 -> 18.9 |
+  | Qwen3.8 27B IQ3_S, Balanced, 4,096 | 2,143.4 / 2,144.3 -> 2,421.4 / 2,423.2 | 360.2 -> 95.9 |
+  | Qwen3.5 9B UD-Q4_K_XL, Fast, 300 | 3,073.6 / 3,073.7 -> 3,173.3 / 3,176.9 | 6.6 -> 3.0 |
+
+  - KL against f32, before -> after, prose then code: Qwen4 Balanced 0.01018 -> 0.01072, 0.01105 -> 0.01255; Precise
+    0.00778 -> 0.00896, 0.00939 -> 0.01139; the 27B Balanced 0.00113 -> 0.00109, 0.00125 -> 0.00121. Qwen4 and Flash
+    Next keep the earlier DeltaNet in Precise.
+  - What each part takes of Qwen4's KL, prose / code, 4,096 positions (the limit in Balanced and Precise is 0.015):
+
+    | Part | Fast | Balanced | Precise |
+    |---|---|---|---|
+    | The mode before these parts | 0.02036 / 0.02319 | 0.01018 / 0.01105 | 0.00778 / 0.00939 |
+    | Mixers in 16-bit floats (`ARC_HC_XM`) | -0.00002 / -0.00030 | not used there | not used there |
+    | DeltaNet in blocks (`ARC_GDN_XM=2`) | -0.00025 / -0.00122 | +0.00054 / +0.00150 | +0.00118 / +0.00200 |
+    | Experts with one scale a row (`ARC_MOE_XM`, off at the time) | +0.00077 / +0.00081 | not run | not run |
+    | For scale: `gdn_recur` for `gdn_ahead`, the same sums in another order | +0.00032 / -0.00127 | not run | not run |
+
+    Each part was read alone against its own base (the experts on top of the mixers), not all of them together.
+    In Fast, a mere change of the order of sums moves the KL as much as these parts do.
+
+- **2027-01-01, the RAM tier leaves more RAM free above what the GPU driver keeps, and gives some back when the system
+  swaps** (`grow`, `give_back`, `zero/xram_plan.h`; `plat::gpu_host_limit`; `tier_give_back`, `zero/engine_stream.h`;
+  `ARC_XTIER_GIVE=0` turns the giving back off). Before, an automatic tier short of the experts the GPU's cache does not
+  hold grew until 4 GiB of RAM were free. Flash Next UD-IQ4_XS (62.1 GiB of experts, 1,603 slots), B580, 45 GB of RAM,
+  Fast, 1,024 tokens, one run a size (24 GiB ran twice before: 56.4 and 61.6 tok/s):
+
+  | RAM tier | prompt | least RAM free | swapped in |
+  |---|---|---|---|
+  | 20 GiB | 59.2 tok/s | 22.0 GB | 0 |
+  | 24 GiB | 61.8 | 18.2 | 0 |
+  | 28 GiB | 64.5 | 14.5 | 0.1 GB |
+  | 32 GiB | 66.9 | 10.4 | 0.1 |
+  | 36 GiB | 68.9 | 6.6 | 0.5 |
+  | 38.6 GiB, the automatic size before | not done after 482 s | 4.2 | 62 |
+
+  - With the file cache filled before the run: 62.5, 65.4 and 67.1 tok/s at 24, 28 and 32 GiB, no swap.
+  - Now the part of a tier above what Linux' GPU drivers keep of host memory (`pages_limit` of the ttm module, half the
+    RAM, 22.6 GiB there) leaves 10 GiB free instead of 4: 32.7 GiB there. The automatic size again, the same model and
+    prompt (`tgr.0`; `fnw.0` before; MemFree and Shmem are the least and the most of samples 3 s apart):
+
+    | run | tier | time | swapped in | least MemFree | most Shmem |
+    |---|---|---|---|---|---|
+    | before, 8 tokens | 38.6 GiB | not done after 482 s | 62 GB | | |
+    | a1, 8 tokens | 32.7 GiB | 64 s | 0 | 3.1 GB | 0.5 GB |
+    | a2, 8 tokens | 32.8 GiB | 54 s | 0 | 3.1 GB | 0.1 GB |
+    | ca, 8 tokens, the file cache filled first | 32.8 GiB | 54 s | 0 | 2.1 GB | 0.1 GB |
+    | g0, 96 tokens | 32.7 GiB, 3 given back | 75 s | 2.4 GB | 0.6 GB | 13.1 GB |
+    | h0, h1, h2, 96 tokens, without the CPU's experts (`tg2.1`) | 32.7 to 32.8 GiB | 61, 66, 61 s | 0 | 0.5, 5.4, 4.7 GB | 0.5, 3.7, 0.1 GB |
+  - The prompt ran at 67.0 / 68.1 / 67.8 tok/s in a1 / a2 / ca.
+  - Six of these seven runs at the new size did not swap. In g0, 13.1 GB went to shared memory at the end of the tier's
+    fill and were back within 12 s. What sets that off is open. All seven stood above `pages_limit`, so that is only the
+    size from which more stays free. MemFree was as low, 0.3 and 0.4 GB, in the runs at 28 and 32 GiB with the file
+    cache filled first, and Shmem stayed at 0.1 GB.
+  - Giving room back keeps the logits: with `ARC_XTIER_GIVE=2` (a GiB at every look), 5,000 tokens and 192 more, without
+    the CPU's experts, two runs gave 16 times, from 32.6 and 32.8 down to 17.0 GiB, with the 193 rows of a run that gave
+    nothing back, bit for bit (`tg4.1`). With the CPU's experts a third run gave as often and ended cleanly; its logits
+    were not compared, as the CPU rounds differently. A real shortage has made the tier give back once, in g0.
+  - The same as before: tiers up to that limit, sizes set by hand, splits, integrated GPUs, Windows.
+
+- **2027-01-01, loading: requantized rows written where they stay** (`requant_rows_to`, `src/quants.h`; `load_head`,
+  `host_fill`, `zero/engine_load.h`). Reported by manoreken2 on #131 with measurements of a build of their own. Before,
+  a float output head, or one that `ARC_HEAD_Q` requantizes, was decoded whole to f32 first, and each requantized piece
+  was made in memory of its own, filled with zeros, and copied.
+  - Bit for bit: the logits of the 27B (GSQ-RCO IQ3_S) as it is and with its head in Q4_0 and Q5_0, and of Xiaomi-OCR
+    (BF16) as it is and with its head in Q5_0. `tests/test_quant_rows.cpp` compares 28 source types with the old form.
+  - An A770 on PCIe 4.0 x4, files in the page cache, the load in ms, before after after before twice:
+
+    | File | Before, ms | After, ms | Most RAM of its own (RssAnon) |
+    |---|---|---|---|
+    | Xiaomi-OCR BF16, every matrix requantized | 2,847 / 2,842 / 2,865 / 2,830 | 2,467 / 2,455 / 2,444 / 2,454 | 1,301 -> 334 MB |
+    | The 27B, `ARC_HEAD_Q=q4_0` | 9,286 / 9,241 / 9,287 / 9,265 | 7,103 / 7,027 / 7,112 / 7,114 | 5,605 -> 761-775 MB |
+    | The 27B as it is, nothing requantized | 4,457 / 4,414 / 4,430 / 4,436 | 4,392 / 4,451 / 4,430 / 4,422 | 229 -> 229 MB |
+
+    Not measured: DeepSeek-V4.1 (the report's case, too large for the test machine), several GPUs, an MXFP8 file, other
+    cards.
+
+- **2027-01-01, the sparse attention scores only the blocks its rows see** (`qsa_score`'s rows, `zero/engine_qwen.h`).
+  Qwen4 and Flash Next, prompt chunks. Before, a group of 256 rows was scored against every block of the chunk; the
+  selection reads only a row's own blocks, and none where the row sees no more than it may select. Of a first chunk of
+  4,096 tokens, 2,048 selected, 39 % of the scores are left. The saving is largest for short prompts: in later chunks
+  most blocks are older than every row and are still scored.
+  - Bit for bit, both cards: Qwen4 UD-IQ4_XS, Fast and Balanced, prompts of 4,096, 6,000 and 16,000 tokens; passes of 8
+    rows after 2,100 tokens; a small Flash Next test file at 16,000 tokens.
+  - Qwen4 UD-IQ4_XS, Fast, the first 16 of 40 layers, before -> after; the prompts before after after before:
+
+    | GPU, prompt | `qsa_score`, ms | All kernels, ms | Prompt, tok/s |
+    |---|---|---|---|
+    | B580, 4K | 5.47 -> 2.07 | 368.2 -> 365.6 | 9,869.6 / 9,903.6 / 9,944.8 / 9,693.3 |
+    | the same, 16K | 38.93 -> 31.74 | 1,516.5 -> 1,509.6 | 9,639.3 / 9,708.3 / 9,705.3 / 9,651.3 |
+    | A770, 4K | 6.92 -> 3.31 | 489.7 -> 482.8 | 7,439.4 / 7,362.0 / 7,400.5 / 7,311.9 |
+    | the same, 16K | 50.51 -> 42.54 | 1,968.5 -> 1,960.2 | 7,488.7 / 7,497.7 / 7,470.3 / 7,478.6 |
+
+    The B580's 16K prompt gains 0.6 %. Its 4K runs before are 1.8 % apart, so they show nothing; the A770 is level.
+    The other kinds run the same code and are not timed.
+
+- **2027-01-01, the n-gram block's gate: a work-group a stream for 8 rows or fewer** (`ple_gate`). Qwen4 and Flash Next.
+  Before, one work-group took the block's streams one after another, on 16 threads of the GPU.
+  - Bit for bit, both cards: Qwen4 UD-IQ4_XS, Fast and Balanced, a prompt of 4,096 tokens and passes of 1 and 8 rows; a
+    small Flash Next test file, passes of 1 and 8 rows and 16,000 tokens.
+  - Generation, Qwen4 UD-IQ4_XS, Fast, the first 16 of 40 layers, no expert misses, before after after before twice. The
+    block runs once a token, so its share of the whole model is smaller. The runs also held the shorter read-ahead of
+    docs/tuning.md section 9, which Qwen4 does not use:
+
+    | GPU | `ple`, ms of 64 tokens | All kernels, ms | Before, tok/s | After, tok/s |
+    |---|---|---|---|---|
+    | B580 | 2.37 -> 0.97 | 289.6 -> 288.1 | 207.26 / 207.34 / 207.30 / 207.37 | 208.37 / 208.36 / 208.34 / 208.39 |
+    | A770 | 4.32 -> 2.41 | 374.8 -> 373.0 | 162.72 / 162.57 / 162.80 / 162.95 | 163.62 / 163.57 / 162.26 / 163.73 |
+
+    +0.5 % on the B580; on the A770 +0.3 % in the mean, with one run below those before. The other kinds are not timed.
+- **2027-01-01, Qwen4's mixers in 16-bit floats, fast mode, the default on the B-series, Lunar and Panther Lake**
   (`zero/kernels/hc_xm.cl`, `zero/gemm/strategies/mixer_xm.h`; `ARC_HC_XM`, `GpuDefaults::hc_xm`). From
   MarkusSecundus's fork for the Arc 140V (NOTICE), changed: a prompt's streams stay halves in tiles between the mixers,
-  a block's output is added to them inside the next down projection (-DHX_PEND), a small pass quantizes the block's input
-  inside its up projection (-DHX_QEND). Qwen4 UD-IQ4_XS on a B580, before -> after:
+  a block's output is added to them inside the next down projection (-DHX_PEND), a small pass quantizes the block's
+  input inside its up projection (-DHX_QEND). Qwen4 UD-IQ4_XS on a B580, before -> after:
   - Prompts, tok/s, two turns each:
 
     | Part of the model | 4,096 tokens | 1,024 tokens |
@@ -94,14 +361,25 @@ That property is what every speed change is held to:
 
     Experts read in the whole model's 4,096: 2,681 -> 2,660. The kernels of 16 layers: 363.8 -> 313.4 ms. The add
     inside the down projection alone: 318.7 -> 313.4 ms, 11,607 / 11,593 -> 11,787 / 11,780 tok/s, the same bits.
-  - Generation after 4,096 tokens, tok/s: the first 16 layers 207.27 / 207.44 -> 209.58 / 209.60; the whole model
-    61.31 / 61.35 (5,072 misses) -> 64.15 / 64.54 (4,935 misses). The misses decide the second: an earlier run of the
-    mixers and the experts with one scale a row (`ARC_MOE_XM`) together had 69.4 / 69.7 -> 69.6 / 69.5 with 3,653 ->
-    3,855 misses. 1.1 % is the kernels' part.
+  - Generation after 4,096 tokens, tok/s: the first 16 layers 207.37 - 207.49 -> 211.02 - 211.25 (four turns each, no
+    misses): 1.8 %, the kernels' part. The whole model 64.61 / 64.63 (4,731 misses) -> 66.28 / 66.34 (4,539 misses).
+    The down projection's sums in slices of 256 values, a thread each, for one row to four; slices of 512 gave
+    209.63 - 209.67 and 65.62 / 65.63 (4,617 misses). KL one token at a time over 2,048 positions: prose 0.01880 ->
+    0.01849, code 0.02245 -> 0.02219; the same top token 1,908 -> 1,908 and 1,918 -> 1,912.
   - KL against f32, before -> after: prose 0.02036 -> 0.02034, code 0.02319 -> 0.02289. Not bit for bit.
   - GPU memory: none a layer; the expert cache 7.08 -> 7.12 GiB.
-  - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, cores of another size than 64 threads
-    (Panther Lake), splits, DFlash2, more than 8 chats at once. The Arc 140V / 130V by architecture, not timed.
+  - As the default, against main before it (`hxo0.0` to `hxo0.2`, `bud.6`, a B580): with `ARC_HC_XM=0` Fast's logits and
+    without a switch Balanced's are main's bit for bit, in chunks and in passes of 1 and 5 rows. The server answered
+    a chat, a repeated chat, a chat with `--mtp`, two chats at once and a question about a picture; the greedy texts
+    are others than before, as the logits are. Tool calls: 214 of 240 right before and after, 12 lost and 12 gained.
+    Launches of the budget's prompt row in Fast: 2,044 -> 1,888; none over the budget on the B580, the A770 and a 245K.
+    Generation in turns, before after after before: 64.33 / 66.08 / 66.07 / 64.32 tok/s (misses 4,956 -> 4,770). The
+    prompt in the same runs, each the first after its start, so about 3,200 experts came from the SSD:
+    1,390.7 / 1,321.9 / 1,394.4 / 1,306.0 tok/s, no difference that shows.
+  - Not taken (the int8 mixers run, as before): Balanced and Precise, 8 lanes, splits, DFlash2, more than 8 chats at
+    once. The Arc 140V / 130V and the B390 by architecture, not timed: Panther Lake reports 10 threads an engine, but
+    its builds of these kernels with 128 registers run 8 and those with 256 run 4, the B580's group sizes, and none of
+    them spills.
 
 - **2027-01-01, Balanced's one-token attention: the f16 window in splits of 32 keys, the older keys over the seen
   tiles** (`attn_decode -DQLIST -DRING_KEYS=32`; `ARC_ATTN_PLAN`'s `rk`, `KindAttn::dec_rk`). Qwen4 in Balanced with one

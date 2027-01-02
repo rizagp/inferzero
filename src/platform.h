@@ -41,6 +41,7 @@
 #include <sys/file.h>  // (flock: BuildLock)
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>  // (major, minor: AsyncFile::on_hard_disk)
 #include <sys/syscall.h>  // (SYS_ioprio_set: io_background_this_thread)
 #include <unistd.h>
 #ifndef __stdcall
@@ -292,6 +293,23 @@ class AsyncFile {
     return true;
 #endif
   }
+#ifndef _WIN32
+  // the open file lies on a disk that turns, by the kernel's flag for it (root: another folder, for the test). false
+  // too where there is none to read: a network or FUSE filesystem, or one over several disks (btrfs, ZFS)
+  bool on_hard_disk(const char* root = "/sys/dev/block") const {
+    struct stat st;
+    if (fd_ < 0 || fstat(fd_, &st) != 0) return false;
+    const std::string d = std::string(root) + "/" + std::to_string(major(st.st_dev)) + ":" +
+                          std::to_string(minor(st.st_dev));
+    for (const char* p : {"/queue/rotational", "/../queue/rotational"})  // (a partition's flag is its disk's)
+      if (FILE* f = fopen((d + p).c_str(), "re")) {
+        const int c = fgetc(f);
+        fclose(f);
+        return c == '1';
+      }
+    return false;
+  }
+#endif
   // waits for one of the n slots in ss to finish: its index in ss, or -1 (the wait failed)
   int wait_any(const int* ss, int n) {
 #ifdef _WIN32
@@ -303,6 +321,17 @@ class AsyncFile {
 #else
     (void)ss;
     return n > 0 ? 0 : -1;  // (every read finished in start)
+#endif
+  }
+  // whether wait_any would return at once (on Linux it always does)
+  bool ready(const int* ss, int n) const {
+#ifdef _WIN32
+    HANDLE evs[kMaxSlots];
+    for (int i = 0; i < n; ++i) evs[i] = ev_[ss[i]];
+    return WaitForMultipleObjects((DWORD)n, evs, FALSE, 0) != WAIT_TIMEOUT;
+#else
+    (void)ss, (void)n;
+    return true;
 #endif
   }
   // the finished read on slot s: true when it read everything it asked for
@@ -874,6 +903,38 @@ inline MemInfo read_meminfo() {
   return parse_meminfo(text);
 }
 #endif
+// Bytes the system has swapped in and out since its start, from a /proc/vmstat text (pages of 4 KB); ok: both found
+struct SwapCount {
+  uint64_t in = 0, out = 0;
+  bool ok = false;
+};
+inline SwapCount parse_vmstat(const char* text) {
+  SwapCount c;
+  int found = 0;
+  for (const char* p = text; p && *p;) {
+    unsigned long long n = 0;
+    if (sscanf(p, "pswpin %llu", &n) == 1) c.in = (uint64_t)n * 4096, ++found;
+    else if (sscanf(p, "pswpout %llu", &n) == 1) c.out = (uint64_t)n * 4096, ++found;
+    p = strchr(p, '\n');
+    if (p) ++p;
+  }
+  c.ok = found == 2;
+  return c;
+}
+// (not ok on Windows)
+inline SwapCount swap_count() {
+#ifdef _WIN32
+  return {};
+#else
+  FILE* f = fopen("/proc/vmstat", "r");
+  if (!f) return {};
+  static thread_local char text[32768];
+  const size_t n = fread(text, 1, sizeof text - 1, f);
+  fclose(f);
+  text[n] = 0;
+  return parse_vmstat(text);
+#endif
+}
 // The physical memory free now, in bytes (GlobalMemoryStatusEx's ullAvailPhys; Linux: read_meminfo). 0 when unknown.
 inline uint64_t ram_available() {
   if (ram_planned().total) return ram_planned().avail;
@@ -907,6 +968,22 @@ inline uint64_t ram_total() {
 #else
   return (uint64_t)sysconf(_SC_PHYS_PAGES) * (uint64_t)sysconf(_SC_PAGESIZE);
 #endif
+}
+// The host memory Linux' GPU drivers keep where it is, in bytes: the ttm module's pages_limit, half the RAM unless set;
+// beyond it they move buffers out to shared memory. Half the RAM where it cannot be read, and in a plan. Not for
+// Windows, whose own limit is its budget (zrt::video_budget)
+inline uint64_t gpu_host_limit() {
+  const uint64_t half = ram_total() / 2;
+#ifndef _WIN32
+  if (!ram_planned().total)
+    if (FILE* f = fopen("/sys/module/ttm/parameters/pages_limit", "r")) {
+      unsigned long long n = 0;
+      const bool ok = fscanf(f, "%llu", &n) == 1 && n > 0;
+      fclose(f);
+      if (ok) return (uint64_t)n * (uint64_t)sysconf(_SC_PAGESIZE);
+    }
+#endif
+  return half;
 }
 // A FILE*'s position past 2 GB (_fseeki64 / _ftelli64; fseeko / ftello on Linux, whose off_t is 64-bit there)
 inline int fseek64(FILE* f, int64_t off, int whence) {
