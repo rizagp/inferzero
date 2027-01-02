@@ -3857,6 +3857,18 @@ before the two changes above, which keep the bits). One token at a time moves mo
   54 ok, 0 not ok, the decoding tile (=1) bit for bit with decode_w8 + the tile. Speed: none (an opt-in form removed);
   memory: none.
 
+- **2026-12-27, Qwen4 / Flash Next prompt: `hc_down2` with 8 tokens a sub-group on Xe-LPG (`ARC_HC_DOWN2`,
+  `ARC_HC_DOWN2_TM`; `zero/kernels/hc_x.cl` `HD_TM=8`, `zero/gemm/strategies/mixer.h`, `zero/gemm/kind_defaults.h`).**
+  The two int8 passes of the HC mixers' down projection in one launch, each weight superblock read once; the 16-token
+  form spilled/under-filled Xe-LPG, 8 tokens has no spills and twice the work-groups. Qwen4 35B A3B UD-IQ3_XXS
+  4k prompt fast Q8/Q8, A B B A, `--prof`: `hc_down` 733.7 / 820.7 -> **584.2 / 618.1 ms** (9.2 -> 7.4-7.5 %,
+  3.56-3.98 -> 4.73-5.00 TOPS), GPU kernel total 8017 / 8960 -> **7805 / 8327 ms**, prompt 432 / 401 -> 453 / 405
+  tok/s. Qwen4 35B A3B GSQ-RCO + ngram 4k prompt: `hc_down` 763.7 / 836.6 -> **573.2 / 595.1 ms**, GPU total
+  8189 / 8971 -> **7776 / 7786 ms**, prompt 369 / 422 -> 441 / 434 tok/s. Logits bit-identical on both
+  (`2d9e043d…`, `7cc304b7…`) and on `--faster-precise` (`7493621b…`).
+  With 16 sub-groups along y a work-group (`ARC_HC_DOWN2_WGY`, 256 threads sharing columns' weights in L1): Qwen4
+  GSQ-RCO + ngram `hc_down` 603.3 / 604.2 -> **579.8 / 569.0 ms**, GPU total 8138 / 8025 -> **7990 / 8172 ms**,
+  bit-identical (`7cc304b7…`).
 - **2026-12-21, Muse Glimmer on every weight type, checked with a tiny synthetic model** (`tools/make_tiny_glimmer.cpp`,
   `tools/tiny_gguf.h`; `tools/ref_glimmer.h` REF_ATTQ; `zero/gemm_check.h` the attention's shapes). No engine change:
   the check of every GGUF type the engine reads (CONTRIBUTING.md 3.2) without the 16 GB model. The tiny model has the

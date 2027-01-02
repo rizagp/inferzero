@@ -464,10 +464,11 @@ __kernel void hc_upmix(__global const uint* restrict wq, __global const uint* re
 // Bit for bit those launches': the integer sums are exact, each pass's float sums are made with gemm.cl's expressions
 // in its order (per 32-block fma(dlo, c0, fma(dhi, c1, s)), per superblock fma(a, s, r)), and C = r1 + r0 is the
 // second launch's v += C.
-// Options: -DHD_TM=16 / 32 tokens a sub-group; -DHD_XMX 16-lane DPAS (with -DTILE_EMU emulated), -DHD_XMX8 8-lane DPAS
+// Options: -DHD_TM=8 / 16 / 32 tokens a sub-group; -DHD_XMX 16-lane DPAS (with -DTILE_EMU emulated), -DHD_XMX8 8-lane DPAS
 // (with -DX8_EMU emulated), else DP4a. Weights: gemm.cl's W8 form of Q8_0 (16 columns a group, 64 words a superblock
 // a lane, a header of 8 scales).
-// grid (16 x N / 16, M / HD_TM), local (16, 1); -DHD_XMX8: grid (8 x N / 16, M / HD_TM), local (8, 2).
+// grid (16 x N / 16, M / HD_TM), local (16, wgy) with wgy from hc_down2_wgy (16 on Xe-LPG, 1 elsewhere);
+// -DHD_XMX8: grid (8 x N / 16, M / HD_TM), local (8, 2).
 #ifdef HD_TM
 #define HD_T8 (HD_TM / 8)
 #ifdef HD_XMX8

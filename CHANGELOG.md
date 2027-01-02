@@ -1392,6 +1392,14 @@
   5 % there with one conversation (#121); their gain of 3-7 % with 4-8 conversations at once stays only with
   `ARC_XHOST=2` set by hand.
   `ARC_XHOST=0` turns it off; iGPUs have no RAM tier and are unchanged.
+- **Qwen4 / Flash Next prompt: the HC mixers' down projection in one launch, on Xe-LPG.** `hc_down2` now runs on
+  Xe-LPG with `HD_TM=8` (8 tokens a sub-group, no spills, twice the work-groups): the two int8 passes read each
+  weight superblock once. Qwen4 35B A3B 4k prompt, A B B A, bit-identical logits: `hc_down` 737-821 -> 584-618 ms
+  (share 9.2 -> 7.5 %, 3.56-3.98 -> 4.73-5.00 TOPS), GPU kernel total 8.02-8.96 -> 7.81-8.33 s. The 16-token form
+  stays off on Xe-LPG (occupancy/spills); `ARC_HC_DOWN2_TM=8/16` overrides. Qwen4 GSQ-RCO + ngram: `hc_down`
+  764-837 -> 573-595 ms, prompt 9.71-11.11 -> 9.28-9.43 s. Qwen4 precise logits also bit-identical.
+  `hc_down2` groups 16 sub-groups along y per work-group on Xe-LPG (`ARC_HC_DOWN2_WGY`, 256 threads sharing their
+  columns' weights in L1): Qwen4 GSQ 4k prompt `hc_down` 603 / 604 -> 580 / 569 ms further, bit-identical (`7cc304b7…`).
 - **Muse Glimmer is checked on every weight type.** `tools/make_tiny_glimmer` writes a small Glimmer with the real
   file's layout and random weights, of any GGUF type or the real file's mix; it shares its encoders and writer with
   `make_tiny_inkling2` (`tools/tiny_gguf.h`). KL against the f32 reference on 26 types: 0.0006-0.0044 (the real mix

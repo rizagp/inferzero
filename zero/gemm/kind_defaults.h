@@ -678,6 +678,12 @@ struct GpuDefaults {
   bool hc_upmix_2d = false;
   // a prompt chunk's hc_down, both int8 passes in one launch (hc_x.cl hc_down2, ARC_HC_DOWN2; set in defaults_for)
   bool hc_down2 = false;
+  // hc_down2's tokens a sub-group (-DHD_TM=8 / 16, ARC_HC_DOWN2_TM; set in defaults_for): 8 on Xe-LPG
+  // (0 bytes spill at 256 registers, twice the work-groups), 16 elsewhere
+  int hc_down2_tm = 16;
+  // hc_down2's sub-groups along y (ARC_HC_DOWN2_WGY; set in defaults_for): 16 on Xe-LPG (256 work-items a work-group (16 sub-groups of 16 lanes),
+  // their columns' weights shared in L1), 1 elsewhere
+  int hc_down2_wgy = 1;
   // one token's expert gate / up with its superblock loop unrolled (decode_moe.cl -DMOE_NSB, ARC_MOE_T1_AHEAD; set
   // in defaults_for)
   bool moe_t1_ahead = false;
@@ -1062,6 +1068,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  Alchemist since 2026-12-23 (#284): 8-lane DPAS sequential pass 0 -> 1, 0 spill at 256 GRF, bit for bit; A770
   //  Qwen4 UD-IQ4_XS pp4096 fast +4.04 %, precise +2.15 %, hc_down 252 -> 173 ms)
   d.hc_down2 = x8 && dpas;
+  if (k == Kind::XeLPG) d.hc_down2 = true;
+  d.hc_down2_tm = k == Kind::XeLPG ? 8 : 16;
+  d.hc_down2_wgy = k == Kind::XeLPG ? 16 : 1;
   // (2026-12-19, bit for bit: one token's expert gate / up with its K loop unrolled, the loads ahead. A B70 ran it
   //  at 52 % of its bandwidth, 1.31 ms of a 10.8 ms token after 16K (#122). On on Xe-LPG: the laptop's 125H gate /
   //  up -4.0 %, down -6.3 % a launch, generation +1.0 %; the other kinds until measured)

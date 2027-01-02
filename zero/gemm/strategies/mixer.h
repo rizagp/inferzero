@@ -182,11 +182,37 @@ static int hc_down2_env() {
   static const int e = getenv("ARC_HC_DOWN2") ? std::clamp(atoi(getenv("ARC_HC_DOWN2")), 0, 3) : -1;
   return e;
 }
+// the work-group's sub-groups along y (16 tokens each, sharing their columns' weights in L1):
+// ARC_HC_DOWN2_WGY=1 / 2 / 4 / 8 / 16, else the kind's (gemm::GpuDefaults::hc_down2_wgy): 16 on Xe-LPG (bit for bit:
+// Qwen4 GSQ 4k prompt hc_down 603 / 604 -> 580 / 569 ms); 1 elsewhere
+int hc_down2_wgy() const {
+  static const int e = [] {
+    const char* s = getenv("ARC_HC_DOWN2_WGY");
+    if (!s) return -1;
+    const int v = atoi(s);
+    if (v == 1 || v == 2 || v == 4 || v == 8 || v == 16) return v;
+    zlog::eprintf("inferzero: ARC_HC_DOWN2_WGY=%s not supported (1, 2, 4, 8 or 16): the kind's default\n", s);
+    return -1;
+  }();
+  return e > 0 ? e : gemm_defaults().hc_down2_wgy;
+}
+int hc_down2_tm() const {
+  static const int e = [] {
+    const char* s = getenv("ARC_HC_DOWN2_TM");
+    if (!s) return -1;
+    const int v = atoi(s);
+    if (v == 8 || v == 16) return v;
+    zlog::eprintf("inferzero: ARC_HC_DOWN2_TM=%s not supported (8 or 16): the kind's default\n", s);
+    return -1;
+  }();
+  return e > 0 ? e : gemm_defaults().hc_down2_tm;
+}
 // 0: not here, 1 DP4a, 2 16-lane XMX, 3 16-lane XMX emulated, 4 8-lane XMX, 5 8-lane XMX emulated
 int hc_down2_form(const GpuWeight& down, int Mp) const {
   const int env = hc_down2_env();
   if (env == 0 || (env < 0 && !gemm_defaults().hc_down2)) return 0;
-  if (down.type != GGML_Q8_0 || down.gemm_qtype != GGML_Q8_0 || x16_ || down.K % 256 || down.N % 16 || Mp % 16)
+  if (down.type != GGML_Q8_0 || down.gemm_qtype != GGML_Q8_0 || x16_ || down.K % 256 || down.N % 16 ||
+      Mp % hc_down2_tm())
     return 0;
   const gemm::Plan p = plan_dense(down, Mp, 0, false);
   // (a K past 8,192, Flash Next's, is summed in split-K pieces by the two launches, each piece added to C: other last
@@ -205,9 +231,9 @@ cl_kernel hc_down2_kernel(int form) {
   // (registers, ocloc 26.40 / driver 9261: 16-lane XMX 0 spill at 128 (bmg); DP4a 303 at 128, 0 at 256 (mtl);
   //  8-lane XMX (form 4) 0 spill at 256 (A770, 2.03-2.13x vs gemm x2); emulated forms 256. Xe-LP has no 256 mode)
   const std::string grf = form != 2 && !zrt::grf_xe_lp() ? "-cl-intel-256-GRF-per-thread " : "";
-  const std::string defs = grf + "-DHD_TM=16" +
-                           (form == 2 || form == 3 ? " -DHD_XMX" : "") + (form == 3 ? " -DTILE_EMU" : "") +
-                           (form >= 4 ? " -DHD_XMX8" : "") + (form == 5 ? " -DX8_EMU" : "");
+  const std::string defs =
+      grf + "-DHD_TM=" + std::to_string(hc_down2_tm()) + (form == 2 || form == 3 ? " -DHD_XMX" : "") +
+      (form == 3 ? " -DTILE_EMU" : "") + (form >= 4 ? " -DHD_XMX8" : "") + (form == 5 ? " -DX8_EMU" : "");
   struct Soft { bool& f; bool was; ~Soft() { f = was; } } soft{cl_.soft_fail, cl_.soft_fail};
   cl_.soft_fail = true;
   try {
@@ -225,10 +251,17 @@ void hc_down2(cl_kernel k, int form, const GpuWeight& down, int Mp, cl_mem a0, c
   w8_form("hc_down", down, wq, wh);
   int m = Mp, kk = down.K, ld = ldc;
   set_args(k, 0, wq, wh, a0, s0, a1, s1, C, m, kk, ld);
-  const int rows = Mp / 16;
-  const size_t wy = form >= 4 && rows % 2 == 0 ? 2 : 1;
-  size_t gws[2] = {(size_t)(form >= 4 ? down.N / 2 : down.N), (size_t)rows},
-         lws[2] = {(size_t)(form >= 4 ? 8 : 16), wy};
+  const int rows = Mp / hc_down2_tm();
+  const int wmax = hc_down2_wgy();
+  int wgy = 1;
+  size_t gws[2], lws[2];
+  if (form >= 4) {
+    const size_t wy = rows % 2 == 0 ? 2 : 1;
+    gws[0] = (size_t)(down.N / 2), gws[1] = (size_t)rows, lws[0] = 8, lws[1] = wy;
+  } else {
+    while (wgy * 2 <= wmax && rows % (wgy * 2) == 0) wgy *= 2;
+    gws[0] = (size_t)down.N, gws[1] = (size_t)rows, lws[0] = 16, lws[1] = (size_t)wgy;
+  }
   // (--prof: the weights once, both passes' rows and scales, C written)
   const uint64_t K = (uint64_t)down.K, N = (uint64_t)down.N;
   launch_bytes(N * (K + K / 256 * 32) + 2ull * Mp * (K + K / 256 * 4) + 4ull * Mp * N, 4ull * Mp * N * K, form >= 2);
