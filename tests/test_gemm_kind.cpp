@@ -177,6 +177,10 @@ int main() {
           !d(K::Xe3LPG, 0).gdn_ahead && !d(K::Xe2LPG, 0).gdn_ahead && !d(K::XeHPG, 4096).gdn_ahead &&
           !d(K::XeLPG, 896).gdn_ahead &&
           !d(K::XeLPGPlus, 1024).gdn_ahead && !d(K::XeLP, 0).gdn_ahead && !d(K::XeHPC, 0).gdn_ahead);
+  def("a prompt chunk's DeltaNet in blocks of 16 tokens on 16-lane XMX only",
+      d(K::Xe2HPG, 1280).gdn_xm && d(K::Xe2HPG, 2048).gdn_xm && d(K::Xe2LPG, 0).gdn_xm && d(K::Xe3LPG, 0).gdn_xm &&
+          !d(K::XeHPG, 4096).gdn_xm && !d(K::XeLPGPlus, 1024).gdn_xm && !d(K::XeLPG, 896).gdn_xm &&
+          !d(K::XeLP, 0).gdn_xm && !d(K::XeHPC, 0).gdn_xm);
   bool f32x_rest = false;
   for (int k = 0; k < (int)K::Count; ++k) f32x_rest = f32x_rest || (!like_b((K)k) && d((K)k, 0).f32_xmx);
   def("a prompt chunk's f32 products on XMX on the B-series (2026-12-24), Lunar and Panther Lake (2026-12-26)",
@@ -261,16 +265,18 @@ int main() {
             d(K::XeLPGPlus, 1024).h8_dense_ink && !gemm::defaults_for(K::XeLPGPlus, false, 1024, false).h8_dense_ink &&
             d(K::XeHPG, 4096).h8_dense && !nod.h8_dense && d(K::XeHPG, 4096).xdeep_off_ink && !nod.h8_dense_ink);
   }
-  {  // (Qwen4's experts with one scale a row, ARC_MOE_XM: opt-in until a B580's runs decide. Its mixers in 16-bit
-     //  floats, ARC_HC_XM: the kinds of 16-lane XMX with cores of 64 threads, 2027-01-01)
-    bool any = false, mix = !gemm::defaults_for(K::Xe2HPG, false, 1280, true).hc_xm;
+  {  // (Qwen4's experts with one scale a row, ARC_MOE_XM, 2027-01-02, and its mixers in 16-bit floats, ARC_HC_XM,
+     //  2027-01-01: the kinds of 16-lane XMX)
+    const gemm::GpuDefaults nod = gemm::defaults_for(K::Xe2HPG, false, 1280, true);
+    bool experts = !nod.moe_xm, mix = !nod.hc_xm;
     for (int k = 0; k < (int)K::Count; ++k)
       for (uint32_t t : {0u, 512u, 1280u, 2048u}) {
-        any = any || d((K)k, t).moe_xm;
-        mix = mix && d((K)k, t).hc_xm == ((K)k == K::Xe2HPG || (K)k == K::Xe2LPG);
+        const bool x16 = (K)k == K::Xe2HPG || (K)k == K::Xe2LPG || (K)k == K::Xe3LPG;
+        experts = experts && d((K)k, t).moe_xm == x16;
+        mix = mix && d((K)k, t).hc_xm == x16;
       }
-    def("Qwen4's experts with one scale a row: off by default on every kind", !any);
-    def("Qwen4's mixers in 16-bit floats: on the B-series and Lunar Lake, with DPAS", mix);
+    def("Qwen4's experts with one scale a row: on the B-series, Lunar and Panther Lake, with DPAS", experts);
+    def("Qwen4's mixers in 16-bit floats: on the B-series, Lunar and Panther Lake, with DPAS", mix);
   }
   {  // (a prompt reads the next layer with experts ahead, ARC_XPF_NEXT: the kinds with XMX, 2026-12-31)
     bool only = d(K::XeHPG, 4096).xpf_next && d(K::Xe2HPG, 1280).xpf_next;
