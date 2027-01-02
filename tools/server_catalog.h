@@ -91,7 +91,8 @@ static std::string hf_hub_dir() {
   return "";
 }
 // extra model folders (e.g. a second drive): ARC_MODEL_DIRS (';'-separated) and %USERPROFILE%\.inferzero\model-dirs.txt
-// (one folder per line, '#' comments); each in the Hugging Face cache layout or with .gguf files directly in it
+// (one folder per line, '#' comments); each in the Hugging Face cache layout, with .gguf files directly in it, or
+// anywhere in its subfolders (the whole tree is searched: the folders added in the launcher, 2026-12-30)
 static std::vector<std::string> extra_model_dirs() {
   std::vector<std::string> extra;
   auto add = [&](std::string d) {
@@ -281,10 +282,10 @@ static std::string models_fingerprint() {
   auto add = [&](const fs::path& p) {
     if (p.extension() == ".gguf") fp += p.string() + "|" + std::to_string(fs::file_size(p, ec)) + "\n";
   };
-  // (the folders as deep as scan_models reads them: loose files, plain folders one level, models--*\snapshots all
-  //  the way; not a whole tree walked under the server's lock for an extra folder such as a drive's root; and the
-  //  packages folder, whose new package was not seen until a restart; self audit 2026-11-19)
-  auto walk = [&](const fs::path& dir) {
+  // (the folders as deep as scan_models reads them: loose files, plain folders one level in the Hugging Face cache
+  //  and the whole tree in the extra model folders; models--*\snapshots all the way; the packages folder, whose new
+  //  package was not seen until a restart; self audit 2026-11-19)
+  auto walk = [&](const fs::path& dir, bool deep) {
     if (dir.empty()) return;
     for (const auto& d : dir_list(dir)) {
       if (!d.is_directory(ec)) {
@@ -292,15 +293,15 @@ static std::string models_fingerprint() {
         continue;
       }
       if (d.path().filename().string().rfind("models--", 0) != 0) {
-        for (const auto& e : dir_list(d.path())) add(e.path());
+        for (const auto& e : dir_list(d.path(), deep)) add(e.path());
         continue;
       }
       for (const auto& e : dir_list(d.path() / "snapshots", true)) add(e.path());
     }
   };
-  if (const std::string hub = hf_hub_dir(); !hub.empty()) walk(hub);
+  if (const std::string hub = hf_hub_dir(); !hub.empty()) walk(hub, false);
   for (const auto& d : extra_model_dirs())
-    if (folder_reachable(fs::path(d)) == 1) walk(fs::path(d));
+    if (folder_reachable(fs::path(d)) == 1) walk(fs::path(d), true);
   for (const auto& e : dir_list(fs::path(app_dir()) / "models")) add(e.path());
   for (const auto& d : dir_list(zpack::packages_dir()))
     if (d.is_directory(ec)) add(d.path() / (d.path().filename().string() + ".gguf"));
@@ -370,10 +371,21 @@ static std::vector<ModelInfo> scan_models(const std::string& only = "") {
         continue;
       }
       if (!d.is_directory(ec)) continue;
-      if (dn.rfind("models--", 0) != 0) {  // a plain folder of .gguf files (a copy, a manual download): one level deep
-        for (const auto& e : dir_list(d.path()))
-          if (is_model(e.path()) && e.is_regular_file(ec))
-            cands.push_back({"local/" + dn, e.path().filename().string(), e.path(), e.last_write_time(ec), prio});
+      if (dn.rfind("models--", 0) != 0) {  // a plain folder of .gguf files (a copy, a manual download)
+        if (prio > 0) {
+          // (an extra model folder added in the launcher: its whole tree, so a model under <added>\org\repo\... is
+          //  found too; named after the folder it lies in relative to the added one)
+          for (const auto& e : dir_list(d.path(), true))
+            if (is_model(e.path()) && e.is_regular_file(ec)) {
+              std::string rel = e.path().parent_path().lexically_relative(dir).generic_string();
+              if (rel.empty() || rel == ".") rel = dn;
+              cands.push_back({"local/" + rel, e.path().filename().string(), e.path(), e.last_write_time(ec), prio});
+            }
+        } else {
+          for (const auto& e : dir_list(d.path()))  // (the Hugging Face cache: one level deep)
+            if (is_model(e.path()) && e.is_regular_file(ec))
+              cands.push_back({"local/" + dn, e.path().filename().string(), e.path(), e.last_write_time(ec), prio});
+        }
         continue;
       }
       std::string name = dn.substr(8);

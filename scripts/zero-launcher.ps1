@@ -2412,7 +2412,8 @@ $script:speechItem = Add-Item $more "Start speech to text only" { Start-Selected
 Add-Sep $more
 # the folders searched for models besides the Hugging Face cache (model-dirs.txt in the data folder, one a line, '#'
 # comments; serverz reads it, tools/server_catalog.h): listed, with Add (a folder picker) and Remove; the model list
-# read again when it changed (2026-11-23, #81: a D:\ai\models folder had no way in from the window)
+# read again when it changed (2026-11-23, #81: a D:\ai\models folder had no way in from the window); added folders
+# are searched through all their subfolders
 function Edit-ModelDirs {
   $f = Join-Path $stateDir "model-dirs.txt"
   $lines = New-Object System.Collections.ArrayList
@@ -2421,7 +2422,8 @@ function Edit-ModelDirs {
   $dlg.Text = "Model folders"; $dlg.StartPosition = "CenterParent"; $dlg.Width = 620; $dlg.Height = 340
   $dlg.FormBorderStyle = "FixedDialog"; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
   $lbl = New-Object System.Windows.Forms.Label
-  $lbl.Text = "Searched for .gguf files (and Hugging Face cache folders), with the Hugging Face cache and $(Join-Path $stateDir 'models'):"
+  $lbl.Text = "Searched for .gguf files in each folder and all its subfolders (and Hugging Face cache folders), with " +
+    "the Hugging Face cache and $(Join-Path $stateDir 'models'):"
   $lbl.SetBounds(12, 10, 590, 34)
   $box = New-Object System.Windows.Forms.ListBox
   $box.SetBounds(12, 46, 480, 230)
@@ -2436,7 +2438,7 @@ function Edit-ModelDirs {
   $addB.Text = "Add..."; $addB.SetBounds(504, 46, 90, 28)
   $addB.Add_Click({
       $fb = New-Object System.Windows.Forms.FolderBrowserDialog
-      $fb.Description = "A folder with .gguf models"
+      $fb.Description = "A folder with .gguf models (all its subfolders are searched too)"
       if ($fb.ShowDialog($dlg) -eq "OK" -and $fb.SelectedPath) {
         $p = $fb.SelectedPath
         if (@($box.Items | Where-Object { $_.TrimEnd('\').ToLowerInvariant() -eq $p.TrimEnd('\').ToLowerInvariant() }).Count -eq 0) {
