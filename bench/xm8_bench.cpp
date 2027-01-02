@@ -252,7 +252,7 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
         }
     return y;
   };
-  auto far = [&](const std::vector<float>& a, const std::vector<float>& b) {
+  auto rmsd = [&](const std::vector<float>& a, const std::vector<float>& b) {
     double d = 0;
     for (size_t j = 0; j < nt; ++j) d = std::max(d, apart(&a[j * E], &b[j * E], E));
     return d;
@@ -286,13 +286,13 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
     CL_CHECK(clEnqueueWriteBuffer(cl.queue, hsc, CL_TRUE, 0, all.size() * 4, all.data(), 0, nullptr, nullptr));
     down0(dn0, sq, i), down1(i);
     const auto c = read(cl, y0, nt * E), d = read(cl, y1, nt * E);
-    dd = std::max(dd, far(c, d));
+    dd = std::max(dd, rmsd(c, d));
     if (i) continue;
     const auto r = on_cpu(steps[0], got, sc);
-    printf("%d row%s, the down against the CPU's sums: today's %.1e of a row's rms", T, one ? "" : "s", far(r, c));
+    printf("%d row%s, the down against the CPU's sums: today's %.1e of a row's rms", T, one ? "" : "s", rmsd(r, c));
     for (auto& f : forms) {
       dn1 = f.second, down1(0);
-      printf(", the new one %s %.1e", f.first, far(r, read(cl, y1, nt * E)));
+      printf(", the new one %s %.1e", f.first, rmsd(r, read(cl, y1, nt * E)));
     }
     puts("");
     // (one block of 32 input values at a time: where the sums part, in which half of a strip's 16 rows)
@@ -301,7 +301,7 @@ int part(ClRt& cl, const Experts& x, const std::string& dec, const std::string& 
       for (size_t j = 0; j < nt; ++j) memcpy(&only[j * F + b * 32], &got[j * F + b * 32], 32);
       CL_CHECK(clEnqueueWriteBuffer(cl.queue, sq, CL_TRUE, 0, only.size(), only.data(), 0, nullptr, nullptr));
       const auto v = on_cpu(steps[0], only, sc);
-      printf("  block %2d: today's %.0e, the new", b, (down0(dn0, sq, 0), far(v, read(cl, y0, nt * E))));
+      printf("  block %2d: today's %.0e, the new", b, (down0(dn0, sq, 0), rmsd(v, read(cl, y0, nt * E))));
       for (auto& f : forms) {
         dn1 = f.second, down1(0);
         const auto n = read(cl, y1, nt * E);
