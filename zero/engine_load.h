@@ -90,9 +90,12 @@
       if (!tabs_) tabs_ = buf(tabs.size() * 4, tabs.data());  // (once: a second build_kernels, H8 off, reuses it)
       return;
     }
+    // (the 128-EU Xe-LPG's one-/few-row kernels at 256 registers, the kernel kit 2027-01-02: swiglu_quant -35 %,
+    //  gated_norm_quant -37 %, the same bits; prompt chunks keep their own 128-register forms)
+    const std::string gen256 = gemm_defaults().xelp_gen256 ? "-cl-intel-256-GRF-per-thread " : "";
     const std::string swi = hp.gelu_erf ? " -DSWI_GELU" : "";
     k_swiglu_ = kernel("ops", h8f_defs_ + swi, "swiglu_quant");
-    k_swiglu_few_ = kernel("ops", h8f_few_defs() + swi, "swiglu_quant");
+    k_swiglu_few_ = kernel("ops", gen256 + h8f_few_defs() + swi, "swiglu_quant");
     if (getenv("ARC_CT")) conv_ct_ = std::max(1, atoi(getenv("ARC_CT")));
     {
       const char* g = getenv("ARC_CONV_GRF");
@@ -112,7 +115,7 @@
       return hp.hc ? std::string("-DGATE_SIGMOID") : h8f + gdn_defs_ + (hp.gdn_gate_first ? " -DGNORM_GATE_FIRST" : "");
     };
     const std::string gn = gn_opts(h8f_defs_);
-    k_gnorm_ = kernel("ops", gn_opts(h8f_few_defs()), "gated_norm_quant");
+    k_gnorm_ = kernel("ops", gen256 + gn_opts(h8f_few_defs()), "gated_norm_quant");
     // (a prompt chunk's own, over 8 rows, chunk_grf: the same two kernels where it asks for no other register file)
     k_conv_upd_c_ = kernel("ops", chunk_grf(9), "conv_state_update");
     k_gnorm_c_ = kernel("ops", chunk_grf(9) + gn, "gated_norm_quant");

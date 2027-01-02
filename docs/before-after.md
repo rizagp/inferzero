@@ -80,6 +80,17 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-02, Qwen4's one-token experts and one-row kernels on Xe-LPG with 1,024 hardware threads (the 155H's
+  128-EU iGPU), bit for bit** (`zero/gemm/kind_defaults.h` `moe_rl_gu` 4 / `moe_rl_dn` 8 for 1,024 threads,
+  `zero/gemm/moe_plan.h` `qin` off there, `zero/engine_load.h` one-row `swiglu_quant` / `gated_norm_quant` at 256
+  registers). A B B A, 512-token prompt + 64 generated tokens, `--prof-gen`, NPU off: median step 53.9 / 48.1 ->
+  45.9 / 46.6 ms; GPU time 3,469 / 3,119 -> 3,307 / 3,014 ms; `moe_gateup` 453 / 390 -> 377 / 338 ms; `moe_down`
+  392 / 340 -> 219 / 196 ms (`qin` off alone 392 -> 303 ms; with `RL_DN` 8 392 -> 230 ms). The kernel kit on the same
+  GPU: `swiglu_quant` 35 % faster at 256 registers, `gated_norm_quant` 37 %. `--dump-logits` of a 512-token prompt and
+  8 generated tokens: SHA-256 equal to the old defaults
+  (`c5d276dd8b6173479d188f06f4619b98382cf507bd17f35d517732fa480240cb`). Final generation with all changes: 18.94 / 22.09
+  tok/s, median step 52.6 / 45.2 ms.
+
 ### Qwen4's experts with one scale a row are Fast's default on 16-lane XMX (2027-01-02, `ARC_MOE_XM`)
 
 An expert's products take each input row with one scale, where every token had one for each 32 columns. Fast mode only,

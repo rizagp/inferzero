@@ -41,7 +41,7 @@ const gemm::MoePlan& moe_plan() const {
   std::call_once(moe_plan_once_, [&] {
     const gemm::MoeEnv env = gemm::moe_env_read();
     std::string notes;
-    moe_plan_ = gemm::plan_moe(gemm_kind(), env, &notes);
+    moe_plan_ = gemm::plan_moe(gemm_kind(), env, &notes, (int)zrt::hw_threads());
     static std::once_flag said;
     std::call_once(said, [&] {
       static const bool plan_on = getenv("ARC_GEMM_PLAN") && atoi(getenv("ARC_GEMM_PLAN")) != 0;

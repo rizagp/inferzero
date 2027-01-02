@@ -69,13 +69,21 @@ inline int wave_rl(int units, int tiles, int threads, int cur) {
 
 // The plan for one process (it depends on the GPU kind and the switches only). notes: what was set by hand and what
 // was left out (said once by the engine)
-inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullptr) {
+inline MoePlan plan_moe(Kind kind, const MoeEnv& env, std::string* notes = nullptr, int threads = 0) {
   const KindMoe& k = kind_entry(kind).moe;
   MoePlan p;
   auto note = [&](const std::string& s) {
     if (notes) *notes += (notes->empty() ? "" : "; ") + s;
   };
   p.qin = k.qin;
+  // (Xe-LPG with 1,024 hardware threads, Meteor Lake's 128-EU iGPU: the codebook branch below holds the one-token
+  //  down at two rows a sub-group for qin; that form measured slower than the separate moe_quant launch on a Core
+  //  Ultra 7 155H (Qwen4 GSQ-RCO IQ3_XXS, 2027-01-02: moe_down 392 -> 303 ms over 64 tokens, with RL_DN 8: 392 -> 230,
+  //  the step median 53.9 -> 45.9 ms; docs/before-after.md). The 125H (896 threads) keeps qin; qin= / ARC_MOE_DN_QIN
+  //  set by hand still wins)
+  if (kind == Kind::XeLPG && threads >= 1024 && env.dn_qin < 0 &&
+      env.plan.find("qin=") == std::string::npos)
+    p.qin = false;
   p.wave = k.wave;
   p.slab = k.slab;
   p.slab_gu = k.slab_gu, p.slab_dn = k.slab_dn, p.slab_min = k.slab_min;

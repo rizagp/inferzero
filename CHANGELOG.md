@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Qwen4 on Xe-LPG iGPUs with 1,024 hardware threads (the 128-EU 155H): about 5-9 % faster generation, bit for bit**
+  (`zero/gemm/kind_defaults.h`, `zero/gemm/moe_plan.h`, `zero/engine_load.h`): one token's experts take 4 / 8 row
+  groups a sub-group with the fused down quantization off, and `swiglu_quant` / `gated_norm_quant` one-row forms use
+  256 registers. Median step 53.9 / 48.1 -> 45.9 / 46.6 ms; `moe_down` 392 / 340 -> 219 / 196 ms.
+
 - **Qwen4 in Fast on Arc B-series cards: short prompts about 23 % faster, long ones 3 %, writing 2.5 %.** The experts
   take each row of their input with one scale, in fewer and larger steps on the matrix units. On a B580 with UD-IQ4_XS a
   1,024-token prompt goes from 1,036 to 1,274 tok/s, a 4,096-token one from 4,431 to 4,564, and on the same text

@@ -598,6 +598,9 @@ struct GpuDefaults {
   // owner's list that took the 27B's pp4096 1,831 -> 1,940 tok/s, their own part not measured; the third took Qwen4's
   // hc_mix 78.7 -> 68.7 ms precise, 74.6 -> 62.6 fast (#125)
   bool w8dec_grf256 = false, chunk_grf256 = false;
+  // (2027-01-02, Xe-LPG with 1,024 hardware threads: the 155H's 128-EU iGPU; one-row swiglu_quant / gated_norm_quant
+  //  at 256 registers, bit for bit, the kernel kit measured 35 % / 37 % faster; zero/engine_load.h)
+  bool xelp_gen256 = false;
   // decode_w8_sl's rows of an expert a work-group (16 / 32 / 64), as ARC_W8_ROWS; bit for bit
   int w8_sl_rows = 16;
   // ARC_W8_FAST=0..3 (set in defaults_for): bit 1 header-first coalesced SLM decode_w8_sl for
@@ -862,6 +865,11 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  form: 4 8 8 4 there, moe_down 998 / 1,112 / 1,108 / 1,002 ms, 21.56 / 21.50 / 21.75 / 21.90 tok/s. The other kinds
   //  unmeasured: 4)
   if (k == Kind::XeLPG) d.moe_gr_dn_rows = 8;
+  // (Xe-LPG with 1,024 hardware threads, the Core Ultra 7 155H's 128-EU iGPU, 2027-01-02: one token's expert kernels,
+  //  Qwen4 GSQ-RCO IQ3_XXS and qin off (moe_plan.h), A B B A, the same logits: gate / up R 4 (-10 to -14 %), down R 8
+  //  (-25 to -35 %), the step median 53.9 / 48.1 -> 45.9 / 46.6 ms, GPU time 3,469 / 3,119 -> 3,307 / 3,014 ms over 64
+  //  tokens. R 8 on gate / up and R 8 without qin off lost. The 125H (896 threads) keeps R 1)
+  if (k == Kind::XeLPG && threads >= 1024) d.moe_rl_gu = 4, d.moe_rl_dn = 8, d.xelp_gen256 = true;
   // (Lunar Lake since 2026-12-20: a1ex4's 140V, #128, release 2026.12.20.01, Qwen4 UD-IQ4_XS precise pp4096, plain
   //  X Y Y X plain: 290.8 -> 333.6 tok/s (+14.7 %), moe_gateup 4,331 ms on DP4a -> 1,898 on XMX. Bit for bit:
   //  the laptop, a 2,596-token prompt at chunk 4,096, the logits equal with and without it, on DP4a and on the XMX

@@ -92,6 +92,19 @@ int main() {
     notes.clear();
     const gemm::MoePlan u = gemm::plan_moe(kind, env_of(" comb=1 , qin=1 "), &notes);
     check(u.qin && notes.find("key 'comb' not known") != std::string::npos, kn + ": an unknown key, the next one read");
+    // (the 128-EU Xe-LPG (1,024 threads: the 155H) leaves qin off unless asked for; the 125H (896) keeps the kind's)
+    notes.clear();
+    const gemm::MoePlan h1 = gemm::plan_moe(kind, env_of(nullptr), &notes, 1024);
+    check(h1.qin == (kind == gemm::Kind::XeLPG ? false : q0) && notes.empty(), kn + ": 1,024 threads");
+    notes.clear();
+    const gemm::MoePlan h1on = gemm::plan_moe(kind, env_of("qin=1"), &notes, 1024);
+    check(h1on.qin && notes.empty(), kn + ": qin=1 over 1,024 threads");
+    notes.clear();
+    const gemm::MoePlan h1a = gemm::plan_moe(kind, env_of(nullptr, 1), &notes, 1024);
+    check(h1a.qin && notes.empty(), kn + ": ARC_MOE_DN_QIN=1 over 1,024 threads");
+    notes.clear();
+    const gemm::MoePlan h125 = gemm::plan_moe(kind, env_of(nullptr), &notes, 896);
+    check(h125.qin == q0 && notes.empty(), kn + ": 896 threads keeps the kind's qin");
   }
   // (step 2d's R: rows / rows a group, tiles, threads, the kind's R -> the R taken)
   struct W { int units, tiles, threads, cur, want; const char* what; };
