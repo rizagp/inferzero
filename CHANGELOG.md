@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Qwen4 prompts run on the NPU beside the GPU in the default balanced mode, 15-18 % faster on a Core Ultra 7 155H**
+  (Arc iGPU, `--npu on`; `zero/npu/engine_npu.h`). The NPU had been idle in the two-pass modes; now 28.9 % of the
+  DeltaNet `attn_qkv` columns run there while the GPU computes the rest, with the weights as f16 in the shared block
+  (`ARC_NPU_QKV_F16=0` keeps the w8g int8 form). Against the f32 reference the 512-token KL is 0.00955 (off 0.01066).
+  On Xe-LPG iGPUs with 1,024 hardware threads `--npu on` enables it for Qwen4 without `--npu force`.
+
 - **Qwen4 in Fast on Arc B-series cards: short prompts about 23 % faster, long ones 3 %, writing 2.5 %.** The experts
   take each row of their input with one scale, in fewer and larger steps on the matrix units. On a B580 with UD-IQ4_XS a
   1,024-token prompt goes from 1,036 to 1,274 tok/s, a 4,096-token one from 4,431 to 4,564, and on the same text

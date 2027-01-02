@@ -45,7 +45,8 @@ size_t npu_wq_[4] = {}, npu_ws_[4] = {};
 cl_mem npu_gwq_[4] = {}, npu_gws_[4] = {};
 int npu_own_[4] = {-1, -1, -1, -1};
 cl_mem npu_stq_ = nullptr, npu_sth_ = nullptr;  // (GPU staging: the W8 decode of the NPU's rows, just-in-time models)
-cl_kernel npu_w8rows_ = nullptr;
+cl_kernel npu_w8rows_ = nullptr, npu_w8rows16_ = nullptr;
+bool npu_qkv_f16w_ = false;  // (Qwen4's attn_qkv weights as f16 in the shared block: exact, no int8 per-32 requant)
 std::unique_ptr<npu::Rt> npu_;
 std::vector<NpuLayer> npu_layers_;
 std::map<int, ze_graph_handle_t> npu_graphs_;  // (by chunk height)
@@ -76,7 +77,7 @@ void npu_teardown() {
   npu_graphs16_.clear();
   npu_layers_.clear();
   for (int& o : npu_own_) o = -1;
-  for (cl_kernel* k : {&npu_rowq_, &npu_merge_, &npu_to16_, &npu_norm16_, &npu_put_, &npu_w8rows_})
+  for (cl_kernel* k : {&npu_rowq_, &npu_merge_, &npu_to16_, &npu_norm16_, &npu_put_, &npu_w8rows_, &npu_w8rows16_})
     if (*k) {
       clReleaseKernel(*k);
       *k = nullptr;
@@ -88,16 +89,22 @@ void npu_teardown() {
 
 void npu_setup() {
   if (!npu_wanted() || opt.dry) return;
-  // (Qwen3.5 / 3.6 / 3.8 dense and MoE, Flash Next (its attn_qkv shares))
+  if (tp_on()) return;  // (never on a split: one NPU beside several GPUs is not part of the plan)
+  // (Qwen3.5 / 3.6 / 3.8 dense and MoE, Flash Next (its attn_qkv shares), Qwen4 (its DeltaNet attn_qkv shares since
+  //  2027-01-02, also in the two-pass balanced / precise modes: npu_qkv_start no longer refuses q2mm_))
   if (!hp.hc && hp.arch != "qwen35" && hp.arch != "qwen35moe") {
-    zlog::eprintf("ARC_NPU: Qwen3.5 / 3.6 / 3.8 models only; off for this one\n");
+    zlog::eprintf("ARC_NPU: Qwen3.5 / 3.6 / 3.8 / 4 models only; off for this one\n");
     return;
   }
   // (measured 2026-10-25: the NPU's share pays off where the GPU decodes the weights per chunk (W8 just in time: the
   //  27B, +15-20 % prompt); with resident W8 the GPU's GEMMs are faster than the NPU makes its share (4B -6 %, 9B
   //  +4-6 % at KL 0.008-0.013, E4B 0 %), and MoE models' few dense matrices do not pay for the NPU's overhead (35B -5 %,
   //  a dense MLP beside experts -1-8 %): off there unless --npu force. On: Qwen3.8 27B +15 %)
-  if ((w8_resident || hp.moe) && npu_level() < 2) {
+  // (Qwen4 on Xe-LPG since 2027-01-02: its 30 DeltaNet attn_qkv matrices, 28.9 % of the columns to the NPU while the
+  //  GPU's DP4a runs the rest, measured on the 128-EU 155H: pp4096 275 / 286 -> 323 / 323 tok/s (+15-18 %) with the
+  //  same -npu on as any model; on GPUs with XMX the NPU is slower than the GPU and stays off by this rule)
+  const bool qwen4_xelp = hp.qwen4 && zrt::xe_lpg();
+  if ((w8_resident || hp.moe) && npu_level() < 2 && !qwen4_xelp) {
     zlog::eprintf("ARC_NPU: off for this model (%s: no gain measured); --npu force uses it anyway\n",
             hp.moe ? "a mixture of experts" : "its W8 weights stay resident");
     return;
@@ -123,6 +130,23 @@ void npu_setup() {
   const int Cq = hp.conv_dim();
   const int nd = cols(E, getenv("ARC_NPU_DOWN") ? atof(getenv("ARC_NPU_DOWN")) : 0.275);
   const int nq = cols(Cq, getenv("ARC_NPU_QKV") ? atof(getenv("ARC_NPU_QKV")) : 0.29);
+  // (Qwen4's attn_qkv weights in f16, 2027-01-02: the w8g form requantizes the W8 rows to signed int8 per 32 values,
+  //  which on Qwen4's 30 DeltaNet layers gave KL 0.010 against the GPU's share; f16 weights of the W8 form are the
+  //  model's own values to f16 precision. ARC_NPU_QKV_F16=0 / 1 overrides; only where every recurrent layer's qkv is
+  //  W8 100..103 (not Q8_0, whose header npu_w8rows16 does not read))
+  npu_qkv_f16w_ = hp.qwen4;
+  static const char* const f16e = getenv("ARC_NPU_QKV_F16");
+  if (f16e) npu_qkv_f16w_ = npu_qkv_f16w_ && atoi(f16e) != 0;
+  if (npu_qkv_f16w_) {
+    for (const auto& L : layers_) {
+      if (L.il < 0 || L.il >= hp.n_layer || !hp.recurrent(L.il)) continue;
+      if (L.qkv.N == Cq && L.qkv.K == E &&
+          !((L.qkv.gemm_qtype >= 100 && L.qkv.gemm_qtype <= 103) && (L.qkv.wq || L.qkv.raw))) {
+        npu_qkv_f16w_ = false;
+        break;
+      }
+    }
+  }
   // shared memory: int8 rows, their scales, the NPU's two f16 outputs, for max_chunk rows; then the f16 part's input
   // (the widest K: n_ff) and its outputs
   npu_a_ = 0;
@@ -136,9 +160,15 @@ void npu_setup() {
   size_t end = npu_cq_ + (size_t)M * std::max(nq, 64) * 2;
   const int wn[4] = {npu_nn_, npu_nn_, nd, nq}, wk[4] = {E, E, F, E};
   for (int t = 0; t < 4; ++t) {
+    const bool f16w = t == 3 && npu_qkv_f16w_;
     npu_wq_[t] = (end + 4095) / 4096 * 4096;
-    npu_ws_[t] = (npu_wq_[t] + (size_t)wn[t] * wk[t] + 4095) / 4096 * 4096;
-    end = npu_ws_[t] + (size_t)std::max(wn[t], 64) * (wk[t] / 32) * 2;
+    if (f16w) {
+      npu_ws_[t] = npu_wq_[t];
+      end = (npu_wq_[t] + (size_t)wn[t] * wk[t] * 2 + 4095) / 4096 * 4096;
+    } else {
+      npu_ws_[t] = (npu_wq_[t] + (size_t)wn[t] * wk[t] + 4095) / 4096 * 4096;
+      end = npu_ws_[t] + (size_t)std::max(wn[t], 64) * (wk[t] / 32) * 2;
+    }
   }
   const size_t total = (end + 65535) / 65536 * 65536;
   npu_shm_ = (uint8_t*)plat::page_alloc(total);
@@ -164,8 +194,13 @@ void npu_setup() {
   npu_gcd_ = view(npu_cd_, (size_t)M * std::max(nd, 64) * 2);
   npu_gcq_ = view(npu_cq_, (size_t)M * std::max(nq, 64) * 2);
   for (int t = 0; t < 4; ++t) {
-    npu_gwq_[t] = view(npu_wq_[t], std::max<size_t>((size_t)wn[t] * wk[t], 4096));
-    npu_gws_[t] = view(npu_ws_[t], (size_t)std::max(wn[t], 64) * (wk[t] / 32) * 2);
+    if (t == 3 && npu_qkv_f16w_) {
+      npu_gwq_[t] = view(npu_wq_[t], std::max<size_t>((size_t)wn[t] * wk[t] * 2, 4096));
+      npu_gws_[t] = nullptr;
+    } else {
+      npu_gwq_[t] = view(npu_wq_[t], std::max<size_t>((size_t)wn[t] * wk[t], 4096));
+      npu_gws_[t] = view(npu_ws_[t], (size_t)std::max(wn[t], 64) * (wk[t] / 32) * 2);
+    }
   }
   npu_xn_ = buf((size_t)M * E * 4);
   static const char* src = R"CLC(
@@ -231,6 +266,29 @@ void npu_w8rows(__global const uint* wq, __global const uint* wh, int K, int sc3
     }
   }
 }
+// the same W8 rows as f16 values, for the NPU's f16-weight attn_qkv graph (Qwen4): no requantization, the W8 form's
+// own d * scale * q - dmin * min in f16
+__kernel __attribute__((reqd_work_group_size(256, 1, 1)))
+void npu_w8rows16(__global const uint* wq, __global const uint* wh, int K, int sc32, int has_min, __global half* o) {
+  const int g = get_group_id(0), t = get_local_id(0), nsb = K / 256;
+  const int lane = t & 15, w = t >> 4, row = t >> 4, c = t & 15;
+  __local float tile[16][260];
+  for (int s = 0; s < nsb; ++s) {
+    __global const uint* hb = wh + ((size_t)g * nsb + s) * 160;
+    const float d = as_float(hb[lane]), dmin = as_float(hb[16 + lane]);
+    for (int j = 0; j < 4; ++j) {
+      const uint qw = wq[(((size_t)g * nsb + s) * 4 + j) * 256 + w * 16 + lane];
+      const float ds = d * (float)(char)(hb[(2 + j) * 16 + lane] >> (8 * (sc32 ? 2 * (w >> 3) : w >> 2)));
+      const float mn = has_min ? dmin * (float)((hb[(6 + j) * 16 + lane] >> (8 * (w >> 2))) & 255u) : 0.0f;
+      for (int b = 0; b < 4; ++b) tile[lane][j * 64 + 4 * w + b] = ds * (float)(char)(qw >> (8 * b)) - mn;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int i = 0; i < 16; ++i)
+      vstore_half(clamp(tile[row][c * 16 + i], -65504.0f, 65504.0f),
+                  ((size_t)g * 16 + row) * K + (size_t)s * 256 + c * 16 + i, o);
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+}
 __kernel void npu_rowq(__global const float* x, int K, __global char* q, __global half* s) {
   const int r = get_group_id(0), l = get_local_id(0);
   __local float red[256];
@@ -292,6 +350,7 @@ __kernel void npu_put(__global const half* c16, int nn, __global float* out, int
   npu_norm16_ = cl_.kernel(pr, "npu_norm16");
   npu_put_ = cl_.kernel(pr, "npu_put");
   npu_w8rows_ = cl_.kernel(pr, "npu_w8rows");
+  npu_w8rows16_ = cl_.kernel(pr, "npu_w8rows16");
   // per layer: the GPU's weight copies (N = its share) and where the NPU's rows come from; the MTP block (index
   // n_layer, blk.<n_layer>.) too: its prompt pass (mtp_prefill) runs the same FFN over every chunk. Only matrices in
   // the W8 form (gemm_qtype 100..103: the NPU's rows are decoded from it; Q8_0-form types stay on the GPU)
@@ -371,8 +430,13 @@ void npu_rows(int kind, int il, const GpuWeight& w, int ng, int nn, int per_row)
     decode_w8(from(w.raw, (size_t)ng * (K / 256) * raw_padded_sb_bytes(w.type)), w.type, nn, K, dq, dh, w.iq3t);  // (whole rows: a tiled IQ3_S range keeps its pairs)
   }
   int KK = K, sc32 = w.gemm_qtype & 1, hm = !q8 && w.gemm_qtype >= 102, pr = per_row, qq = q8;
-  set_args(npu_w8rows_, 0, dq, dh, KK, sc32, hm, pr, npu_gwq_[kind], npu_gws_[kind], qq);
   size_t gws[1] = {(size_t)nn / 16 * 256}, lws[1] = {256};
+  if (npu_qkv_f16w_ && kind == 3 && !q8) {
+    set_args(npu_w8rows16_, 0, dq, dh, KK, sc32, hm, npu_gwq_[kind]);
+    run("npu_w8rows16", npu_w8rows16_, 1, gws, lws);
+    return;
+  }
+  set_args(npu_w8rows_, 0, dq, dh, KK, sc32, hm, pr, npu_gwq_[kind], npu_gws_[kind], qq);
   run("npu_w8rows", npu_w8rows_, 1, gws, lws);
 }
 
@@ -383,11 +447,17 @@ ze_graph_handle_t npu_graph16(int kind, int Mp, const NpuMat& m) {
   npu::Ir ir;
   const int K = m.K, nn = m.nn;
   const auto A = ir.param("A", {"f16", {Mp, K}});
-  const auto qb = ir.param("B", {"i8", {nn, K}});
-  const auto sb = ir.param("SB", {"f16", {nn, K / 32, 1}});
-  const auto b3 = ir.convert("B_f", ir.reshape("B_3", qb, {nn, K / 32, 32}), "f16");
-  const auto B = ir.reshape("B_dq", ir.multiply("B_s", b3, sb), {nn, K});
-  ir.result(ir.matmul_tb("C", A, B), "C_out");
+  const bool f16w = kind == 1 && npu_qkv_f16w_;
+  if (f16w) {
+    const auto B = ir.param("B", {"f16", {nn, K}});
+    ir.result(ir.matmul_tb("C", A, B), "C_out");
+  } else {
+    const auto qb = ir.param("B", {"i8", {nn, K}});
+    const auto sb = ir.param("SB", {"f16", {nn, K / 32, 1}});
+    const auto b3 = ir.convert("B_f", ir.reshape("B_3", qb, {nn, K / 32, 32}), "f16");
+    const auto B = ir.reshape("B_dq", ir.multiply("B_s", b3, sb), {nn, K});
+    ir.result(ir.matmul_tb("C", A, B), "C_out");
+  }
   double ms = 0;
   bool cached = false;
   ze_graph_handle_t gr = npu_->compile(ir, ms, cached);
@@ -395,11 +465,12 @@ ze_graph_handle_t npu_graph16(int kind, int Mp, const NpuMat& m) {
   const std::vector<int> outs = npu_->outputs(gr);
   if (outs.size() != 1 || !npu_->set(gr, "A", npu_shm_ + npu_a16_) ||
       npu_->g->pfnSetArgumentValue(gr, outs[0], npu_shm_ + (kind == 0 ? npu_cd_ : npu_cq_)) != 0 ||
-      !npu_->set(gr, "B", npu_shm_ + npu_wq_[kind + 2]) || !npu_->set(gr, "SB", npu_shm_ + npu_ws_[kind + 2]))
+      !npu_->set(gr, "B", npu_shm_ + npu_wq_[kind + 2]) ||
+      (!f16w && !npu_->set(gr, "SB", npu_shm_ + npu_ws_[kind + 2])))
     throw std::runtime_error("ARC_NPU: cannot set the NPU f16 graph's arguments");
   if (!npu_->initialize(gr)) throw std::runtime_error("ARC_NPU: NPU f16 graph initialize failed");
-  zlog::eprintf("ARC_NPU: f16 graph %s for %d rows %s in %.0f ms\n", kind == 0 ? "ffn_down" : "attn_qkv", Mp,
-          cached ? "loaded" : "compiled", ms);
+  zlog::eprintf("ARC_NPU: f16 graph %s for %d rows %s in %.0f ms%s\n", kind == 0 ? "ffn_down" : "attn_qkv", Mp,
+          cached ? "loaded" : "compiled", ms, f16w ? " (f16 weights)" : "");
   return npu_graphs16_[{kind, Mp}] = gr;
 }
 // starts matrix m's (layer il's) NPU share on the f16 rows already in A16, its weight rows decoded first (the GPU's
@@ -423,8 +494,11 @@ void npu_finish16(int kind, int Mp, const NpuMat& m, cl_mem out, int ldo, int ad
 }
 // attn_qkv of a DeltaNet layer with the NPU's share (false: not here, layer_gdn's own matmul); the z and ab GEMMs of
 // the layer run on the GPU while the NPU works, then `finish` writes its columns before the conv reads them
+// (2027-01-02: runs in the two-pass balanced / precise modes too: the NPU's f16 input comes from x_ by its own norm
+// kernel and does not depend on the int8 passes the GPU's columns run; Qwen4's default balanced mode was leaving the
+// NPU idle here, with q2mm_ true. `npu_ffn` below still refuses q2mm_ until a dense model's KL is checked)
 bool npu_qkv_start(Layer& L, int T, int Mp) {
-  if (!npu_ || cur_T_ <= 8 || Mp < npu_min_ || q2mm_ || (size_t)L.il >= npu_layers_.size() || !npu_layers_[L.il].qkv.on)
+  if (!npu_ || cur_T_ <= 8 || Mp < npu_min_ || (size_t)L.il >= npu_layers_.size() || !npu_layers_[L.il].qkv.on)
     return false;
   NpuMat& m = npu_layers_[L.il].qkv;
   if (npu_->pending) npu_->wait();  // (a run left by an exception: done before its memory is written again)

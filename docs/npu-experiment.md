@@ -14,6 +14,9 @@ existed (built on the branch npu-experiment, merged into `main` on 2026-10-25).
 | `zero-pi` | `--npu on` | `--npu off` |
 | environment (tests) | `ARC_NPU=1` (`2`: force), used when no `--npu` is given | |
 
+Qwen4 on Xe-LPG iGPUs with 1,024 hardware threads (the 128-EU 155H) takes `--npu on` as it is (no `--npu force`
+needed) for its DeltaNet `attn_qkv` share, in the balanced / precise modes too (2027-01-02).
+
 The setting belongs to the server, not to a model: a request for another model (Pi's `/model`, an OpenAI client's
 `model` field) loads it with the same setting, and so does `zero-pi` / `zero-server start` on another model while the
 server runs. Models where the NPU gains nothing (below) say so in the log and run without it; switching back to the
@@ -66,6 +69,20 @@ before and after the NPU round; results in `bench/results/npu-2026-10-25.jsonl`)
   (`npu_w8rows`, once per layer and prompt segment; until 2026-10-25 a resident copy took 5.8 GiB more, same speed).
 - The first prompt with a new chunk height (multiples of 1024 rows, 2048-4096) compiles its graphs (10-30 s each
   kind), later ones load them in milliseconds from `%USERPROFILE%\.inferzero\npu`.
+
+## Qwen4 in the balanced / precise modes (2027-01-02)
+
+`npu_qkv_start` refuses the two-pass modes (`q2mm_`) before this change, so Qwen4's default balanced mode set the
+shares up and then ran no NPU graph (0 runs). It now runs there: the NPU's f16 input comes from its own kernel
+(`hco_` for the HC models) and does not depend on the GPU's int8 passes. Only `attn_qkv` is shared (Qwen4's FFNs are
+MoE; `npu_ffn` still refuses `q2mm_`). Qwen4's weights are decoded from the W8 form into f16 in the shared block
+(`npu_w8rows16`, `ARC_NPU_QKV_F16=0` keeps the w8g int8 form): w8g's int8 per-32 requantization was KL 0.0101 from the
+GPU share on Qwen4's recurrent layers; f16 gave 0.0087 and the NPU's columns match the GPU's share to rel L2
+0.0003-0.0004 on every row. The 128-EU 155H, Qwen4 GSQ-RCO IQ3_XXS, USAGE.md 4,096 tokens, balanced, A/B two rounds:
+NPU off 274.5 / 285.7 tok/s, on **323.3 / 324.9 (+15-18 %)**; GPU time 14,245 / 13,668 -> 11,972 / 11,919 ms;
+`gemm_qkv` 1,881 / 1,779 -> 1,066 / 1,055 ms (30 runs, ~968 ms waited). Against the f32 CPU reference on 512 tokens of
+`bench/prompts/qwen-prose-3584.ids.txt`, mean KL is 0.00955 with the NPU on and 0.01066 off (max 0.335 / 0.462, top-1
+494 / 512 / 492 / 512; 97.9 % / 97.7 % without near-ties). Generation does not use the NPU.
 
 ## Other machines (2026-11-13)
 

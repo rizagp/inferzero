@@ -80,6 +80,22 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-02, Qwen4's prompt on the NPU + iGPU in the default balanced mode, with f16 attn_qkv weights**
+  (`zero/npu/engine_npu.h`: `npu_qkv_start` no longer refuses `q2mm_`, `npu_w8rows16`, f16 weights in `npu_graph16`,
+  `npu_setup` enables Qwen4 on Xe-LPG with `--npu on`; `ARC_NPU_QKV_F16=0` the w8g int8 form). Balanced and precise
+  modes run two int8 passes and the NPU had been idle there (the shares were set up, no NPU runs); now 28.9 % of the
+  8,192 `attn_qkv` columns of 30 DeltaNet layers go to the NPU while the GPU's DP4a runs the rest. Weights are decoded
+  once per layer into the shared block as f16: the int8 per-32 requantization measured KL 0.0101 from the GPU share,
+  the f16 form 0.0087; the NPU's columns match the GPU share to rel L2 0.00030-0.00035 on every row.
+  - Speed, the 155H (Core Ultra 7 155H, Arc 128 EU, driver 32.0.101.9261), USAGE.md 4,096-token prompt, balanced, 2
+    rounds A/B, `ARC_BENCH_RUNS=1`: off 274.5 / 285.7 -> on 323.3 / 324.9 tok/s (+15-18 %); GPU time 14,245 / 13,668
+    -> 11,972 / 11,919 ms; `gemm_qkv` 1,881 / 1,779 -> 1,066 / 1,055 ms; 30 NPU runs, ~968 ms waited. Generation does
+    not use the NPU (unchanged).
+  - Accuracy, 512 tokens of `bench/prompts/qwen-prose-3584.ids.txt` against the f32 CPU reference (`tools/ref_forward
+    REF_ALL=1 REF_COMPACT=512`, prompt path; `ARC_NPU_MIN=16`): NPU off mean KL 0.01066 (max 0.462, top-1 492 / 512,
+    97.7 % without near-ties), NPU on 0.00955 (max 0.335, 494 / 512, 97.9 %) - inside 0.015 and slightly closer to f32.
+    Off was bit-identical to before.
+
 ### Qwen4's experts with one scale a row are Fast's default on 16-lane XMX (2027-01-02, `ARC_MOE_XM`)
 
 An expert's products take each input row with one scale, where every token had one for each 32 columns. Fast mode only,
