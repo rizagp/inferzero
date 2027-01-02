@@ -342,8 +342,9 @@
       plain = plain && hx_plain_ok(L, 0) && hx_plain_ok(L, 1);
     }
     if (!why && !turn && !plain) why = "a mixer's rows are not on the card in a form it reads";
-    // (a GPU kind's default is what it was timed with: turned, up Q6_K, fast mode)
-    if (!why && (!turn || q8 || two) && !asked) return;
+    // (the default: Qwen4 in Fast and Balanced. Not in Precise, whose right tool calls fell from 216 to 202 of 240 on a
+    //  B580, 2027-01-02, and not for Flash Next, whose KL and tool calls with them were not measured)
+    if (!why && !asked && (!hp.qwen4 || mode_form().runs == 1)) return;
     if (why) {
       if (asked) LOG_WRN("inferzero: ARC_HC_XM: not taken (%s)\n", why);
       return;

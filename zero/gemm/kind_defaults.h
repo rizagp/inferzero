@@ -798,7 +798,10 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  152.1 -> 149.1. The iGPUs with XMX by architecture)
   d.gdn_slots = k == Kind::XeLPG || x8 || x16;
   d.h8_out = (x8 || x16) && dpas;
-  d.hc_xm = d.gdn_xm = d.moe_xm = x16 && dpas;
+  d.gdn_xm = d.moe_xm = x16 && dpas;
+  // (8 lanes: prompt chunks only; an A770, Qwen4 UD-IQ2_XXS in Balanced, 4,096 tokens: 2,205 -> 2,542 tok/s,
+  //  2027-01-02. The 140T / 130T by architecture)
+  d.hc_xm = (x8 || x16) && dpas;
   d.vit_xmx = e.vit_xmx, d.vit_attn_xmx = e.vit_attn_xmx;
   d.f32_xmx = x16;
   // (2026-12-24: at the 1,280 threads of the B580 and B60; 2026-12-25: also at the 1,024 threads of a Pro B50,
