@@ -334,10 +334,12 @@ class GgufFile {
       try {
         parts_.push_back(std::make_unique<GgufFile>(pp));
       } catch (const std::exception& ex) {  // (a part missing or renamed)
-        // (DeepSeek-V4.1's 1017 GSQ-RCO files: the last part is the Engram table alone, published under a name of its
-        //  own, which find_table looks for. Only where that one tensor is all that the other parts lack)
+        // (DeepSeek-V4.1's 1017 GSQ-RCO files and Qwen4's ISTA-DASLab GSQ-RCO files: the last part is the PLE /
+        //  Engram table alone, published under a name of its own ("*-Engram-*.gguf", "*-ngram-*.gguf"), which
+        //  find_table looks for. Only where that one tensor is all that the other parts lack)
         std::error_code ec;
-        if (k == n && !std::filesystem::exists(pp, ec) && get_str("general.architecture") == "deepseek41" &&
+        const std::string arch = get_str("general.architecture");
+        if (k == n && !std::filesystem::exists(pp, ec) && (arch == "deepseek41" || arch == "qwen4exp") &&
             !find(kTable) && get_int("split.tensors.count", 0) == (int64_t)tensors.size() + 1) {
           absent_ = n;
           return;
@@ -352,25 +354,27 @@ class GgufFile {
     }
   }
   bool table_only() const { return tensors.size() == 1 && tensors[0].name == kTable && !has("general.architecture"); }
-  // a name an Engram table's file may have: "engram" in it, ending in .gguf, and no part of a split model
+  // a name an Engram / PLE table's file may have: "engram" or "ngram" in it (Qwen4's ISTA-DASLab file is
+  // "*-ngram-Q8_0.gguf"; "engram" contains "ngram" too), ending in .gguf, and no part of a split model
   static bool table_name(const std::string& p) {
     std::string n = p.substr(p.find_last_of("\\/") + 1);
     for (char& c : n) c = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
     const size_t L = n.size();
-    if (L < 5 || n.compare(L - 5, 5, ".gguf") != 0 || n.find("engram") == std::string::npos) return false;
+    if (L < 5 || n.compare(L - 5, 5, ".gguf") != 0 || n.find("ngram") == std::string::npos) return false;
     return L < 20 || n[L - 20] != '-' || n.compare(L - 14, 4, "-of-") != 0;  // ("-00002-of-00003.gguf")
   }
-  // A DeepSeek-V4.1 without its Engram table: the table's file beside it, by its tensor's name and shape and the count
-  // of all tensors where both files say one: one more than the model's own (the 1214 files), or the same where the
-  // table is the model's absent last part (the 1017 files, absent_). Of several that fit, the one alone in naming this
-  // model (general.name against general.basename: two versions of the model have tables of the same shape, and 1214's
-  // says part 6 of 6 of 1,043 tensors as 1017's does: an absent part is never taken from a file of another name). With
-  // none that names it in the model's folder, the folder above (a repository with its parts in IQ2_XXS/ and the table
-  // beside that folder): there only one that names this model, as other models may lie there. None: table_missing says
-  // what to download, and get() throws it where the table is read
+  // A DeepSeek-V4.1 or Qwen4 without its Engram / PLE table: the table's file beside it, by its tensor's name and
+  // shape and the count of all tensors where both files say one: one more than the model's own (the 1214 files), or
+  // the same where the table is the model's absent last part (the 1017 DeepSeek-V4.1 files, Qwen4's GSQ-RCO files
+  // whose part 2 is "*-ngram-*.gguf", absent_). Of several that fit, the one alone in naming this model (general.name
+  // against general.basename: two versions of the model have tables of the same shape, and 1214's says part 6 of 6 of
+  // 1,043 tensors as 1017's does: an absent part is never taken from a file of another name). With none that names it
+  // in the model's folder, the folder above (a repository with its parts in IQ2_XXS/ and the table beside that
+  // folder): there only one that names this model, as other models may lie there. None: table_missing says what to
+  // download, and get() throws it where the table is read
   void find_table() {
-    const std::string a = "deepseek41";
-    if (get_str("general.architecture") != a || get_int("split.no", 0) > 0 || find(kTable)) return;
+    const std::string a = get_str("general.architecture");
+    if ((a != "deepseek41" && a != "qwen4exp") || get_int("split.no", 0) > 0 || find(kTable)) return;
     const auto *off = get_ints(a + ".ple.head_offsets"), *siz = get_ints(a + ".ple.head_vocab_sizes");
     const int64_t dim = get_int(a + ".embedding_length_per_layer_input", 0);
     int64_t rows = 0;
@@ -443,8 +447,10 @@ class GgufFile {
     }
     const std::string leaf = path.substr(path.find_last_of("\\/") + 1);
     if (fit.size() != 1) {
-      // (the 1017 table's name says no version: *-Engram-*.gguf)
-      const std::string name = absent_ ? "*-Engram-*.gguf" : (base.empty() ? "<model>" : base) + "-Engram-*.gguf";
+      // (the 1017 table's name says no version: *-Engram-*.gguf; Qwen4's GSQ-RCO table is *-ngram-*.gguf)
+      const std::string stem = base.empty() ? "<model>" : base;
+      const std::string name = absent_ ? (a == "qwen4exp" ? "*-ngram-*.gguf" : "*-Engram-*.gguf")
+                                       : stem + (a == "qwen4exp" ? "-ngram-*.gguf" : "-Engram-*.gguf");
       if (fit.empty() && absent_) {
         char num[32];
         snprintf(num, sizeof num, "-%05d-of-%05d.gguf", (int)absent_, (int)absent_);

@@ -85,6 +85,43 @@ static std::string refused(const std::string& p) {  // (the line a file is refus
 }
 static float first_of(const std::string& p) { return ((const float*)GgufFile(p).get(GgufFile::kTable).data)[0]; }
 
+// Qwen4-35B-A3B GSQ-RCO (ISTA-DASLab): part 2 of 2 is the PLE table alone, named *-ngram-Q8_0.gguf (no -00002-of-)
+static void test_qwen4(const fs::path& dir) {
+  const fs::path in = dir / "Qwen4";
+  fs::create_directories(in);
+  const std::string stem = (in / "Q-35B-A3B-GSQ-RCO-IQ3_XXS").string();
+  Out a;
+  a.str("general.architecture", "qwen4exp"), a.str("general.basename", "Q-35B-A3B");
+  a.ints("qwen4exp.ple.head_offsets", {0, 5}), a.ints("qwen4exp.ple.head_vocab_sizes", {5, 7});
+  a.u32("qwen4exp.embedding_length_per_layer_input", 8);
+  a.u32("split.no", 0), a.u32("split.count", 2), a.u32("split.tensors.count", 3);
+  a.tensor("output_norm.weight", 8, 1, 1.0f), a.tensor("token_embd.weight", 8, 2, 1.0f);
+  a.write(stem + "-00001-of-00002.gguf");
+  const std::string m = stem + "-00001-of-00002.gguf";
+  const fs::path t = in / "Q-35B-A3B-ngram-Q8_0.gguf";
+  {
+    const GgufFile g(m);
+    check(!g.find(GgufFile::kTable) && has(g.table_missing, "*-ngram-*.gguf") &&
+              has(g.table_missing, "Q-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"),
+          "qwen4, no table: both ways named");
+  }
+  {
+    Out o;  // (the published ngram sidecar has no general.name key, only the split keys and the table)
+    o.u32("split.no", 1), o.u32("split.count", 2), o.u32("split.tensors.count", 3);
+    o.tensor(GgufFile::kTable, 8, 12, 400.0f);
+    o.write(t);
+  }
+  {
+    const GgufFile g(m);
+    check(g.table_missing.empty() && g.table_doubt.empty() && fs::equivalent(g.table_path(), t), "qwen4: ngram found");
+    check(g.tensors.size() == 3 && g.find(GgufFile::kTable) &&
+              ((const float*)g.get(GgufFile::kTable).data)[0] == 400.0f,
+          "qwen4: the table's rows");
+    check(GgufFile::is_table(t.string()) && !GgufFile::is_table(m), "qwen4: the ngram file is no model");
+  }
+  fs::remove(t);
+}
+
 // The 1017 files: the table is the model's last part, published under a name of its own
 static void test_1017(const fs::path& dir) {
   const fs::path in = dir / "V3" / "IQ2_XXS";
@@ -211,6 +248,7 @@ int main() try {
   model(d, false), table(t1, "M-V2 Engram tables", 8, 12, 2, 100.0f);
   check(fs::equivalent(GgufFile(d).table_path(), t1), "1214, above: found");
   test_1017(dir);
+  test_qwen4(dir);
   fs::remove_all(dir);
   puts(g_bad ? "test_engram_table: FAILED" : "test_engram_table: ALL OK");
   return g_bad ? 1 : 0;
