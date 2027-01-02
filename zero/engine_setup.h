@@ -1094,6 +1094,7 @@
       }
       xmx_ = got.xmx == 1;
       x2d_ = got.x2d == 1;
+      xmx_slow_ = got.slow != 0;
       moe_q8_xmx_ok_ = got.q8, moe_situ_xmx_ok_ = got.situ, moe_x8_ok_ = got.x8, moe_xw8_ok_ = got.xw8;
       q8m_xmx_ok_ = got.q8m, moe_q16_xmx_ok_ = got.q16;
       // (the XMX expert switches are skipped when XMX is off here: said, not silent (#45, skipzx-lab's A770, where the

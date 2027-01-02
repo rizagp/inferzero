@@ -320,7 +320,8 @@
     if (!hp.hc || opt.dry || opt.no_weights || !(e && *e ? atoi(e) != 0 : gemm_defaults().hc_xm)) return;
     const char* why = nullptr;
     if (hp.n_embd % 512 || hp.hc_n != 4 || (hp.hc_lr != 256 && hp.hc_lr != 320)) why = "not for mixers of this size";
-    else if (!xmx_ || !cl_.xmx) why = "it needs XMX that passed its check";
+    // (right but slower than DP4a in the GEMMs, as on every A770, is a pass: these kernels are timed by themselves)
+    else if ((!xmx_ && !xmx_slow_) || !cl_.xmx) why = "it needs XMX that passed its check";
     else if (!x8 && !zrt::cores64()) why = "it needs cores of 64 threads";
     else if (tp_on() || opt.pp_size > 1) why = "not on a split model";
     else if (moe_seg_env()) why = "not with ARC_MOE_SEG";
