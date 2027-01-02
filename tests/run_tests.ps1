@@ -241,6 +241,7 @@ if (Test-Path .\bin\test_pdf_scan.exe) { Unit "scanned PDF pages as images (JPEG
 if (Test-Path .\bin\test_audio.exe) { Unit "audio: streamed resampling, WAV, MP4 start delay, Ogg Opus" .\bin\test_audio.exe @() "test_audio: all passed" }
 Unit "expert cache pools" .\bin\test_xcache_pools.exe @() "ALL OK"
 Unit "the RAM tier's free space: merged, no slivers, slots (#133)" .\bin\test_tier_free.exe @() "ALL OK"
+Unit "the expert reads' threads: each read once, errors" .\bin\test_read_pool.exe @() "ALL OK"
 Unit "drafting off only while it loses (#122's numbers)" .\bin\test_draft_guard.exe @() "ALL OK"
 Unit "several chats: drafting or plain steps, the faster kept" .\bin\test_chats_pace.exe @() "ALL OK"
 Unit "a long prompt's calls, checkpoints and retries" .\bin\test_prompt_plan.exe @() "ALL OK"
@@ -296,6 +297,12 @@ if (Test-Path .\bin\test_mtp_vocab_tier.exe) {
   Unit "MTP vocab tier fallback" .\bin\test_mtp_vocab_tier.exe @() "test_mtp_vocab_tier: all passed"
 }
 Unit "tool call streaming" .\bin\tool_stream_test.exe @("3000") "ALL OK"
+if (Test-Path .\bin\test_deepseek_chat.exe) {
+  Unit "DeepSeek-V4.1 chat and streamed calls" .\bin\test_deepseek_chat.exe @() "ALL OK"
+}
+if (Test-Path .\bin\test_tool_constraint.exe) {
+  Unit "DeepSeek-V4.1 tool constraints" .\bin\test_tool_constraint.exe @() "DSML: all passed"
+}
 # (it needs a model's vocabulary: the 4B's, 40 steps a call, ~4 min on the laptop; 400, the PR's full run, ~30 min)
 if (-not $Model4B) { Skip "tool constraint memo (same verdicts)" "no -Model4B (its vocabulary)" }
 else { Unit "tool constraint memo (same verdicts)" .\bin\test_tool_constraint.exe @($Model4B, "40") "0 mismatches" }
