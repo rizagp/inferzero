@@ -538,6 +538,28 @@ inline float f32sb_dot(__global const float* p, __local const float* x, int nv) 
   return acc;
 }
 
+#ifdef HC_Q8F
+// -DHC_Q8F (Flash Next's down projection in Unsloth's files): an f32 form (HC_F32 / W_F32) whose rows are Q8_0, 272
+// bytes a superblock (8 f16 scales, one per 32 values, then the int8 values in order), but the last 16, which are f32:
+// 16 values of row n of N from value k on, as the floats the f32 rows would hold, so every sum is theirs bit for bit
+inline float16 q8f_at(__global const uchar* w, int N, int K, int n, int k) {
+  const size_t rb = (size_t)(K / 256) * 272;
+  if (n >= N - 16) return vload16(0, (__global const float*)(w + (size_t)(N - 16) * rb) + (size_t)(n - N + 16) * K + k);
+  __global const uchar* p = w + (size_t)n * rb + k / 256 * 272;
+  return vload_half(k % 256 / 32, (__global const half*)p) * convert_float16(as_char16(vload4(0,
+      (__global const uint*)(p + 16 + k % 256))));
+}
+inline float q8fsb_dot(__global const uchar* w, int N, int K, int n, int sb, __local const float* x) {
+  const int lane = get_sub_group_local_id();
+  const float16 q = q8f_at(w, N, K, n, sb * 256 + 16 * lane);
+  const float v[16] = {q.s0, q.s1, q.s2, q.s3, q.s4, q.s5, q.s6, q.s7,
+                       q.s8, q.s9, q.sa, q.sb, q.sc, q.sd, q.se, q.sf};
+  float acc = 0.0f;
+#pragma unroll
+  for (int j = 0; j < 16; ++j) acc += v[j] * x[16 * j + lane];
+  return acc;
+}
+#endif
 #define HCF_TM 16
 #endif
 #ifndef HCF_ROWS  // (rows a work-group: a host define, -DHCF_ROWS (engine_flashnext.h); each output summed by one
@@ -601,7 +623,11 @@ __kernel void hc_gemm_f32(__global const float* x, int ld_in, int K, int lo_in, 
         float wf[HCF_NB][16];
 #pragma unroll
         for (int c = 0; c < HCF_NB; ++c) {
+#ifdef HC_Q8F
+          const float16 q = q8f_at(wq, N, K, min(n0 + c, N - 1), sb * 256 + 16 * l);
+#else
           const float16 q = vload16(l, p[c]);
+#endif
           wf[c][0] = q.s0, wf[c][1] = q.s1, wf[c][2] = q.s2, wf[c][3] = q.s3, wf[c][4] = q.s4, wf[c][5] = q.s5;
           wf[c][6] = q.s6, wf[c][7] = q.s7, wf[c][8] = q.s8, wf[c][9] = q.s9, wf[c][10] = q.sa, wf[c][11] = q.sb;
           wf[c][12] = q.sc, wf[c][13] = q.sd, wf[c][14] = q.se, wf[c][15] = q.sf;
@@ -1866,7 +1892,9 @@ __kernel void hc_down1(__global const float* res, int r0, __global const float* 
   for (int sb = 0; sb < HC_DSB(SL / 256); ++sb)
 #pragma unroll
     for (int r = 0; r < HC_RT; ++r)
-#if defined(HC_F32)
+#if defined(HC_Q8F)
+      acc[r] += q8fsb_dot(wd, N, HC * E, n, s0 + sb, xs[r] + sb * 256);
+#elif defined(HC_F32)
       acc[r] += f32sb_dot((__global const float*)wd + ((size_t)n * nsb + s0 + sb) * 256, xs[r] + sb * 256, 256);
 #elif defined(HC_BF16)
       acc[r] += bf16sb_dot((__global const ushort*)wd + ((size_t)n * nsb + s0 + sb) * 256, xs[r] + sb * 256);

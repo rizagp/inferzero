@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Qwen4 in Balanced: prompts about 10 % faster on Arc B-series cards and 14 to 15 % faster on the A770.** The layers'
+  mixers run as 16-bit floats on the matrix units, as in Fast on the B-series before. On a B580 with UD-IQ4_XS a
+  4,096-token prompt goes from 3,085 to 3,382 tok/s and writing from 58.2 to 59.6; on an A770 with UD-IQ2_XXS the same
+  prompt goes from 2,205 to 2,542. In Fast they now take files whose mixers have other weight types too: UD-IQ2_XXS on
+  a B580 goes from 4,366 to 5,080 tok/s. On the A770 prompts only. Within Balanced's limit of 0.015: KL on a B580
+  0.0123 instead of 0.0111 on code and 0.0100 instead of 0.0102 on prose. Tool calls in Balanced: 206 of 240 right
+  instead of 205. Precise keeps its earlier mixers, since its right tool calls fell from 216 to 202. On for the A- and
+  B-series and, not timed by us, the Arc 140T / 130T, 140V / 130V and B390. From MarkusSecundus's fork for the Arc 140V
+  (NOTICE), with forms of our own for 8 lanes, for two passes and for the other weight types; `ARC_HC_XM=0` turns it
+  off.
+
 - **Qwen4 in Fast on Arc B-series cards: short prompts about 23 % faster, long ones 3 %, writing 2.5 %.** The experts
   take each row of their input with one scale, in fewer and larger steps on the matrix units. On a B580 with UD-IQ4_XS a
   1,024-token prompt goes from 1,036 to 1,274 tok/s, a 4,096-token one from 4,431 to 4,564, and on the same text

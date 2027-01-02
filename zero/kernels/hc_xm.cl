@@ -338,42 +338,66 @@ __kernel void hx_up(__global const ushort* xh, __global const ushort* w, __globa
 }
 #endif
 
+// (the int8 passes the block's input is written in: hx_quant, hx1_quant, hx1_up)
+#ifdef Q2_AQ
+#define HX_PASSES 2
+#else
+#define HX_PASSES 1
+#define Q2_AQ 0
+#define Q2_SC 0
+#define Q2_AB 0
+#endif
 #ifdef HX_QUANT
 // The block's input: mixed's rows as int8 with a scale every 32 values, as ops.cl quant_store16 (act32) leaves them: aq
-// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. grid (16 * E / 128, M / 16), local (16, 1)
+// [token][E], asc [E / 32][M]. Rows T .. M - 1: zeros. -DQ2_AQ, _SC, _AB (two-pass modes): what the int8 values
+// miss of the 16-bit ones, rounded the same way, that much further on in each. -DHX_FLT: the rows as floats too, x
+// [token][E], for a layer with float products of its input. grid (16 * E / 128, M / 16), local (16, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_quant(__global const ushort* mixed, __global char* aq, __global float* asc, __global ushort* absum,
-                       int M, int T) {
+                       int M, int T
+#ifdef HX_FLT
+                       , __global float* xf
+#endif
+                       ) {
   const int c = get_group_id(0) * 128, t = get_group_id(1), lane = get_sub_group_local_id();
   half16 x[8];
   _Pragma("unroll") for (int j = 0; j < 8; ++j) x[j] = H16(rd16(mixed + ((size_t)t * (E / 16) + c / 16 + j) * 256));
   _Pragma("unroll") for (int i = 0; i < 16; ++i) {
     const int m = t * 16 + i;
     if (m >= M) break;
-    uchar8 q;
-    float4 s;
-    int8 ab;
-    _Pragma("unroll") for (int b = 0; b < 4; ++b) {
-      const half u = m < T ? ((half*)&x[2 * b])[i] : 0.0h, v = m < T ? ((half*)&x[2 * b + 1])[i] : 0.0h;
-      const float a = convert_float(sub_group_reduce_max(fmax(fabs(u), fabs(v))));
-      const float r = a > 0.0f ? 127.0f / a : 0.0f;
-      ((float*)&s)[b] = a * (1.0f / 127.0f);
-      const char i0 = convert_char_rte(convert_float(u) * r), i1 = convert_char_rte(convert_float(v) * r);
-      ((uchar*)&q)[2 * b] = as_uchar(i0), ((uchar*)&q)[2 * b + 1] = as_uchar(i1);
-      ((int*)&ab)[2 * b] = sub_group_reduce_add((int)i0), ((int*)&ab)[2 * b + 1] = sub_group_reduce_add((int)i1);
+    float v[8];
+    _Pragma("unroll") for (int j = 0; j < 8; ++j) v[j] = m < T ? convert_float(((half*)&x[j])[i]) : 0.0f;
+#ifdef HX_FLT
+    intel_sub_group_block_write8((__global uint*)xf + (size_t)m * E + c, (uint8)(as_uint(v[0]), as_uint(v[1]),
+        as_uint(v[2]), as_uint(v[3]), as_uint(v[4]), as_uint(v[5]), as_uint(v[6]), as_uint(v[7])));
+#endif
+    _Pragma("unroll") for (int p = 0; p < HX_PASSES; ++p) {
+      uchar8 q;
+      float4 s;
+      int8 ab;
+      _Pragma("unroll") for (int b = 0; b < 4; ++b) {
+        const float a = sub_group_reduce_max(fmax(fabs(v[2 * b]), fabs(v[2 * b + 1])));
+        const float r = a > 0.0f ? 127.0f / a : 0.0f, sc = a * (1.0f / 127.0f);
+        ((float*)&s)[b] = sc;
+        _Pragma("unroll") for (int j = 2 * b; j < 2 * b + 2; ++j) {
+          const char n = convert_char_rte(v[j] * r);
+          ((uchar*)&q)[j] = as_uchar(n), ((int*)&ab)[j] = sub_group_reduce_add((int)n);
+          v[j] -= convert_float(n) * sc;
+        }
+      }
+      intel_sub_group_block_write_uc8((__global uchar*)aq + p * (size_t)Q2_AQ + (size_t)m * E + c, q);
+      if (lane < 8) absum[p * (size_t)Q2_AB + (size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
+      if (lane < 4) asc[p * (size_t)Q2_SC + (size_t)(c / 32 + lane) * M + m] = ((const float*)&s)[lane];
     }
-    intel_sub_group_block_write_uc8((__global uchar*)aq + (size_t)m * E + c, q);
-    if (lane < 8) absum[(size_t)(c / 16 + lane) * M + m] = (ushort)(short)((const int*)&ab)[lane];
-    if (lane < 4) asc[(size_t)(c / 32 + lane) * M + m] = lane == 0 ? s.x : lane == 1 ? s.y : lane == 2 ? s.z : s.w;
   }
 }
 #endif
 
 // ==== A pass of 1 - 8 rows (TR): generation, a check of drafts. The projections' rows lie 16 side by side (dword x of
 // the group's row r at x * 16 + r; zero/gemm/strategies/mixer_xm.h turns them at load): down Q8_0 (68 dwords for 256
-// values: 8 half scales, the values), up the file's Q6_K (54: low nibbles, upper pairs of bits, 16 int8 scales, d). The
-// streams stay floats. Two launches a mixer, three from five rows on; the block output's step into the streams is in
-// the first two
+// values: 8 half scales, the values), up the file's Q6_K (54: low nibbles, upper pairs of bits, 16 int8 scales, d) or,
+// -DHX_UPQ8, Q8_0 as down's. The streams stay floats. Two launches a mixer, three from five rows on; the block
+// output's step into the streams is in the first two
 // (slices of SL values, 256 or 512, that the down projection's sums are made in: KS, KC a stream. A thread has 16 rows
 //  of one, so the shorter ones are for a GPU with threads for all of them)
 #ifndef SL
@@ -504,9 +528,10 @@ __kernel void hx1_down(__global const float* x, __global const float* out, __glo
 //  16 rows of w. grid (groups * L), local L
 // (the 16 rows' values of a stream: the block's output added, normed, gated)
 // -DHX_QEND=n (one row to four): a work-group has n outputs (64, 128 or 256) of all four streams, so it adds the
-// streams itself and makes the block's input as hx1_quant does (mixed, aq, asc, absum; rows T .. M - 1 are left as they
-// are); mp is not written. hx1_quant's launch and the wait for it go. grid (E / n * L), local L = n * HC: a thread for
-// 16 rows of w
+// streams itself and makes the block's input as hx1_quant does (mixed, aq, asc, absum, -DQ2_AQ's second pass too; rows
+// T .. M - 1 are left as they are); mp is not written. hx1_quant's launch and the wait for it go. grid (E / n * L),
+// local L = n * HC: a thread for 16 rows of w. out and mixed are then the same buffer: a group must read and write the
+// same outputs of it, all reads before the second barrier, all writes after it
 #ifdef HX_QEND
 #define QG (HX_QEND / 16)  // (a stream's threads in a work-group)
 #define HX_OUTV(val) \
@@ -559,8 +584,35 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
 #else
   const int vi = get_group_id(0) + sg * ng;
 #endif
-  __global const uint* wp = w + (size_t)vi * 54 * 16;
   const bool on = vi < HC * E / 16;
+#ifdef HX_UPQ8
+  // (32 values a piece of 8 dwords: four of the eight asked for here, each later one where the one 4 before is used)
+  __global const uint* wp = w + (size_t)vi * 68 * 16;
+  uint8 rr[4] = {0, 0, 0, 0};
+  uint4 sc = 0;
+  if (on) {
+    sc = intel_sub_group_block_read4(wp);
+    _Pragma("unroll") for (int b = 0; b < 4; ++b) rr[b] = intel_sub_group_block_read8(wp + 64 + b * 128);
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (!on) return;
+  hr_t acc = 0;
+  _Pragma("unroll") for (int b = 0; b < 8; ++b) {
+    const uint sw = ((uint*)&sc)[b / 2], s2 = hx_2h(as_half((ushort)(b & 1 ? sw >> 16 : sw)));
+    const uint8 r = rr[b % 4];
+    if (b < 4) rr[b] = intel_sub_group_block_read8(wp + 64 + (b + 4) * 128);
+    _Pragma("unroll") for (int h = 0; h < 2; ++h) {
+      hr_t a;
+      _Pragma("unroll") for (int t = 0; t < TR; ++t) ((half*)&a)[t] = as_half(intel_sub_group_block_read_us(la + t * LR
+          + (b * 2 + h) * 16));
+      uint2 o[4];
+      _Pragma("unroll") for (int i = 0; i < 4; ++i) HX_PAIRS(o[i], ((uint*)&r)[4 * h + i], s2, "b", "0x6600", "0xE600")
+      const uint8 pw = (uint8)(o[0], o[1], o[2], o[3]);
+      HX_MULR(acc, a, pw)
+    }
+  }
+#else
+  __global const uint* wp = w + (size_t)vi * 54 * 16;
   uint8 l0 = 0, l1 = 0, l2 = 0, l3 = 0, h0 = 0, h1 = 0;
   uint4 sd = 0;
   uint dw = 0;
@@ -590,6 +642,7 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
     const uint8 pw = (uint8)(o[0], o[1], o[2], o[3]);
     HX_MULR(acc, a, pw)
   }
+#endif
   HX_EPILOGUE
 #ifdef HX_QEND
   barrier(CLK_LOCAL_MEM_FENCE);
@@ -599,13 +652,19 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
     _Pragma("unroll") for (int c = 0; c < HC; ++c) v += as_float2(intel_sub_group_block_read2((__local const uint*)ms
         + (t * HC + c) * HX_QEND + b * 32));
     intel_sub_group_block_write2((__global uint*)mixed + (size_t)t * E + e0, as_uint2(v));
-    const float a = sub_group_reduce_max(fmax(fabs(v.x), fabs(v.y))), r = a > 0.0f ? 127.0f / a : 0.0f;
-    const int i0 = convert_int_rte(v.x * r), i1 = convert_int_rte(v.y * r), s0 = sub_group_reduce_add(i0), s1 =
-        sub_group_reduce_add(i1);
-    intel_sub_group_block_write_uc2((__global uchar*)aq + (size_t)t * E + e0, (uchar2)((uchar)(i0 & 255),
-        (uchar)(i1 & 255)));
-    if (lane == 0) absum[(size_t)(e0 / 16) * M + t] = (ushort)(short)s0, absum[(size_t)(e0 / 16 + 1) * M + t] =
-        (ushort)(short)s1, asc[(size_t)(e0 / 32) * M + t] = a * (1.0f / 127.0f);
+    _Pragma("unroll") for (int p = 0; p < HX_PASSES; ++p) {
+      const float a = sub_group_reduce_max(fmax(fabs(v.x), fabs(v.y))), r = a > 0.0f ? 127.0f / a : 0.0f;
+      const int i0 = convert_int_rte(v.x * r), i1 = convert_int_rte(v.y * r), s0 = sub_group_reduce_add(i0), s1 =
+          sub_group_reduce_add(i1);
+      intel_sub_group_block_write_uc2((__global uchar*)aq + p * (size_t)Q2_AQ + (size_t)t * E + e0,
+          (uchar2)((uchar)(i0 & 255), (uchar)(i1 & 255)));
+      if (lane == 0) {
+        __global ushort* ab = absum + p * (size_t)Q2_AB + (size_t)(e0 / 16) * M + t;
+        ab[0] = (ushort)(short)s0, ab[M] = (ushort)(short)s1;
+        asc[p * (size_t)Q2_SC + (size_t)(e0 / 32) * M + t] = a * (1.0f / 127.0f);
+      }
+      v -= (float2)(convert_float(i0), convert_float(i1)) * (a * (1.0f / 127.0f));
+    }
   }
 #endif
 }
@@ -613,7 +672,7 @@ __kernel void hx1_up(__global float* x, __global const float* out, __global floa
 
 #ifdef HX1_QUANT
 // the block's input: mixed [t][E] floats = the sum of mp's streams, and as int8: aq / asc a scale every 32 values (rows
-// T .. M - 1 zeros), as ops.cl quant_store16 leaves them. grid (E / 8, M), local (E / 8, 1)
+// T .. M - 1 zeros), as ops.cl quant_store16 leaves them, in two passes with -DQ2_AQ. grid (E / 8, M), local (E / 8, 1)
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx1_quant(__global const float* mp, __global float* mixed, __global char* aq, __global float* asc,
     __global ushort* absum, int M, int T) {
@@ -625,21 +684,27 @@ __kernel void hx1_quant(__global const float* mp, __global float* mixed, __globa
         + ((size_t)m * HC + c) * E + c0));
     intel_sub_group_block_write8((__global uint*)mixed + (size_t)m * E + c0, as_uint8(v));
   }
-  uchar8 q;
-  float4 s;
-  int8 ab;  // (each 16 values' sum: the K-quants' minimums)
-  _Pragma("unroll") for (int b = 0; b < 4; ++b) {
-    const float u0 = ((float*)&v)[2 * b], u1 = ((float*)&v)[2 * b + 1];
-    const float a = sub_group_reduce_max(fmax(fabs(u0), fabs(u1))), r = a > 0.0f ? 127.0f / a : 0.0f;
-    ((float*)&s)[b] = a * (1.0f / 127.0f);
-    const int i0 = convert_int_rte(u0 * r), i1 = convert_int_rte(u1 * r);
-    ((uchar*)&q)[2 * b] = (uchar)(i0 & 255), ((uchar*)&q)[2 * b + 1] = (uchar)(i1 & 255);
-    ((int*)&ab)[2 * b] = sub_group_reduce_add(i0), ((int*)&ab)[2 * b + 1] = sub_group_reduce_add(i1);
+  _Pragma("unroll") for (int p = 0; p < HX_PASSES; ++p) {
+    uchar8 q;
+    float4 s;
+    int8 ab;  // (each 16 values' sum: the K-quants' minimums)
+    _Pragma("unroll") for (int b = 0; b < 4; ++b) {
+      const float u0 = ((float*)&v)[2 * b], u1 = ((float*)&v)[2 * b + 1];
+      const float a = sub_group_reduce_max(fmax(fabs(u0), fabs(u1))), r = a > 0.0f ? 127.0f / a : 0.0f;
+      const float sc = a * (1.0f / 127.0f);
+      ((float*)&s)[b] = sc;
+      const int i0 = convert_int_rte(u0 * r), i1 = convert_int_rte(u1 * r);
+      ((uchar*)&q)[2 * b] = (uchar)(i0 & 255), ((uchar*)&q)[2 * b + 1] = (uchar)(i1 & 255);
+      ((int*)&ab)[2 * b] = sub_group_reduce_add(i0), ((int*)&ab)[2 * b + 1] = sub_group_reduce_add(i1);
+      ((float*)&v)[2 * b] = u0 - convert_float(i0) * sc, ((float*)&v)[2 * b + 1] = u1 - convert_float(i1) * sc;
+    }
+    intel_sub_group_block_write_uc8((__global uchar*)aq + p * (size_t)Q2_AQ + (size_t)m * E + c0, q);
+    if (lane < 8) absum[p * (size_t)Q2_AB + (size_t)(c0 / 16 + lane) * M + m] = (ushort)(short)(lane < 4 ? (lane < 2
+        ? (lane ? ab.s1 : ab.s0) : (lane == 2 ? ab.s2 : ab.s3)) : (lane < 6 ? (lane == 4 ? ab.s4 : ab.s5)
+        : (lane == 6 ? ab.s6 : ab.s7)));
+    if (lane < 4) asc[p * (size_t)Q2_SC + (size_t)(c0 / 32 + lane) * M + m] = lane == 0 ? s.x : lane == 1 ? s.y
+        : lane == 2 ? s.z : s.w;
   }
-  intel_sub_group_block_write_uc8((__global uchar*)aq + (size_t)m * E + c0, q);
-  if (lane < 8) absum[(size_t)(c0 / 16 + lane) * M + m] = (ushort)(short)(lane < 4 ? (lane < 2 ? (lane ? ab.s1 : ab.s0)
-      : (lane == 2 ? ab.s2 : ab.s3)) : (lane < 6 ? (lane == 4 ? ab.s4 : ab.s5) : (lane == 6 ? ab.s6 : ab.s7)));
-  if (lane < 4) asc[(size_t)(c0 / 32 + lane) * M + m] = lane == 0 ? s.x : lane == 1 ? s.y : lane == 2 ? s.z : s.w;
 }
 #endif
 
@@ -672,6 +737,17 @@ __kernel void hx_stage_down(__global const uint* w, __global const float* nw, __
 __attribute__((intel_reqd_sub_group_size(16)))
 __kernel void hx_stage_up(__global const uint* w, __global ushort* o) {
   const int g = get_group_id(0);
+#ifdef HX_UPQ8
+  __global const uint* wp = w + (size_t)g * 68 * 16;
+  const uint4 sc = intel_sub_group_block_read4(wp);
+  _Pragma("unroll") for (int q = 0; q < 16; ++q) {
+    const uint sw = ((uint*)&sc)[q / 4], s2 = hx_2h(as_half((ushort)(q / 2 & 1 ? sw >> 16 : sw)));
+    const uint4 r = intel_sub_group_block_read4(wp + 64 + q * 64);
+    uint2 p[4];
+    _Pragma("unroll") for (int i = 0; i < 4; ++i) HX_PAIRS(p[i], ((uint*)&r)[i], s2, "b", "0x6600", "0xE600")
+    intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * 16 + q) * 256), (uint8)(p[0], p[1], p[2], p[3]));
+  }
+#else
   __global const uint* wp = w + (size_t)g * 54 * 16;
   const uint4 sd = intel_sub_group_block_read4(wp + 48 * 16);
   const float d = xm_halff(intel_sub_group_block_read(wp + 52 * 16));
@@ -688,5 +764,6 @@ __kernel void hx_stage_up(__global const uint* w, __global ushort* o) {
     }
     intel_sub_group_block_write8((__global uint*)(o + ((size_t)g * 16 + q) * 256), (uint8)(p[0], p[1], p[2], p[3]));
   }
+#endif
 }
 #endif

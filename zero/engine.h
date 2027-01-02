@@ -58,6 +58,7 @@ extern char** environ;  // (the ARC_* switches in the warm-up marker: Engine::wa
 static constexpr uint32_t kHcQ8S = 1000;
 static constexpr uint32_t kHcQ6S = 1002;  // (Q8S's values in 224 bytes a superblock, ARC_HC_Q6S: hc_rows.h q6s_sb)
 static constexpr uint32_t kHcQ4S = 1001;  // (the HC mixers' Q4_K rows, exact: zero/hc_rows.h Q4S, -DHC_Q4S)
+static constexpr uint32_t kHcQ8F = 1003;  // (Q8_0 rows, the last 16 in f32: hc_rows.h Q8F, -DHC_Q8F)
 
 struct GpuWeight {
   uint32_t type = 0;  // GGUF type of the raw rows (BF16/F16/F32 matrices are requantized to Q8_0)
@@ -695,12 +696,14 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     return known[cl_.device_id] = tf;
   }
   static uint64_t raw_bytes(const GpuWeight& w) {
+    if (w.type == kHcQ8F) return hcrows::q8f_bytes(w.N, w.K);
     return (uint64_t)w.N * (w.K / 256) * raw_sb_bytes(w.type);
   }
   static int raw_sb_bytes(uint32_t t) {  // (bytes a superblock of 256 values, the mixers' own forms included)
     return t == kHcQ8S   ? hcrows::kQ8sBytes
            : t == kHcQ6S ? hcrows::kQ6sBytes
            : t == kHcQ4S ? hcrows::kQ4sBytes
+           : t == kHcQ8F ? 272  // (but its last 16 rows)
                          : gguf_sb_bytes(t);
   }
   std::map<std::string, double> prof_ms;
@@ -1104,15 +1107,17 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       leave_out_ = opt.no_weights && !opt.dry;  // (the model's own matrices only: engine_load.h upload_padded)
       load_weights();
       leave_out_ = false;
-      hx_turn();  // (ARC_HC_XM: the mixers' rows 16 side by side, strategies/mixer_xm.h)
-      if (hc_rows_n_[0] + hc_rows_n_[1] + hc_rows_n_[2] + hc_rows_n_[3] + hc_rows_n_[4] + hc_rows_n_[5] && !opt.dry)
-        LOG_INF("inferzero: HC mixer matrices: %d as Q8_0, %d as %s, %d as Q4_K's steps, %d as "
-                "BF16, %d as f32 (the exact forms by default; ARC_HC_Q8EXACT=0 would load f32)\n", hc_rows_n_[0],
+      hx_turn();  // (ARC_HC_XM: the mixers' rows side by side, strategies/mixer_xm.h)
+      if (!opt.dry && std::any_of(std::begin(hc_rows_n_), std::end(hc_rows_n_), [](int n) { return n != 0; }))
+        LOG_INF("inferzero: HC mixer matrices: %d as Q8_0, %d as Q8_0 with 16 rows in f32, %d as %s, %d as Q4_K's "
+                "steps, %d as BF16, %d as f32 (the exact forms by default; ARC_HC_Q8EXACT=0 would load f32)\n",
+                hc_rows_n_[0],
+                hc_rows_n_[(int)hcrows::Form::Q8F],
                 hc_rows_n_[1], hc_q6s() ? "Q6_K's own steps" : "Q8 with Q6_K's scales", hc_rows_n_[4],
                 hc_rows_n_[2], hc_rows_n_[3]);
-      if (hc_rows_n_[5] && !opt.dry)
+      if (hc_rows_n_[hcrows::kForms] && !opt.dry)
         LOG_INF("inferzero: %d HC mixer matrices requantized to Q8_0 (the Arc 140T / 130T refuses f32 mixer rows: "
-                "they lost the GPU in hc_gemm_f32, #127)\n", hc_rows_n_[5]);
+                "they lost the GPU in hc_gemm_f32, #127)\n", hc_rows_n_[hcrows::kForms]);
       if (ple_file_n_ && !opt.dry)
         LOG_INF("inferzero: %d PLE matrices as the file's own weights, not precise mode's f32 rows (the Arc 140T / "
                 "130T: f32 rows lost the GPU in hc_gemm_f32, #127)\n", ple_file_n_);
@@ -2654,7 +2659,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     if (hp.hc) {  // Flash Next: each block reads the mixed streams and adds its output to every stream
       // (ARC_HC_RINV: each combine tagged 2 il + block; a mixer takes the streams' 1 / rms from the combine just before
       //  it, the tag it names: the previous layer's FFN combine, none before the first layer or the PLE layer's block)
-      if (hx_turned_) return hx_layer(L, T, Mp);  // (ARC_HC_XM: strategies/mixer_xm.h)
+      if (hx_takes(T)) return hx_layer(L, T, Mp);  // (ARC_HC_XM: strategies/mixer_xm.h)
       // (ARC_MOE_SEG's third step, moe_seg_part_ 2: the layer from its experts' down on; the part before ran in its
       //  first step, zero/engine_moe_seg.h)
       if (moe_seg_part_ != 2) {

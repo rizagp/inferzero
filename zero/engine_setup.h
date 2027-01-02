@@ -643,6 +643,14 @@
       hxm_src_ = read_file(opt.kernel_dir + "/hc_xm.cl");
       if (hxm_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/hc_xm.cl");
     }
+    if (which == "hxm8" && hxm8_src_.empty()) {  // (... on 8 lanes)
+      hxm8_src_ = read_file(opt.kernel_dir + "/hc_xm8.cl");
+      if (hxm8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/hc_xm8.cl");
+    }
+    if (which == "hxs" && hxs_src_.empty()) {  // (their rows in 16-bit floats, from any form, for both)
+      hxs_src_ = read_file(opt.kernel_dir + "/hc_stage.cl");
+      if (hxs_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/hc_stage.cl");
+    }
     if (which == "xe" && xe_src_.empty()) {  // (the same for a chunk, a tile in one launch)
       xe_src_ = read_file(opt.kernel_dir + "/moe_xe.cl");
       if (xe_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/moe_xe.cl");
@@ -740,6 +748,7 @@
                              : which == "mxw8" ? mxw8_src_ : which == "w8x" ? w8x_src_ : which == "one" ? one_src_
                              : which == "xm" ? xm_src_ : which == "xe" ? xe_src_
                              : which == "hxm" ? hxm_src_
+                             : which == "hxm8" ? hxm8_src_ : which == "hxs" ? hxs_src_
                              : which == "gdna" ? gdna_src_ : which == "gdnxm" ? gdnxm_src_
                              : which == "hcx" ? hcx_src_
                              : which == "f32x" ? f32x_src_
@@ -1091,6 +1100,7 @@
       }
       xmx_ = got.xmx == 1;
       x2d_ = got.x2d == 1;
+      xmx_slow_ = got.slow != 0;
       moe_q8_xmx_ok_ = got.q8, moe_situ_xmx_ok_ = got.situ, moe_x8_ok_ = got.x8, moe_xw8_ok_ = got.xw8;
       q8m_xmx_ok_ = got.q8m, moe_q16_xmx_ok_ = got.q16;
       // (the XMX expert switches are skipped when XMX is off here: said, not silent (#45, skipzx-lab's A770, where the

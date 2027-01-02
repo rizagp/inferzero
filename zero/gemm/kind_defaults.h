@@ -525,7 +525,7 @@ struct GpuDefaults {
   // expert_xm.h; KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake
   // since 2027-01-02, a card only where its cache and the RAM tier hold every expert (moe_turn_by_room)
   bool moe_xm = false;
-  // Qwen4's mixers in fast mode in 16-bit floats, their rows laid side by side at load (ARC_HC_XM, mixer_xm.h;
+  // Qwen4's mixers in Fast and Balanced in 16-bit floats, their rows laid side by side at load (ARC_HC_XM, mixer_xm.h;
   // KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake since 2027-01-01
   bool hc_xm = false;
   // Qwen4's precise mode: the same experts with their two residuals, and the larger dense products in H8 with the
@@ -805,7 +805,10 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  152.1 -> 149.1. The iGPUs with XMX by architecture)
   d.gdn_slots = k == Kind::XeLPG || x8 || x16;
   d.h8_out = (x8 || x16) && dpas;
-  d.hc_xm = d.gdn_xm = d.moe_xm = x16 && dpas;
+  d.gdn_xm = d.moe_xm = x16 && dpas;
+  // (8 lanes: prompt chunks only; an A770, Qwen4 UD-IQ2_XXS in Balanced, 4,096 tokens: 2,205 -> 2,542 tok/s,
+  //  2027-01-02. The 140T / 130T by architecture)
+  d.hc_xm = (x8 || x16) && dpas;
   d.vit_xmx = e.vit_xmx, d.vit_attn_xmx = e.vit_attn_xmx;
   d.f32_xmx = x16;
   // (2026-12-24: at the 1,280 threads of the B580 and B60; 2026-12-25: also at the 1,024 threads of a Pro B50,
