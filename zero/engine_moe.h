@@ -551,7 +551,7 @@
         mm_expert_tile_gu(L, ex, Mp, defs);
       }
     });
-    if (xgpu) quant_h();
+    if (xgpu && !(moe_one_f32_dn(ex) && !xm && !xm1)) quant_h();
     std::optional<zrt::LaunchGroup> lg_dn;  // (the two downs' group, below)
     // shared expert down: its quantized input replaces the FFN input in aq_ (the expert GEMM above has read it)
     if (xm && fused && moe_xs_on(L, T)) {

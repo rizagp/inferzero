@@ -1142,6 +1142,17 @@ int moe_one_res() const {
   return e >= 0 ? e : q2_ ? 3 : 0;
 }
 bool moe_one_res(int i) const { return moe_one_res() & (i == 2 ? 2 : 1); }
+// (ARC_MOE_ONE_F32: with moe_one's two-pass down, quantize mh_ straight from f32 to the one-scale two-pass rows
+//  moe_one reads, skipping moe_quant's per-32 rows; F <= 512, a multiple of 64, and F == Fp. The default on Qwen4
+//  with the 1,024-thread Xe-LPG (the 155H): the 4K prompt's moe_quant 70 ms fewer, KL 0.00973 -> 0.00927)
+bool moe_one_f32_act() const {
+  static const int e = getenv("ARC_MOE_ONE_F32") ? atoi(getenv("ARC_MOE_ONE_F32")) : -1;
+  return e >= 0 ? e != 0 : hp.qwen4 && gemm_kind() == gemm::Kind::XeLPG && zrt::hw_threads() >= 1024;
+}
+bool moe_one_f32_dn(const gemm::ExpertParams& x) const {
+  return x.one && x.q2gemm && moe_one_f32_act() && hp.n_ff_exp == hp.n_ff_exp_pad && hp.n_ff_exp <= 512 &&
+         hp.n_ff_exp % 64 == 0;
+}
 // (its buffers, moe1_aq_ / moe1_sc_ / moe1_wr_, made in alloc_buffers where this holds: before the XMX
 //  check, so xmx_ is not known there yet)
 bool moe_one_asked() const {
@@ -1163,6 +1174,14 @@ void moe_one_act(cl_mem a, cl_mem as, int M, int K, int n, bool two, bool res, s
   set_args(k, 0, a, as, moe1_aq_, moe1_sc_, M, K, ar2, as2, or2);
   size_t gws[2] = {16, (size_t)n}, lws[2] = {16, 1};
   launch_bytes((uint64_t)n * K * (two ? 4 : 2));
+  run("moe_one_act", k, 2, gws, lws);
+}
+void moe_one_act_f32(cl_mem a, int K, int n, bool two, bool res, size_t or2) {
+  cl_kernel k = kernel("one", " -DF32ACT -DKMAX=" + std::to_string(K) + (two ? " -DQ2" : "") +
+                                  (two && res ? " -DWRES" : "") + moe_one_form(), "moe_one_act_f32");
+  set_args(k, 0, a, moe1_aq_, moe1_sc_, n, K, or2);
+  size_t gws[2] = {16, (size_t)((n + 15) / 16 * 16)}, lws[2] = {16, 16};
+  launch_bytes((uint64_t)n * K * (two ? 6 : 5));
   run("moe_one_act", k, 2, gws, lws);
 }
 // experts [e0, e0 + G) of matrix i as int8 with one scale a row, into wq / wh, and their residual into wr
@@ -1199,8 +1218,10 @@ void moe_one(Layer& L, int part, int Mp, const gemm::ExpertParams& x) {
   const int E = hp.exp_embd(), F = hp.n_ff_exp, NE = hp.n_expert, G = moe_group_;
   const bool gate = hp.expert_gate(), dn = part == 2, two = x.q2gemm, res = moe_one_res(part);
   const int n = dn ? cur_T_ * hp.n_expert_used : cur_T_;
-  if (dn) moe_one_act(mhq_, mhsc_, slots_, F, n, two, res, q2m_hq_, q2m_sc_);
-  else moe_one_act(aq_, asc_, Mp, E, n, two, res, q2_aq_, q2_sc_);
+  if (dn) {
+    if (moe_one_f32_dn(x)) moe_one_act_f32(mh_, F, n, two, res, q2m_hq_);
+    else moe_one_act(mhq_, mhsc_, slots_, F, n, two, res, q2m_hq_, q2m_sc_);
+  } else moe_one_act(aq_, asc_, Mp, E, n, two, res, q2_aq_, q2_sc_);
   for (int i = dn ? 2 : gate ? 0 : 1; i < (dn ? 3 : 2); ++i) {
     int N = dn ? E : F, K = dn ? F : E, ldc = N, acc = i == 1 && gate ? 2 : 0, um = dn ? 0 : 1, us = dn ? 1 : 0;
     const int sg = moe_one_8() ? 8 : 16, ask = moe_one_cols();

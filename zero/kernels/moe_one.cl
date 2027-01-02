@@ -92,6 +92,44 @@ __kernel void moe_one_act(__global const char* restrict aq, __global const float
   if (lane == 0) osc[r] = top;
 }
 
+#ifdef F32ACT
+// (ARC_MOE_ONE_F32: the down projection's one-scale two-pass rows straight from the f32 gate / up output, without
+//  moe_quant's per-32 rows in between. One q-scale row as moe_one_act, the values loaded once: the same top and
+//  codes as moe_one_act's of the exact values; K <= 512, a multiple of 64)
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void moe_one_act_f32(__global const float* restrict src, __global char* restrict out,
+                              __global float* restrict osc, int M, int K, ulong or2) {
+  const int r = get_global_id(1), lane = get_sub_group_local_id();
+  if (r >= M) return;
+  float4 v[KMAX / 64];
+  float amax = 0.0f;
+  __global const float4* sp = (__global const float4*)(src + (size_t)r * KMAX);
+#pragma unroll
+  for (int s = 0; s < KMAX / 64; ++s) {
+    v[s] = sp[16 * s + lane];
+    amax = fmax(amax, fmax(fmax(fabs(v[s].x), fabs(v[s].y)), fmax(fabs(v[s].z), fabs(v[s].w))));
+  }
+  amax = sub_group_reduce_max(amax);
+  const float top = amax / 127.0f;
+  const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+  const float inv2 = inv * RSTEP;
+  __global uint* op = (__global uint*)(out + (size_t)r * KMAX);
+  __global uint* op2 = (__global uint*)(out + or2 + (size_t)r * KMAX);
+#pragma unroll
+  for (int s = 0; s < KMAX / 64; ++s) {
+    const int4 c = clamp(convert_int4_rte(v[s] * inv), -127, 127);
+#ifdef Q2
+    const int4 c2 = clamp(convert_int4_rte((v[s] - convert_float4(c) * top) * inv2), -127, 127);
+#endif
+    intel_sub_group_block_write(op + 16 * s, as_uint(convert_char4(c)));
+#ifdef Q2
+    intel_sub_group_block_write(op2 + 16 * s, as_uint(convert_char4(c2)));
+#endif
+  }
+  if (lane == 0) osc[r] = top;
+}
+#endif
+
 #ifndef WG_SG
 #define WG_SG 1
 #endif

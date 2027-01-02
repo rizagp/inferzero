@@ -180,6 +180,19 @@ before the two changes above, which keep the bits). One token at a time moves mo
 | one token at a time, code | 0.01681 (3,902) | 0.02012 (3,881) |
 | one token at a time, prose | 0.01530 (3,835) | 0.01768 (3,827) |
 
+- **2027-01-02, Qwen4's prompt expert down projection on 1,024-thread Xe-LPG: its input quantized straight from
+  f32** (`ARC_MOE_ONE_F32`; `moe_one.cl` `moe_one_act_f32`, `expert.h` `moe_one_f32_dn`; `engine_moe.h` skips
+  `quant_h`). Before: the gate / up output `mh_` ran `moe_quant` (per-32, two int8 planes) and then `moe_one_act`
+  (dequantized and re-quantized to one scale a token) for `moe_one`'s down. After: a kernel loads each f32 row once
+  (K <= 512) and writes the one-scale two-pass rows directly, and `quant_h` is skipped when `moe_one` owns the down.
+  The 155H, Qwen4-35B-A3B GSQ-RCO IQ3_XXS, `--prof` 4,096-token USAGE.md prompt, `--npu on`: `moe_quant` 63-75 ->
+  0 ms, `moe_one_act` 62-74 -> 68-75 ms (the down's f32 read replaces `moe_quant`'s two-plane write and read), one
+  launch fewer a MoE layer; the two kernels 125-142 -> 68-75 ms, 55-68 ms less (about 0.4 % of the prompt). On 512 tokens of
+  `bench/prompts/qwen-prose-3584.ids.txt` with the chunk forced onto `moe_one` (`ARC_MOE_GEMM_MIN=16 ARC_MOE_RG_MAX=16
+  ARC_NPU_MIN=16`, `--kl-ref` against the f32 CPU reference): KL 0.01074 -> **0.00984**, max 0.281 -> 0.122, top-1
+  491 / 512 -> 489 / 512, without near-ties 97.3 -> 97.1 %. Not bit for bit: KL-checked; `ARC_MOE_ONE_F32=0` gives
+  the old path bit for bit.
+
 - **2027-01-02, Linux: four expert reads at once** (`ARC_XREAD_THREADS`; every MoE model whose experts come from the
   SSD). A read on Linux returns when it is done, and the engine asked for one after the other. Now four threads read,
   each a record of its own; on a hard disk, by the kernel's `rotational` flag, it stays one. Windows had 16 in flight

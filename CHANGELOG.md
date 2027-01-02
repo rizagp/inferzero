@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Qwen4 on 1,024-thread Xe-LPG iGPUs: the prompt's expert down projection quantizes its input once, about 0.5 %
+  faster and closer to the f32 reference.** The gate / up output ran `moe_quant` (per-32, two planes) and then
+  `moe_one_act` (dequantized and re-quantized to one scale a token). A direct f32 to one-scale two-pass kernel writes
+  the rows in one read and `moe_quant` is skipped for the one-scale down: `moe_quant` 63-75 ms -> 0 in a 4,096-token
+  prompt, `moe_quant` + `moe_one_act` 125-142 -> 68-75 ms, one launch fewer a layer. KL against the f32 reference
+  0.01074 -> **0.00984** (max 0.281 -> 0.122) on 512 tokens. `ARC_MOE_ONE_F32=0` turns it off.
+
 - **Qwen4 in Fast on Arc B-series cards: short prompts about 23 % faster, long ones 3 %, writing 2.5 %.** The experts
   take each row of their input with one scale, in fewer and larger steps on the matrix units. On a B580 with UD-IQ4_XS a
   1,024-token prompt goes from 1,036 to 1,274 tok/s, a 4,096-token one from 4,431 to 4,564, and on the same text

@@ -338,6 +338,7 @@ ARC_MOE_GU_SWQ	the experts	yes	kind	catalog + tuner
 ARC_MOE_GU2	the experts	yes	docs	decide in item 7: an opt-in form, kept or deleted with its check
 ARC_MOE_LEAN	the experts	yes	kind	catalog + tuner
 ARC_MOE_ONE	the experts	yes	kind	on in Qwen4's fast mode on a B580 and a B60, in its precise modes there and on every Alchemist card with DPAS, on the iGPUs with XMX as on the cards of the same lanes, else opt-in (KL-checked): the speed and KL on each GPU kind decide
+ARC_MOE_ONE_F32	the experts	yes	kind	catalog + tuner
 ARC_MOE_ONE_RES	the experts	yes	kind	with ARC_MOE_ONE: the experts' matrices that keep their weights' residual
 ARC_MOE_ONE_T8	the experts	yes	kind	on on Alchemist and the iGPUs with 8-lane XMX since 2026-12-28 (bit for bit; an A770, Qwen4 balanced pp4096 +0.8 to +1.4 %); the 16-lane kinds and Xe-LPG to time
 ARC_MOE_PLAN	the experts	yes	sweep,kind	catalog + tuner
