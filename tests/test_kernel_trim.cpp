@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
       {"ops.cl", "gemm/tile.h.cl", "ops_attn.cl", "ops_attn_g.cl", "ops_vit.cl", "ops_flashnext.cl", "ops_dflash.cl",
        "ops_gdn.cl", "ops_mamba.cl", "ops_ds41.cl", "ink_conv.h.cl", "ops_inkling.cl"},
       {"ink_conv.h.cl", "decode.cl", "decode_moe.cl"},
+      {"ink_conv.h.cl", "decode.cl", "moe_xm8.cl"},
       {"gemm/tile.h.cl", "attn_x.cl", "ops.cl", "gemm/tile.h.cl", "ops_attn.cl"},
       {"gemm/tile.h.cl", "gdn_x.cl"}, {"gemm/tile.h.cl", "gdn_ahead.cl"}, {"gdn_xm.cl"},
       {"rot.cl", "gdn_xm.cl"}, {"gemm/tile.h.cl", "hc_x.cl"},

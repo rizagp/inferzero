@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Alchemist, `ARC_MOE_XM=1` enables experimental one-scale expert products for Fast prompt chunks.
+  They read the same records as generation. Row rounding changes the logits. A770 speed and KL are unmeasured.
+
 - **Qwen4 in Fast on Arc B-series cards: short prompts about 23 % faster, long ones 3 %, writing 2.5 %.** The experts
   take each row of their input with one scale, in fewer and larger steps on the matrix units. On a B580 with UD-IQ4_XS a
   1,024-token prompt goes from 1,036 to 1,274 tok/s, a 4,096-token one from 4,431 to 4,564, and on the same text

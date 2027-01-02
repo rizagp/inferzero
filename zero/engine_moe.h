@@ -126,6 +126,7 @@
     // (ARC_MOE_XM: a layer whose records are turned runs expert_xm.h's kernels in every pass: xm a chunk's, tiles of 64
     //  slots, xm1 a small pass's, tiles of up to 8)
     const bool xt = xm_turned(L), xm = xt && T > 8, xm1 = xt && T <= 8;
+    const bool xm8 = xm8_chunk(L, T);
     const std::string defs = "-cl-intel-256-GRF-per-thread -DNE=" + std::to_string(hp.n_expert) +
                              " -DNU=" + std::to_string(NU) + " -DTM=" + std::to_string(tm) +
                              (Fp != F ? " -DFV=" + std::to_string(F) : std::string()) +
@@ -259,6 +260,7 @@
     // of a split token (ARC_XSPLIT_TAB below)
     cl_mem xtab_l = xc_ ? xc_->xtab[L.il] : nullptr;
     auto quant_h = [&] {
+      if (xm8) return xm8_pack(true, n, Mp);
       if (xm) return moe_xm_quant(T);
       if (xm1) return;  // (xm_dn1 makes its own input)
       if (ex.dn_qin) return;  // (one token: moe_down_q quantizes h itself, -DDN_QIN, zero/gemm/strategies/expert.h)
@@ -532,11 +534,15 @@
       return;
     }
     // (ARC_MOE_GU_SWQ: the shared expert's swiglu_quant in the gate / up launch, expert.h swq_plan)
-    const SwqOut swq = pre && xgpu && !ink && !lat && !xt ? swq_plan(exs, ex.gu, T, Mp, Fs, fused) : SwqOut{};
+    const SwqOut swq = pre && xgpu && !ink && !lat && !xt && !xm8 ? swq_plan(exs, ex.gu, T, Mp, Fs, fused) : SwqOut{};
     bool swq_ran = false;  // (the gate / up launch took it: its build can fail, then swiglu_quant below)
     // (the experts' gate / up and down through the shared layer, on the plan's routes: zero/gemm/strategies/expert.h)
     if (pre) experts("moe_gateup", ep, ex.gu, [&] {
-      if (xm) {
+      if (xm8) {
+        xm8_pack(false, n, Mp);
+        xm8_mm(L, 0, n, xtab_l);
+        xm8_mm(L, 1, n, xtab_l);
+      } else if (xm) {
         moe_xm_gu(L, T, Mp);
       } else if (xm1) {
         moe_xm_gu1(L, T, tiles, xtab_l, xd);
@@ -587,7 +593,9 @@
       linear("gemm_down_sh", L.down_sh, Mp, msh_, E, 0, 0, true);
     }
     experts("moe_down", ep, ex.dn, [&] {
-      if (xm) {
+      if (xm8) {
+        xm8_mm(L, 2, n, xtab_l);
+      } else if (xm) {
         moe_xm_dn(L);
       } else if (xm1) {
         moe_xm_dn1(L, T, tiles, xtab_l, xd);

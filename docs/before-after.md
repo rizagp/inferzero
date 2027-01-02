@@ -80,6 +80,12 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+### Alchemist prompt experts with one scale per row
+
+| Fast, UD-IQ2_XXS on A770 | Default | `ARC_MOE_XM=1` |
+|---|---|---|
+| 1,024 and 4,096 prompt tokens, tok/s and KL against f32 | Pending | Pending |
+
 ### Qwen4's experts with one scale a row are Fast's default on 16-lane XMX (2027-01-02, `ARC_MOE_XM`)
 
 An expert's products take each input row with one scale, where every token had one for each 32 columns. Fast mode only,
