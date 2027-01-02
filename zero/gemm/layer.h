@@ -216,7 +216,8 @@ bool gemm_said_ = false;
 // Phase 2's second part: the route's parameters too (gemm::GemvParams / GemvMtParams / TileParams), by today's rules
 // moved here from the route functions unchanged (acc: the product's epilogue, 2 the fused SwiGLU). H8 keeps its own
 // (h8_matmul), the f16 GEMM its own (x16_matmul)
-gemm::Plan plan_dense(const GpuWeight& w, int Mp, int acc, bool act32, bool g128 = false) const {
+gemm::Plan plan_dense(const GpuWeight& w, int Mp, int acc, bool act32, bool g128 = false,
+                      const char* name = nullptr) const {
   gemm::Plan p;
   p.shape = gemm::shape_of(cur_T_);
   // (a matrix in host memory the CPU computes, ARC_HOST_CPU=1: picked first, as mm_gemv tried it first, and before
@@ -234,7 +235,7 @@ gemm::Plan plan_dense(const GpuWeight& w, int Mp, int acc, bool act32, bool g128
   } else {
     p.route = gemm::Route::Tile;
     p.why = x16_ ? "the W8 tile (x16_ on: the f16 GEMM where it takes the shape)" : "the W8 tile";
-    plan_tile(w, Mp, acc, act32, p.tile, g128);
+    plan_tile(w, Mp, acc, act32, p.tile, g128, name);
   }
   return p;
 }

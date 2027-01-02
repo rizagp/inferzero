@@ -80,6 +80,15 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-02, Qwen4's prompt GEMM tile forms on Xe-LPG with 1,024 hardware threads (the 155H's 128-EU iGPU), bit for
+  bit** (`zero/gemm/strategies/tile.h` `xelp_tile_rules`; `ARC_XEP_TILE=0` off; `zero/gemm/kind_defaults.h`
+  `xelp_tile_tuned`). The kernel kit measured these forms equal to the default and faster (new default vs a
+  later-tested alternative): `gemm_qkv` qt 103 cg 2 31.89 vs 32.87 ms; `gemm_z` qt 101 12.58 vs 13.42; `gemm_ssm_out`
+  qt 100 14.70 vs 15.09; `gemm_down_sh` / `gate_sh` / `up_sh` 32-token cg 2 1.710 / 1.614 / 1.469 vs 1.763 / 1.759 /
+  1.551; `qsa_ix` 1.977 vs 2.121; `gemm_k` 1.422 vs 1.778; `gemm_v` 1.463 vs 1.556. A 128-EU iGPU only; other kinds and
+  thread counts keep the uniform defaults. `--dump-logits` of a 512-token prompt + 8 generated tokens matches the old
+  tile forms bit for bit (`c5d276dd…240cb`).
+
 ### Qwen4's experts with one scale a row are Fast's default on 16-lane XMX (2027-01-02, `ARC_MOE_XM`)
 
 An expert's products take each input row with one scale, where every token had one for each 32 columns. Fast mode only,

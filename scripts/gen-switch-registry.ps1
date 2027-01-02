@@ -89,6 +89,7 @@ $rules = @(
   @('^(X16)', 'the f16 GEMM', 'yes'),
   @('^(H8)', 'H8 (rotated int8 prompt GEMMs)', 'yes'),
   @('^PROMPT_GRF$', 'the prompt GEMMs', 'yes'),
+  @('^XEP_', 'the prompt GEMMs', 'yes'),  # (the 128-EU Xe-LPG's per-product tile forms)
   @('^OUTCH$', 'the prompt GEMMs', 'no'),  # (the residual's outlier channel kept exact around every product)
   @('^(GEMM_|IQ3S_TILE|RG_IMUL|W8_MINS|W8SB_|W8_RESIDENT|W8_PARTIAL_GB|W8_FAST|WIDE_ROWS)', 'the prompt GEMMs', 'yes'),
   @('^W8_ROWS$', 'the prompt GEMMs', 'yes'),
@@ -209,6 +210,8 @@ $overrides["GDN_XM"] = "on by default on 16-lane XMX for the dense Qwen3.5 / 3.6
 $overrides["MOE_GRF"] = "catalog + tuner (since 2026-12-01 also the down projection's prompt tiles, TM 8 / 16)"
 foreach ($k in @("INK_DOWN_TILE")) { $overrides[$k] = $item7 }  # (fix/igpu-moe-down-tile-r)
 $overrides["XRAM_PLAIN"] = "opt-in until manoreken2 measures it on four B60s (#131, 2026-12-25)"
+$overrides["XEP_TILE"] = "the default on Xe-LPG with 1,024 hardware threads (the 155H's per-product DP4a tile " +
+  "forms, bit for bit); =0 off"
 $overrides["VIT_XMX"] = "B-series on (Qwen images, 2026-12-18), the 140T and Alchemist since 2026-12-22 (the " +
   "encoder -27 % / -15 %, #127 / #125); others to measure (KindEntry::vit_xmx)"
 $overrides["VIT_ATTN_XMX"] = "B-series on (Qwen images, 2026-12-18); others to measure (KindEntry::vit_attn_xmx)"

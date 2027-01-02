@@ -18,10 +18,18 @@ int tile_cg_for(int N) const {
   return (xe2_ || asked) && (N / 16) % cg == 0 ? cg : 1;
 }
 
+// (the 128-EU Xe-LPG's per-product tile forms, the 2027-01-02 kernel kit on a Core Ultra 7 155H, Qwen4 GSQ-RCO
+// IQ3_XXS, a 4,096-token chunk: every rule below was measured bit-identical to the default and faster (names and
+// layouts as the kit's rows; docs/before-after.md). ARC_XEP_TILE=0 turns them off for an A/B)
+static bool xelp_tile_on() {
+  static const bool on = !getenv("ARC_XEP_TILE") || atoi(getenv("ARC_XEP_TILE")) != 0;
+  return on;
+}
 // A chunk's W8 tile: the 140T preset's forms where it takes the GEMM (p140_take), else the GPU's default; the tile's
 // tokens, column groups, split-K pieces, token tiles a work-group and the row sweep. act32: the activations in f32;
 // g128: 128 registers asked for this product (hc_down_grf128), taken on the DP4a tile only
-void plan_tile(const GpuWeight& w, int Mp, int acc, bool act32, gemm::TileParams& t, bool g128 = false) const {
+void plan_tile(const GpuWeight& w, int Mp, int acc, bool act32, gemm::TileParams& t, bool g128 = false,
+               const char* name = nullptr) const {
   // (the 140T preset: XMX with 32 tokens, 2 column groups and 128 registers for H8R, 256 for the other layouts (p140_g128) where it takes the GEMM, else the DP4a
   //  default: 16 tokens, 256 registers, one column group)
   const bool pt = p140_take(w, Mp);
@@ -35,6 +43,22 @@ void plan_tile(const GpuWeight& w, int Mp, int acc, bool act32, gemm::TileParams
   t.g128 = g128 && t.form != 1 && !gemm_on_xmx(w.gemm_qtype, t.form);
   const int tm_kind = gemm::tile_tokens(gd, Mp, act32, t.g128);
   t.tm = pt ? 32 : p140_ ? 16 : tm_set ? gemm_tm() : tm_kind;
+  if (name && gd.xelp_tile_tuned && xelp_tile_on() && !pt && !p140_ && !cg_set && !tm_set) {
+    const int qt = w.gemm_qtype;
+    const auto nm = [&](const char* s) { return !strcmp(name, s); };
+    if (nm("gemm_qkv") && qt == 103) t.cg = 2;
+    else if (nm("gemm_z")) t.cg = 2;
+    else if (nm("gemm_ssm_out") && qt == 100) t.cg = 2;
+    else if (nm("gemm_o") && qt == 103) t.cg = 2;
+    else if (nm("gemm_down_sh") && qt == 8) t.tm = 32, t.cg = 2;
+    else if (nm("gemm_gate_sh") && qt == 8) t.tm = 32, t.cg = 2;
+    else if (nm("gemm_up_sh") && qt == 8) t.tm = 32, t.cg = 2;
+    else if (nm("qsa_ix") && qt == 8) t.tm = 32, t.cg = 2;
+    else if (nm("gemm_k") && qt == 8) t.cg = 2;
+    else if (nm("gemm_v") && qt == 8) t.tm = 32, t.cg = 2;
+    if (t.tm == 32 && Mp % 32 != 0) t.tm = 16;
+    if ((w.N / 16) % t.cg != 0) t.cg = 1;
+  }
   static const int rg_env = getenv("ARC_GEMM_RG") ? std::max(1, atoi(getenv("ARC_GEMM_RG"))) : 0;
   static const bool wgy_set = getenv("ARC_GEMM_WGY") != nullptr;
   static const int wgy_env = wgy_set ? atoi(getenv("ARC_GEMM_WGY")) : 0;

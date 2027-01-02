@@ -598,6 +598,10 @@ struct GpuDefaults {
   // owner's list that took the 27B's pp4096 1,831 -> 1,940 tok/s, their own part not measured; the third took Qwen4's
   // hc_mix 78.7 -> 68.7 ms precise, 74.6 -> 62.6 fast (#125)
   bool w8dec_grf256 = false, chunk_grf256 = false;
+  // (2027-01-02, Xe-LPG with 1,024 hardware threads, the Core Ultra 7 155H's 128-EU iGPU: the per-product DP4a tile
+  //  forms the kernel kit measured bit-identical and faster than the kind's uniform 16-token, one-group defaults;
+  //  zero/gemm/strategies/tile.h xelp_tile_rules. Off on other kinds / threads)
+  bool xelp_tile_tuned = false;
   // decode_w8_sl's rows of an expert a work-group (16 / 32 / 64), as ARC_W8_ROWS; bit for bit
   int w8_sl_rows = 16;
   // ARC_W8_FAST=0..3 (set in defaults_for): bit 1 header-first coalesced SLM decode_w8_sl for
@@ -862,6 +866,9 @@ inline GpuDefaults defaults_for(Kind k, bool dpas, int threads, bool moe) {
   //  form: 4 8 8 4 there, moe_down 998 / 1,112 / 1,108 / 1,002 ms, 21.56 / 21.50 / 21.75 / 21.90 tok/s. The other kinds
   //  unmeasured: 4)
   if (k == Kind::XeLPG) d.moe_gr_dn_rows = 8;
+  // (Xe-LPG with 1,024 hardware threads, the Core Ultra 7 155H's 128-EU iGPU, 2027-01-02: the per-product prompt tile
+  //  forms xelp_tile_rules (bit for bit; zero/gemm/strategies/tile.h, ARC_XEP_TILE=0 off))
+  if (k == Kind::XeLPG && threads >= 1024) d.xelp_tile_tuned = true;
   // (Lunar Lake since 2026-12-20: a1ex4's 140V, #128, release 2026.12.20.01, Qwen4 UD-IQ4_XS precise pp4096, plain
   //  X Y Y X plain: 290.8 -> 333.6 tok/s (+14.7 %), moe_gateup 4,331 ms on DP4a -> 1,898 on XMX. Bit for bit:
   //  the laptop, a 2,596-token prompt at chunk 4,096, the logits equal with and without it, on DP4a and on the XMX

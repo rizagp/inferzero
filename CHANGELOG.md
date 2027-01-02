@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Qwen4 prompt GEMMs on Xe-LPG iGPUs with 1,024 hardware threads (the 128-EU 155H): per-product tile forms, bit for
+  bit** (`zero/gemm/strategies/tile.h` `xelp_tile_rules`, `ARC_XEP_TILE=0` off): the kernel kit measured these forms
+  equal to the defaults and faster, e.g. `gemm_qkv` qt103 cg 2, `gemm_z` cg 2, `gemm_ssm_out` qt100 cg 2, shared
+  expert `gemm_down_sh` / `gate_sh` / `up_sh` and `qsa_ix` / `gemm_v` at 32 tokens and cg 2, `gemm_k` cg 2.
+
 - **Qwen4 in Fast on Arc B-series cards: short prompts about 23 % faster, long ones 3 %, writing 2.5 %.** The experts
   take each row of their input with one scale, in fewer and larger steps on the matrix units. On a B580 with UD-IQ4_XS a
   1,024-token prompt goes from 1,036 to 1,274 tok/s, a 4,096-token one from 4,431 to 4,564, and on the same text

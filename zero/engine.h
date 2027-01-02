@@ -2422,7 +2422,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
   // by its route's function, with the shared layer off and on alike. Each route function sets its GemmRouteScope: the
   // layer's route and its spill record, nothing with the layer off
   void matmul1(const char* name, const GpuWeight& w, int Mp, cl_mem C, int ldc, int c_off, int acc, bool act32) {
-    gemm::Plan p = plan_dense(w, Mp, acc, act32, hc_down_grf128() && !strcmp(name, "hc_down"));
+    gemm::Plan p = plan_dense(w, Mp, acc, act32, hc_down_grf128() && !strcmp(name, "hc_down"), name);
     // (a route below the model's accuracy class never runs; the drafter's and the encoders' own products have none)
     if (!q2_off_ && !gemm::accuracy_ok(accuracy_model(), acc_need_, p.route == gemm::Route::H8, q2mm_ ? 2 : 1))
       throw std::logic_error(std::string(name) + ": route " + gemm::route_name(p.route) +

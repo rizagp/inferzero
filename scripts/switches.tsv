@@ -544,6 +544,7 @@ ARC_XCPU_KCOPY	the expert cache and its file	no	kind	decide after the owners' ch
 ARC_XCPU_Q2	the expert cache and its file	no	user	stays: a user option
 ARC_XCPU_THREADS	the expert cache and its file	no	docs	registry row
 ARC_XDEEP_MIN	the expert cache and its file	no	kind	registry row
+ARC_XEP_TILE	the prompt GEMMs	yes	kind	the default on Xe-LPG with 1,024 hardware threads (the 155H's per-product DP4a tile forms, bit for bit); =0 off
 ARC_XFENCE	the expert cache and its file	no	kind	registry row
 ARC_XFILL_OOM_TEST	tests	no	none	stays hidden: test / log / profile
 ARC_XHIST	logs, profiles and the KL tools	no	docs	stays hidden: test / log / profile
