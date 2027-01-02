@@ -80,6 +80,30 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-02, Qwen4's mixers in 16-bit floats in Balanced too, for every weight type, and on 8 lanes** (`ARC_HC_XM`,
+  `zero/kernels/hc_xm.cl`, `hc_xm8.cl`, `hc_stage.cl`). Before: the int8 mixers, but in Fast with up rows in Q6_K on 16
+  lanes. Linux, turns 0 1 1 0, 4,096 tokens, every expert on the card where the table says layers or UD-IQ2_XXS:
+
+  | Card, file, mode | Before | After |
+  |---|---|---|
+  | B580, UD-IQ4_XS, Balanced, prompt, tok/s | 3,085 | 3,382 (+9.6 %) |
+  | ... its first 16 layers | 7,695 | 8,420 (+9.4 %) |
+  | ... writing, whole / first 16 layers | 58.2 / 181.0 | 59.6 / 184.4 (+2.3 % / +1.9 %) |
+  | B580, UD-IQ2_XXS, Fast, prompt | 4,366 | 5,080 (+16 %) |
+  | B580, UD-IQ3_XXS, Fast, writing | 71.7 | 74.0 (+3 %) |
+  | A770, UD-IQ2_XXS, Balanced, prompt (`hxb1.1`) | 2,205.2 / 2,205.3 | 2,541.5 / 2,542.1 (+15.3 %) |
+  | A770, UD-IQ4_XS, Balanced, first 22 layers, prompt | 3,875.6 to 3,880.8 | 4,412.1 to 4,421.4 (+13.9 %) |
+  | ... a prompt of 1,024 | 2,056.2 to 2,058.9 | 2,202.9 to 2,206.9 (+7.1 %) |
+
+  - KL against f32 at 4,096 positions, prose / code, before -> after: B580 Balanced 0.0102 -> 0.0100 / 0.0111 -> 0.0123;
+    A770 Balanced 0.0093 -> 0.0101 / 0.0107 -> 0.0110. One token at a time, B580 Balanced: 0.0091 -> 0.0102 / 0.0108 ->
+    0.0128. The limit is 0.015.
+  - Tool choice, UD-IQ4_XS, right answers of 240: Balanced 205 -> 206. Precise 216 -> 202 (20 lost, 6 gained, more than
+    chance explains), so Precise keeps the int8 mixers (`ARC_HC_XM=1` still takes these).
+  - Not on for Flash Next: its mixers' kernels fell from 98.5 to 79.2 ms, the whole prompt stayed level (experts read
+    from the SSD), and its KL with them was not run.
+  - On 8 lanes prompts only. The 140T / 130T, 140V / 130V and B390 by architecture, not timed by us.
+
 ### The f16 window's rows requested together in one token's attention (2027-01-02, `ARC_ATTN_PLAN`'s `rka`)
 
 In Balanced, Qwen4's attention reads its newest keys from a window of 16-bit floats. A thread read one key's row, waited
