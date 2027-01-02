@@ -443,6 +443,21 @@ int main() {
     check(def == 1 && got[0] == 0 && got[1] == 1 && got[2] == 2,
           std::string("QSA's decode split, ") + hw.what + ": default " + std::to_string(def));
     // (the f16 window's keys a split, 2026-12-29: 32 by default on every kind; 0 one split, others rounded up)
+    for (const auto& [plan, on] : {std::pair<const char*, bool>{"", false}, {"rka=0", false}, {"rka=1", true},
+                                   {"rk=0,rka=1", false}}) {
+      Sw s;
+      s.plan = plan;
+      const int at = gemm::kind_entry(in.kind).lanes16 ? 16 : 8;
+      const int want = on ? at : 0;
+      gemm::AttnIn q4 = in, fn = in;
+      q4.qwen4 = fn.qwen4 = fn.flash_next = true;
+      q4.flash_next = false;
+      check(gemm::plan_attention(in, env_of(s)).rk_rows == want,
+            std::string("the f16 window's rows together, other models: ") + plan);
+      check(gemm::plan_attention(q4, env_of(s)).rk_rows == (!*plan && gemm::kinds_xmx16(in.kind) ? 16 : want),
+            std::string("the f16 window's rows together, Qwen4: ") + plan);
+      check(*plan || gemm::plan_attention(fn, env_of(s)).rk_rows == 0, "... not Flash Next's");
+    }
     const std::pair<const char*, int> rks[] = {{"", 32}, {"rk=0", 0}, {"rk=16", 16}, {"rk=33", 64}, {"rk=999", 128}};
     for (const auto& [plan, want] : rks) {
       Sw s;

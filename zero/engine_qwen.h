@@ -594,7 +594,7 @@
     cl_kernel kd = kernel("ops", "-cl-intel-256-GRF-per-thread -DHD=" + std::to_string(hd) +
                                      " -DHPG=" + std::to_string(hpg) + " -DHS=" + std::to_string(hs) + " -DTPW=1" +
                                      sb_opt(hd) + q + (qlist ? " -DQLIST" : "") + kv8_ring_opt() +
-                                     (qlist && kv8_ring() > 0 && rkeys ? " -DRING_KEYS=" + std::to_string(rkeys) : ""),
+                                     (qlist && kv8_ring() > 0 ? ring_keys_opt(rkeys) : std::string()),
                           "attn_decode");
     int nn = nh, cp = ctx, w = 0;
     if (qlist && attn_plan().qsl == 2) qsa_list_check(L, T, pos0);

@@ -14,6 +14,12 @@
   Q4_K: all layers of UD-IQ4_XS, 8 of 40 in UD-IQ3_XXS. Balanced, Precise and split models are as they were. From
   MarkusSecundus's fork for the Arc 140V (NOTICE); `ARC_MOE_XM=0` turns it off, `=1` on whatever the room.
 
+- **Qwen4 in Balanced writes about 0.5 % faster past 2,048 tokens on Arc B-series cards.** The attention of one token
+  asks for the newest keys 16 rows at once instead of one after the other. On a B580 the whole UD-IQ4_XS after 4,096
+  tokens goes from 58.19 to 58.47 tok/s; on the first 14 layers after 16,384, 194.2 to 194.9. Shorter chats
+  are as before. The same results bit for bit. On for the B-series and, not timed by us, the Arc 140V / 130V and
+  B390. `ARC_ATTN_PLAN=rka=0` turns it off.
+
 - **Linux: a faster first prompt after a start on MoE models whose experts come from the SSD, +57 % on Qwen4.** Four
   experts are read at once instead of one after the other. On a B580 with Qwen4 UD-IQ4_XS in Fast and an NVMe SSD, the
   first 4,096-token prompt goes from 1,262 to 1,981 tok/s, and the cache fills in 2.7 s instead of 5.2. The same

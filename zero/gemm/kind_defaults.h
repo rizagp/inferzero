@@ -94,6 +94,11 @@ struct KindAttn {
   //  register spill more on any)
   int dec_rk = 32;
   int dec_rk_fn = 0;  // (... Flash Next's: the earlier form until its own KL is run; ARC_ATTN_PLAN=rk=32 by hand)
+  // (one token of Qwen4's balanced mode: a tile's 16 rows of the f16 window requested together, the plan's rka,
+  //  2027-01-02, bit for bit. The B-series: a B580, +0.4 to +0.6 % after 4K and 16K; below 2,048 tokens attn_dsplit
+  //  runs and nothing changes. Lunar and Panther Lake by architecture. The 8-lane kinds read 8 rows at a time: off
+  //  until an A770 has timed it)
+  bool dec_rka = false;
 };
 // (Alchemist, no 16-lane XMX: attn_q8 on DP4a, attn_dsplit from 16,384 (a discrete card), attn_fa at 1 sub-group a
 //  work-group (fz 1) since 2026-12-11: hansong80's A770, #125, A B B A, Qwen4 35B precise tg128 +2.4 % after 512 and
@@ -131,7 +136,8 @@ inline constexpr KindAttn kAttnXeLPGPlus{false, false, 2, 2, 32, 2, false, 1, fa
 //  (kinds_xmx16 below), the B-series' vb, Inkling's 3 q heads a sub-group and tile 3, and the fast mode's attn_fxq.
 //  Not its 8 q heads a sub-group on Linux: a 140V measured gq 8 0.7 % slower than 4, #128)
 inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0,
-                                     0, 0, 512, 256, 8, 256, -1, false, 0, true, 16, false, false, 0, 3, 3, true};
+                                     0, 0, 512, 256, 8, 256, -1, false, 0, true, 16, false, false, 0, 3, 3, true,
+                                     false, 32, 0, true};
 // (the B-series: the iGPUs' 16-lane XMX values, attn_fa's 8 q heads a sub-group on Linux.
 //  Inkling's prompt attention with 3 q heads a sub-group since 2026-12-15: skipzx-lab's Pro B60, #121, ink_attn
 //  2,380 -> 1,296 ms in a 4K prompt, 18,563 -> 10,097 in a 16K one; bit for bit. And 16 keys a tile, V fetched
@@ -141,7 +147,8 @@ inline constexpr KindAttn kAttnXmx16{true, true, 4, 4, 32, 2, false, 1, false, 0
 //  The fast mode's sparse attention through attn_fxq since 2026-12-16 (qfx): Qwen4's prompt at 4K / 16K +2.1 / +6.3 %
 //  on a Pro B60 (#121), +2.5 / +5.3 % on a Pro B70 (#122))
 inline constexpr KindAttn kAttnXe2HPG{true, true, 4, 4, 32, 2, false, 1, false, 0, 0, 0,
-                                      0, 0, 512, 256, 8, 256, -1, false, 8, true, 16, false, false, 0, 3, 3, true};
+                                      0, 0, 512, 256, 8, 256, -1, false, 8, true, 16, false, false, 0, 3, 3, true,
+                                      false, 32, 0, true};
 inline constexpr KindAttn kAttnXeHPC{true, true, 4, 4, 32, 2, true, 1, false, 0, 0, 0, 0, 0, 512, 256, 8, 256, -1, false};
 
 // The MoE expert tiles on XMX (gemm.cl -DMOE_TILES) that are faster at 128 registers on this kind though they spill

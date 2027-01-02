@@ -1681,6 +1681,39 @@ __kernel void attn_split(__global const char* qi, __global const float* qsc, __g
 // HS <= 3: the Qwen 27B / 9B / 4B shapes); elsewhere QK_TILE as before
 #ifdef RING_KEYS  // (32 f16 values of one row, 2 a lane, as floats)
 #define RING_READ2(p) convert_float2(as_half2(intel_sub_group_block_read_us2((__global const ushort*)(p))))
+// (-DRING_AHEAD: RING_NJ rows of a tile are requested together, RING_ND dims a lane at a time, before any of them is
+//  used; without it a key's row waits for its own read, 16 round trips for K and 16 for V. The same sums in the
+//  same order: bit for bit. A row past the last key is read, its tile lies in the ring, and never used)
+#ifdef RING_AHEAD
+#ifndef RING_NJ
+#define RING_NJ 16  // (the rows requested together, 8 or 16)
+#endif
+#define RING_ND RING_AHEAD  // (4, 8 or 16 dims a lane)
+#define RING_READ4(p) as_half4(intel_sub_group_block_read_us4((__global const ushort*)(p)))
+#define RING_ROWS(h, base, j0, i)                                                           \
+  half4 h[RING_NJ][RING_ND / 4];                                                             \
+  _Pragma("unroll") for (int j_ = 0; j_ < RING_NJ; ++j_)                                     \
+    _Pragma("unroll") for (int e_ = 0; e_ < RING_ND / 4; ++e_)                          \
+      h[j_][e_] = RING_READ4((base) + ((j0) + j_) * HD + 16 * ((i) + 4 * e_));
+// a[x][key] += q . K over the dims i .. i + RING_ND - 1 of a lane
+#define RING_QK(a, NX, qf, h, i)                                                        \
+  _Pragma("unroll") for (int j_ = 0; j_ < RING_NJ; ++j_)                                     \
+    _Pragma("unroll") for (int e_ = 0; e_ < RING_ND; ++e_) {                            \
+      const float k_ = (float)h[j_][e_ / 4][e_ % 4];                                    \
+      _Pragma("unroll") for (int x_ = 0; x_ < (NX); ++x_)                               \
+        a[x_][j_] = fma(qf[x_][(i) + e_], k_, a[x_][j_]);                               \
+    }
+// o[x] += P . V over the same dims, the keys below nk
+#define RING_PV(o, NX, pk, h, j0, i, nk)                                                    \
+  _Pragma("unroll") for (int j_ = 0; j_ < RING_NJ; ++j_)                                     \
+    if ((j0) + j_ < (nk)) {                                                                    \
+      _Pragma("unroll") for (int x_ = 0; x_ < (NX); ++x_) {                             \
+        const float p_ = sub_group_broadcast(pk[x_], (j0) + j_);                               \
+        _Pragma("unroll") for (int e_ = 0; e_ < RING_ND; ++e_)                          \
+          o[x_][(i) + e_] = fma(p_, (float)h[j_][e_ / 4][e_ % 4], o[x_][(i) + e_]);     \
+      }                                                                                 \
+    }
+#endif
 #endif
 #if defined(DEC_KW8) && SB == 1 && HS < 4
 #define QK_TILE_DEC(KBASE, sob)                                                         \
@@ -1754,6 +1787,28 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
         float s[HS];
 #pragma unroll
         for (int r = 0; r < HS; ++r) s[r] = 0.0f;
+#ifdef RING_AHEAD
+#pragma unroll
+        for (int j0 = 0; j0 < 16; j0 += RING_NJ) {
+          float a[HS][RING_NJ];
+#pragma unroll
+          for (int r = 0; r < HS; ++r)
+#pragma unroll
+            for (int j = 0; j < RING_NJ; ++j) a[r][j] = 0.0f;
+#pragma unroll
+          for (int i = 0; i < DPL; i += RING_ND) {
+            RING_ROWS(kh, kc + row0, j0, i)
+            RING_QK(a, HS, qf, kh, i)
+          }
+#pragma unroll
+          for (int j = 0; j < RING_NJ; ++j)
+#pragma unroll
+            for (int r = 0; r < HS; ++r) {
+              const float t = sub_group_reduce_add(a[r][j]);
+              if (lane == j0 + j) s[r] = t * M_LOG2E_F;
+            }
+        }
+#else
         for (int j = 0; j < 16; ++j) {
           if (t0 + j >= r1) break;
           float a[HS];
@@ -1771,11 +1826,21 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
             if (lane == j) s[r] = t * M_LOG2E_F;
           }
         }
+#endif
 #pragma unroll
         for (int r = 0; r < HS; ++r) {
           const float sv = valid ? s[r] : -INFINITY;
           TILE_SM_STEP(mx[r], lp[r], o[r], DPL, pk[r], pb[r], sv, valid)
         }
+#ifdef RING_AHEAD
+#pragma unroll
+        for (int j0 = 0; j0 < 16; j0 += RING_NJ)
+#pragma unroll
+          for (int i = 0; i < DPL; i += RING_ND) {
+            RING_ROWS(vh, vc + row0, j0, i)
+            RING_PV(o, HS, pk, vh, j0, i, r1 - t0)
+          }
+#else
         for (int j = 0; j < 16; ++j) {
           if (t0 + j >= r1) break;
           float pj[HS];
@@ -1791,6 +1856,7 @@ __kernel void attn_decode(__global const char* qi, __global const float* qsc, __
             }
           }
         }
+#endif
       }
     }
 #pragma unroll

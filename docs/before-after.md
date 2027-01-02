@@ -80,6 +80,24 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+### The f16 window's rows requested together in one token's attention (2027-01-02, `ARC_ATTN_PLAN`'s `rka`)
+
+In Balanced, Qwen4's attention reads its newest keys from a window of 16-bit floats. A thread read one key's row, waited
+for it and went on to the next, 16 round trips for K and 16 for V a tile; now it asks for the tile's 16 rows first. Bit
+for bit: compared over token 2,048, over 4,096, in passes of 3 rows, and on the whole model. An Arc B580, Linux,
+UD-IQ4_XS, Balanced, turns 0 1 1 0, the same expert misses in every pair (`rga0.0`):
+
+| | Before | After |
+|---|---|---|
+| after 4,096 tokens, the first 16 layers, tok/s | 177.03 / 177.05 | 178.09 / 178.08 (+0.6 %) |
+| after 16,384, the first 14 layers | 194.11 / 194.24 | 194.95 / 194.86 (+0.4 %) |
+| after 4,096, the whole model | 58.18 / 58.19 | 58.47 / 58.47 (+0.5 %) |
+| attention, us a launch after 4,096 / 16,384 | 29.5 / 31.4 | 20.3 / 25.4 |
+
+- Below 2,048 tokens another kernel runs (`attn_dsplit`), which does not split the window: nothing changes there.
+- On for Qwen4 on the B-series and, by architecture, not timed by us, the Arc 140V / 130V and B390
+  (`KindAttn::dec_rka`). Alchemist and the 140T / 130T, where 8 rows go at once, keep it off until an A770 is timed.
+
 ### Qwen4's experts with one scale a row are Fast's default on 16-lane XMX (2027-01-02, `ARC_MOE_XM`)
 
 An expert's products take each input row with one scale, where every token had one for each 32 columns. Fast mode only,

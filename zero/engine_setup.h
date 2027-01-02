@@ -300,6 +300,12 @@
   }
   // int8 attention scale blocks per row (kv8_sb)
   std::string sb_opt(int hd) const { return " -DSB=" + std::to_string(kv8_sb(hd)); }
+  // (the ring's keys a split, the plan's rk, and its rows requested together, rka: RING_AHEAD dims a lane)
+  std::string ring_keys_opt(int rkeys) const {
+    const int rows = attn_plan().rk_rows;
+    return !rkeys ? "" : " -DRING_KEYS=" + std::to_string(rkeys) +
+           (rows ? " -DRING_AHEAD=" + std::to_string(rows == 16 ? 8 : 4) + " -DRING_NJ=" + std::to_string(rows) : "");
+  }
   std::string kv8_ring_opt() const { return kv8_ring() > 0 ? " -DKV8_RING=" + std::to_string(kv8_ring()) : ""; }
   // ARC_KV_V4R=1 (opt-in, KL-checked): the int8 cache's V rotated per head (a fixed sign per dim, then Walsh-Hadamard)
   // and stored in 4 bits, half its bytes (kernels/ops_attn.cl -DV4R): K / V 520 -> 392 bytes a position and kv head.
