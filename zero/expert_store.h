@@ -20,6 +20,7 @@
 #include "../src/stop_signal.h"  // (Linux: the thread that receives a stop)
 #include "io_beat.h"
 #include "plain_tier.h"
+#include "read_pool.h"
 #include <array>
 #include <immintrin.h>
 #include "tier_free.h"
@@ -537,6 +538,7 @@ struct ExpertStore {
     if (op == 1) throw std::runtime_error("cannot open " + path);
     if (op == 2) throw std::runtime_error("cannot create the read events");
     buffered_ = xbuf_forced() == 1;
+    set_read_threads();
   }
   // ARC_XBUF: 1 / 0 force the OS file cache on / off; -1, not set: the engine's rule decides (xbuf_auto)
   static int xbuf_forced() {
@@ -593,6 +595,30 @@ struct ExpertStore {
       if (slot.load(std::memory_order_acquire)) continue;  // (there, or being read)
       if (char* home = ram_take(slot, layers[l].rec)) ram_resv_[key] = home;
     }
+  }
+  // the tier's pieces, each with its bytes (complement mode)
+  std::vector<std::pair<char*, uint64_t>> comp_pieces() const {
+    std::lock_guard<std::mutex> g(ram_mu_);
+    std::vector<std::pair<char*, uint64_t>> v;
+    for (char* p : ram_pieces_)
+      if (const uint64_t n = comp_free_.piece_bytes(p)) v.push_back({p, n});
+    return v;
+  }
+  // the piece at p freed and the tier smaller by it: no record in it any more (unhook), nothing on the GPU reads it.
+  // Returns the tier's size then; it does not grow again
+  uint64_t comp_drop_piece(char* p) {
+    std::lock_guard<std::mutex> g(ram_mu_);
+    const auto it = std::find(ram_pieces_.begin(), ram_pieces_.end(), p);
+    const uint64_t n = it == ram_pieces_.end() ? 0 : comp_free_.drop_piece(p);
+    if (!n) return ram_cap_;
+    ram_pieces_.erase(it);
+    uint64_t cut = n;
+    if (ram_next_ >= p && ram_next_ <= p + n && ram_left_ && ram_next_ + ram_left_ == p + n)  // (the piece being cut)
+      cut -= ram_left_, ram_left_ = 0, ram_next_ = nullptr;
+    ram_used_ -= std::min(cut, ram_used_);
+    ram_cap_ = ram_used_ + ram_left_;
+    ram_free(p);
+    return ram_cap_;
   }
   uint64_t ram_capacity() const {  // (the tier's size; 0: none)
     std::lock_guard<std::mutex> g(ram_mu_);
@@ -932,11 +958,40 @@ struct ExpertStore {
     plain.copy(c, plain.in);
     for (const auto& m : made) plain.publish(m.first, m.second);
   }
+  // Linux: the reads in flight at once, each on a thread of its own, as a read there returns when it is done: 4, or
+  // one after the other on a hard disk, whose head would go back and forth. ARC_XREAD_THREADS=N: 1 to kQD. Windows
+  // has kQD in flight whatever this says
+  int read_threads_ = 1;
+  void set_read_threads() {
+#ifndef _WIN32
+    static const char* const e = getenv("ARC_XREAD_THREADS");
+    read_threads_ = e && *e ? std::clamp(atoi(e), 1, (int)kQD) : af_.on_hard_disk() ? 1 : 4;
+#endif
+  }
   void read_ssd(const std::vector<Req>& reqs, Slot* slots) {
     if (reqs.empty()) return;
+    if (read_threads_ > 1) {
+      pool_.run(reqs.size(), read_threads_ - 1, [&](size_t i, int w) {
+        const Req& r = reqs[i];
+        const LayerInfo& L = layers[r.layer];
+        const int s = w ? w : slots[0].id;  // (a caller's own slot is 0 or kQD, a thread's between them)
+        if (af_.start(s, r.dst, (uint32_t)L.rec, L.off + (uint64_t)r.expert * L.rec) && af_.finish(s)) {
+          bytes_read += L.rec;
+          if (turned(r.layer)) turn((uint8_t*)r.dst, r.layer);  // (the other threads read on meanwhile)
+        } else {
+          const std::string why = "expert read failed (" + std::to_string(af_.error(s)) + ")";
+          if (!zero_failed) throw ExpertReadError(why);
+          zero_record(r, why);
+        }
+        g_expert_reads_done.fetch_add(1, std::memory_order_relaxed);
+      });
+      reads += reqs.size();
+      return;
+    }
     size_t next = 0, done = 0;
     int busy = 0;
     size_t of[2 * kQD] = {};  // (slot -> the request it reads)
+    std::vector<size_t> unturned;  // (read, not turned yet)
     auto issue = [&](int s) {
       Slot& sl = slots[s];
       while (next < reqs.size()) {
@@ -960,6 +1015,12 @@ struct ExpertStore {
       while (done < reqs.size()) {
         int ids[kQD], map[kQD], n = 0;
         for (int s = 0; s < kQD; ++s) if (slots[s].busy) ids[n] = slots[s].id, map[n++] = s;
+        // (turned while the other reads are in flight; what comes in faster than that, by all threads below)
+        while (!unturned.empty() && !af_.ready(ids, n)) {
+          const Req& r = reqs[unturned.back()];
+          unturned.pop_back();
+          turn((uint8_t*)r.dst, r.layer);
+        }
         const int w = af_.wait_any(ids, n);
         if (w < 0) throw ExpertReadError("expert read: wait failed (" + std::to_string(af_.error()) + ")");
         const int s = map[w];
@@ -970,6 +1031,7 @@ struct ExpertStore {
         slots[s].busy = false;
         --busy;
         ++done;
+        if (turned(reqs[of[s]].layer)) unturned.push_back(of[s]);
         g_expert_reads_done.fetch_add(1, std::memory_order_relaxed);  // (a sign of life for a split model's waits)
         if (next < reqs.size()) issue(s);
       }
@@ -984,12 +1046,9 @@ struct ExpertStore {
       throw;
     }
     reads += reqs.size();
-    if (!turn_rb.empty()) {
-      const int n = (int)reqs.size();
-#pragma omp parallel for schedule(dynamic, 1) if (n > 2)
-      for (int i = 0; i < n; ++i)
-        if (turned(reqs[i].layer)) turn((uint8_t*)reqs[i].dst, reqs[i].layer);
-    }
+    const int late = (int)unturned.size();
+#pragma omp parallel for schedule(dynamic, 1) if (late > 2)
+    for (int i = 0; i < late; ++i) turn((uint8_t*)reqs[unturned[i]].dst, reqs[unturned[i]].layer);
   }
   void zero_record(const Req& r, const std::string& why) {
     memset(r.dst, 0, layers[r.layer].rec);
@@ -1028,6 +1087,7 @@ struct ExpertStore {
   static constexpr int kQD = 16;
   Slot slots_[2 * kQD] = {};
   plat::AsyncFile af_;  // (the expert file, unbuffered or, ARC_XBUF, through the OS file cache; slots_[i] reads on its slot i)
+  ReadPool pool_;       // (ARC_XREAD_THREADS: its threads read on af_'s slots 1 to kQD - 1; gone before af_ is)
   bool buffered_ = false;  // (af_ opened through the OS file cache: ARC_XBUF, or the engine's rule)
 
   struct Header {

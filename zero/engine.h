@@ -849,7 +849,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     k_tp_add_ = k_tp_pack_ = k_tp_moe_mask_ = k_tp_moe_scatter_ = k_tp_moe_tiles1_ = k_tp_moe_combine_ = nullptr;
     k_tp_moe_combine_vec_ = k_tp_half_ = k_tp_rs_sum_ = k_tp_rs_add_ = k_tp_rs_add_r_ = nullptr;
     for (cl_program p : progs_) clReleaseProgram(p);
-    if (xc_) xc_->gpu_row(-1, nullptr);  // (xt_tab_ goes with the buffers below)
+    if (xc_) xc_->gpu_row(-1, nullptr), xc_->gpu_table(nullptr);  // (xt_tab_, xtab_near_ go with the buffers below)
     for (auto it = mems_.rbegin(); it != mems_.rend(); ++it)  // sub-buffers (created later) before their parents
       if (*it) clReleaseMemObject(*it);
     // (weights in host memory, plan_tight; the expert lists' and the CPU experts' host buffers: in this GPU's context)
@@ -1145,12 +1145,15 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       opt.slots = 1;
     }
     if (opt.slots > 1) add_slots(opt.slots);  // (before the expert cache takes what is left)
+    if (stream_ && opt.dry) gpu_bytes += xm_plan_ = moe_xm_plan_bytes();  // (a load has them by now, expert_xm.h)
     w8_part_auto();  // (ARC_W8_PARTIAL_GB=auto: resident W8 in the room the context left, engine_load.h)
     if (xc_) {
       lm_late_step(*xc_);
       size_expert_cache();
     } else if (stream_ && opt.dry && opt.plan) {
       plan_expert_cache();  // (the plan calculator: the same steps on a cache that is only planned, engine_stream.h)
+    } else if (xm_plan_) {  // (--ctx auto's dry load)
+      moe_xm_plan_by_room();
     }
     moe_w8_cache_init();  // (ARC_MOE_W8_CACHE_GB: decoded W8 expert groups in the room left after the expert cache)
     note_load_memory();
@@ -1424,6 +1427,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       // pad to a multiple of 128 tokens so GEMM work-groups always get 8 token tiles (rows beyond T are zero)
       const int Mp = T >= 128 ? std::min((T + 127) / 128 * 128, max_chunk) : (T + 15) / 16 * 16;
       if (by_layer) keep_block();
+      tier_give_back();  // (the RAM tier smaller if the system swaps: nothing of this pass runs yet)
       att_guard(T);  // (a snapshot's rings' window copied before this chunk overwrites it: engine_rings.h)
       if (pp_emb()) embed(tokens + c0, T, Mp);
       else {
@@ -1481,6 +1485,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       throw std::runtime_error("forward_layer_major: " + std::to_string(n) + " tokens, the segment's buffer holds " +
                                std::to_string(x_views_.empty() ? 0 : lm_seg_));
     deferred_ = false;
+    tier_give_back();
     att_guard(n);  // (each layer writes the whole span: see forward)
     const int pos0 = pos, nch = (n + max_chunk - 1) / max_chunk;
     // (the experts' deep prefetch, see stream_layer, and their order in the cache, xcache.h SegmentOrder)
@@ -3014,6 +3019,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 #include "gemm/strategies/expert_xm.h"  // (Qwen4's experts with one scale a row, ARC_MOE_XM)
 #include "gemm/strategies/mixer_xm.h"  // Qwen4's mixers in 16-bit floats, their rows turned (ARC_HC_XM)
 #include "gemm/strategies/expert_x.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
+#include "gemm/strategies/gdn_xm.h"  // (the DeltaNet of a prompt chunk in blocks of 16 tokens, ARC_GDN_XM)
 #include "gemm/strategies/ink_attn.h"  // (Inkling 2's prompt attention on XMX, ARC_ATTN_PLAN=tile=3)
 #include "engine_moe.h"  // (Mixture-of-experts FFN (qwen35moe, Flash Next))
 #include "engine_moe_seg.h"  // (ARC_MOE_SEG: the experts' gate / up decoded once per layer-major segment)
