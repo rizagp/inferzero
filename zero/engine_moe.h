@@ -123,9 +123,8 @@
     auto ex_for = [&](int ne) -> const gemm::ExpertParams& { return ne < NU || xs_warm_ ? ex_part : ex; };
     const bool q2f = ex.q2f, q2g = ex.q2g;
     const int tm = ex.tm, n = ex.n;
-    // (ARC_MOE_XM: a layer whose records are turned runs expert_xm.h's kernels in every pass: xm a chunk's, tiles of 64
-    //  slots, xm1 a small pass's, tiles of up to 8)
-    const bool xt = xm_turned(L), xm = xt && T > 8, xm1 = xt && T <= 8;
+    // Only the 16-lane products need different routing launches. Both readers use the same small tile lists.
+    const bool xt = xm_turned(L), xm16 = xt && !xs8_gu_, xm = xm16 && T > 8, xm1 = xt && T <= 8;
     const bool xm8 = xm8_chunk(L, T);
     const std::string defs = "-cl-intel-256-GRF-per-thread -DNE=" + std::to_string(hp.n_expert) +
                              " -DNU=" + std::to_string(NU) + " -DTM=" + std::to_string(tm) +
@@ -134,16 +133,16 @@
                              (ink ? ink_route_defs() : std::string()) +
                              (lat ? lat_route_defs() : std::string());
     // (the scans' options: the tiles of the kernels that follow)
-    const std::string sdefs = xt ? "-DNE=" + std::to_string(hp.n_expert) + " -DNU=" + std::to_string(NU) +
+    const std::string sdefs = xm16 ? "-DNE=" + std::to_string(hp.n_expert) + " -DNU=" + std::to_string(NU) +
                                        " -DTM=" + std::to_string(xm ? 64 : 8)
                                  : defs;
     // (ARC_MOE_ROUTE_ROWS=0: moe_route, moe_scan and moe_scatter, as before. Tiles of up to 8 slots only: moe_rg's 16
     //  and moe_gemm read the scan's tstart. Not on a split model, which masks between the three)
     static const bool rows_on = !getenv("ARC_MOE_ROUTE_ROWS") || atoi(getenv("ARC_MOE_ROUTE_ROWS")) != 0;
-    const bool route_rows = rows_on && T >= 2 && T <= 8 && (xt || tm <= 8) && !q2g && ex.rg_tm == 16 && !tp_moe();
+    const bool route_rows = rows_on && T >= 2 && T <= 8 && (xm16 || tm <= 8) && !q2g && ex.rg_tm == 16 && !tp_moe();
     if (pre) xm_in_ = false;
     if (!pre || mroute_.ran) {  // (routed: an earlier step, or in the router's launch)
-    } else if (T == 1 && !q2g && xt) {  // (ARC_MOE_XM: with the experts' input beside it, expert_xm.h)
+    } else if (T == 1 && !q2g && xm16) {  // (ARC_MOE_XM: with the experts' input beside it, expert_xm.h)
       moe_xm_route1(rl);
     } else if (T == 1 && !q2g) {  // one token: its NU experts are the tiles
       cl_kernel k = kernel("moe", defs, "moe_route1");
@@ -262,7 +261,7 @@
     auto quant_h = [&] {
       if (xm8) return xm8_pack(true, n, Mp);
       if (xm) return moe_xm_quant(T);
-      if (xm1) return;  // (xm_dn1 makes its own input)
+      if (xm1) return;  // (the small down path makes its own input for each list of tiles)
       if (ex.dn_qin) return;  // (one token: moe_down_q quantizes h itself, -DDN_QIN, zero/gemm/strategies/expert.h)
       // (ex.q2dn_mins: the per-16 sums too, msum_, the residual's slots_ x Fp / 16 shorts on, for the down's min term)
       cl_kernel k = kernel("moe", defs + (q2_ && q2mm_ ? " -DQ2M=" + std::to_string(q2m_hq_) + " -DQ2MS=" + std::to_string(q2m_sc_ / 4)
@@ -321,8 +320,9 @@
     if (skip_x && T <= 8 && (moe_addr() & 1) && !xc_->xhost() && !ex.use_gemm && L.il >= 0 && L.il < xc_->NL)
       xtab_l = xtab_near(L.il);
     // (pre: ARC_MOE_SEG's third step reads no list of its own, so stream_tl_ would be another layer's)
-    bool xd_on = (moe_addr() & 2) && xc_ && !skip_x && pre && T == 1 && NU <= 8 && hp.moe_std && !ex.use_gemm &&
-                 !tp_moe();
+    // xs8 reads both split lists from buffers. Passing them as arguments would skip the copies.
+    bool xd_on = (moe_addr() & 2) && !xs8_layer(L) && xc_ && !skip_x && pre && T == 1 && NU <= 8 && hp.moe_std &&
+                 !ex.use_gemm && !tp_moe();
     std::vector<std::pair<int, int>> xmiss;  // (ARC_XCPU: the misses (expert, slot) the CPU computes, zero/cpu/engine_xcpu.h)
     bool hits_early = false;  // (the split's hits queued right after the routing read, below)
     gap_on_ = false;  // (set by the split path's read below; not left over from a layer that threw)
@@ -545,7 +545,7 @@
       } else if (xm) {
         moe_xm_gu(L, T, Mp);
       } else if (xm1) {
-        moe_xm_gu1(L, T, tiles, xtab_l, xd);
+        mm_expert_small_gu(L, exs, T, Mp, tiles, xtab_l, nullptr, nullptr, 0, xd);
       } else if (ex.gu == gemm::Route::ExpertRg) {
         moe_rg(L, 0, Mp, ex);
       } else if (ex.gu == gemm::Route::ExpertGemm) {
@@ -598,7 +598,7 @@
       } else if (xm) {
         moe_xm_dn(L);
       } else if (xm1) {
-        moe_xm_dn1(L, T, tiles, xtab_l, xd);
+        mm_expert_small_dn(L, exs, T, tiles, xtab_l, xd);
       } else if (ex.dn == gemm::Route::ExpertRg) {
         moe_rg(L, 2, Mp, ex);
       } else if (ex.dn == gemm::Route::ExpertGemm) {

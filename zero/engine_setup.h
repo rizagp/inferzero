@@ -629,6 +629,10 @@
       one_src_ = read_file(opt.kernel_dir + "/moe_one.cl");
       if (one_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/moe_one.cl");
     }
+    if (which == "xs8" && xs8_src_.empty()) {
+      xs8_src_ = read_file(opt.kernel_dir + "/moe_xs8.cl");
+      if (xs8_src_.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/moe_xs8.cl");
+    }
     if (which == "xm8" && xm8_src_.empty()) {
       const auto body = read_file(opt.kernel_dir + "/moe_xm8.cl");
       if (body.empty()) throw std::runtime_error("kernel file not found: " + opt.kernel_dir + "/moe_xm8.cl");
@@ -746,6 +750,7 @@
                              : which == "xw" ? xw_src_ : which == "xw8" ? xw8_src_
                              : which == "mxw8" ? mxw8_src_ : which == "w8x" ? w8x_src_ : which == "one" ? one_src_
                              : which == "xm" ? xm_src_ : which == "xe" ? xe_src_ : which == "xm8" ? xm8_src_
+                             : which == "xs8" ? xs8_src_
                              : which == "hxm" ? hxm_src_
                              : which == "hxm8" ? hxm8_src_ : which == "hxs" ? hxs_src_
                              : which == "gdna" ? gdna_src_ : which == "gdnxm" ? gdnxm_src_

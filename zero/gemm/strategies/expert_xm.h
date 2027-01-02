@@ -1,4 +1,4 @@
-// Experts with one scale a row. Eight lanes use raw records for prompt chunks only (moe_xm8.cl).
+// Experts with one scale a row. Eight lanes read raw or turned records (moe_xm8.cl, expert_xs8.h).
 // Qwen4's experts on 16-lane XMX read records whose rows lie side by side in memory
 // (zero/kernels/moe_xe.cl, moe_xm.cl; ARC_MOE_XM): IQ4_XS gate / up and Q4_K down in fast mode, instead of the shared
 // tiles (expert.h). A part of class Engine (zero/engine.h), included inside the class body, not a header of its own.
@@ -12,7 +12,7 @@
 // asct_ the tokens' scales.
 //
 // The records are turned as they are read (ExpertStore::turn), and no other kernel reads a turned record. So
-// moe_turn_setup decides once, before the first record is read and after the XMX check, and a layer it turned takes
+// moe_turn_setup or xs8_setup decides once, after the XMX check and before the cache fills. A turned layer takes
 // the kernels here in every pass. A discrete card's default takes them back where its cache and the RAM tier do not
 // hold every expert (moe_turn_by_room), before the cache is made, so still before the first record: an expert read from
 // the SSD costs more CPU time here than the kernels save. The choice holds for the run, whatever the cache or the tier
@@ -97,14 +97,15 @@
   // (xm_mm reads its rows in sixteens, up to 15 rows of 32 bytes past the last tile's: the bytes mhq_ has for them
   //  behind its rows, alloc_buffers; my_ is four times what its rows take)
   static constexpr size_t kXmPast = 512;
-  size_t xm_past() const { return xc_ && !xc_->st.turn_rb.empty() ? kXmPast : 0; }
+  size_t xm_past() const { return xc_ && !xs8_gu_ && !xc_->st.turn_rb.empty() ? kXmPast : 0; }
   int moe_xm_layers(const ExpertStore& st) const {
     int n = 0;
     for (size_t l = 0; l < st.layers.size(); ++l) n += moe_xm_layer(st, l);
     return n;
   }
-  // What moe_turn_setup will allocate, for a dry load (--ctx auto, --plan-for): 0 where the shared tiles will run
+  // Extra bytes for a dry load (--ctx auto, --plan-for), zero where the shared tiles will run
   uint64_t moe_xm_plan_bytes() {
+    if (xs8_requested()) return xs8_plan_bytes();
     if (!moe_xm_on() || moe_xm_refused()) return 0;
     XCache x;
     plan_cache_layout(x);
@@ -157,6 +158,27 @@
       default: return false;
     }
   }
+  void xm8_build(Xm8Plan& plan, const uint32_t* type, bool turned) {
+    const int E = hp.n_embd, F = hp.n_ff_exp;
+    for (int i = 0; i < 3; ++i) {
+      const bool dn = i == 2;
+      const std::string shape = " -DXM_L=" + std::to_string(kXm8Lanes) + " -DXM_R=" + std::to_string(kXm8Rows) +
+                                " -DXM_N=" + std::to_string(dn ? E : F) + " -DXM_K=" + std::to_string(dn ? F : E) +
+                                (dn ? " -DXM_DOWN" : "");
+      if (!xm8_input_[dn]) xm8_input_[dn] = kernel("xm8", "-DXM_PACK -DQT=8" + shape, "xm8_pack");
+      const std::string defs = std::string(kGrf256) + "-DXCACHE -DQT=" + std::to_string(type[i]) + shape +
+                               (turned ? " -DXM_TURNED" : "");
+      plan.mm[i] = kernel("xm8", defs, "xm8_mm");
+      if (!kernel_group_fits(xm8_input_[dn], kXm8Lanes) ||
+          !kernel_group_fits(plan.mm[i], kXm8Lanes * ((dn ? F : E) / 256)))
+        throw std::runtime_error("the driver refused the work-group size");
+      // (its products write fresh registers, so a spill costs time, not the result; a few lie in the decode,
+      //  once an expert and eight columns)
+      std::string told;
+      if (xm_spills(plan.mm[i], "xm8_mm", told))
+        LOG_DBG("inferzero: xm8_mm spills:%s\n", told.c_str());
+    }
+  }
   void xm8_setup() {
     // Don't infer Alchemist from the lane count on an unknown card.
     if (!moe_xm_env() || strcmp(moe_xm_env(), "1") || zrt::integrated() ||
@@ -186,23 +208,7 @@
       if (!fits) continue;
       Xm8Plan plan;
       try {
-        for (int i = 0; i < 3; ++i) {
-          const bool dn = i == 2;
-          const std::string shape = " -DXM_L=" + std::to_string(kXm8Lanes) + " -DXM_R=" + std::to_string(kXm8Rows) +
-                                    " -DXM_N=" + std::to_string(dn ? E : F) + " -DXM_K=" + std::to_string(dn ? F : E) +
-                                    (dn ? " -DXM_DOWN" : "");
-          if (!xm8_input_[dn]) xm8_input_[dn] = kernel("xm8", "-DXM_PACK -DQT=8" + shape, "xm8_pack");
-          const std::string defs = std::string(kGrf256) + "-DXCACHE -DQT=" + std::to_string(rec.type[i]) + shape;
-          plan.mm[i] = kernel("xm8", defs, "xm8_mm");
-          if (!kernel_group_fits(xm8_input_[dn], kXm8Lanes) ||
-              !kernel_group_fits(plan.mm[i], kXm8Lanes * ((dn ? F : E) / 256)))
-            throw std::runtime_error("the driver refused the work-group size");
-          // (its products write fresh registers, so a spill costs time, not the result; a few lie in the decode,
-          //  once an expert and eight columns)
-          std::string told;
-          if (xm_spills(plan.mm[i], "xm8_mm", told))
-            LOG_DBG("inferzero: xm8_mm spills:%s\n", told.c_str());
-        }
+        xm8_build(plan, rec.type, false);
       } catch (const std::exception& e) {
         LOG_WRN("inferzero: ARC_MOE_XM layer %d keeps the shared tiles (%s)\n", (int)l, e.what());
         continue;
@@ -213,7 +219,8 @@
     LOG_INF("inferzero: ARC_MOE_XM on 8 lanes for %d layers' prompt chunks, raw records\n", ready);
   }
   bool xm8_chunk(const Layer& L, int T) const {
-    return T > 8 && (size_t)L.il < xm8_plan_.size() && xm8_plan_[L.il].mm[0] && !spec_ && batch_.empty();
+    return T > 8 && (size_t)L.il < xm8_plan_.size() && xm8_plan_[L.il].mm[0] &&
+           (xs8_gu_ || (!spec_ && batch_.empty()));
   }
   // my_ is free until down. Its first quarter holds the gathered inputs. mhsc_ serves both packs in turn.
   void xm8_pack(bool down, int n, int Mp) {
@@ -316,7 +323,7 @@
   // (size_expert_cache). No: the records stay as in the file and the buffers are free again
   void moe_turn_by_room() {
     auto& st = xc_->st;
-    if (st.turn_rb.empty()) return;
+    if (xs8_gu_ || st.turn_rb.empty()) return;
     if (moe_xm_env() || moe_xm_held(*xc_, expert_cache_want(false, *xc_))) {
       LOG_INF("inferzero: %d layers' experts with one scale a row, their records turned (ARC_MOE_XM)%s\n",
               moe_xm_layers(st), xm_four_ ? ", a prompt's tiles in four launches (ARC_MOE_XE)" : "");
@@ -373,7 +380,7 @@
   // kernels have run when it returns (a record of the tier may be given to another expert later). A failure leaves the
   // rest to their first use
   void xm_rows_ahead(XmRows what) {
-    if (!xc_ || xc_->st.turn_rb.empty()) return;
+    if (!xc_ || xs8_gu_ || xc_->st.turn_rb.empty()) return;
     const auto t0 = std::chrono::steady_clock::now();
     int n = 0;
     try {
@@ -524,7 +531,7 @@
     auto ok = [&](const GpuWeight& w, int N, int K) {
       return w.type == GGML_Q8_0 && w.raw && !w.host && w.N == N && w.K == K && stage_q_[w.role] && stage_h_[w.role];
     };
-    return env && T > 8 && xm_turned(L) && ok(L.gate_sh, 512, 2048) && ok(L.up_sh, 512, 2048) &&
+    return env && T > 8 && !xs8_gu_ && xm_turned(L) && ok(L.gate_sh, 512, 2048) && ok(L.up_sh, 512, 2048) &&
            ok(L.down_sh, 2048, 512) && L.gate_sh.role != L.up_sh.role && L.up_sh.role != L.down_sh.role &&
            L.gate_sh.role != L.down_sh.role;
   }

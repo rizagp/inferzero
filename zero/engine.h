@@ -1093,7 +1093,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
     //  (discrete cards with 8-lane DPAS, the Alchemist A-series: XMX checked, then timed on a model-sized GEMM in
     //  xmx_check as an iGPU is; no one has measured gemm_x8 on one. Self audit 2026-11-08: the gate had caught them too)
     init_xmx();  // (the GPU's matrix kernels checked, XMX and its forms chosen: zero/engine_setup.h)
-    if (stream_ && !opt.dry) moe_turn_setup();  // (ARC_MOE_XM: before the first expert is read, expert_xm.h)
+    const bool xs8 = !opt.dry && xs8_requested();
+    if (stream_ && !opt.dry && !xs8) moe_turn_setup();  // (ARC_MOE_XM: before the first expert is read, expert_xm.h)
     {  // (the scripts' progress bar: the bytes of the tensors uploaded here, not the experts streamed from the SSD)
       // (kept on the host and read row by row: the token embedding when the model has its own output head, and the
       //  per-layer embeddings of Qwen4 and Flash Next; counted, the bar stalled and jumped)
@@ -1145,6 +1146,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
       opt.slots = 1;
     }
     if (opt.slots > 1) add_slots(opt.slots);  // (before the expert cache takes what is left)
+    if (xs8) xs8_setup();  // (check the shared buffers before the cache reads any trunk record)
     if (stream_ && opt.dry) gpu_bytes += xm_plan_ = moe_xm_plan_bytes();  // (a load has them by now, expert_xm.h)
     w8_part_auto();  // (ARC_W8_PARTIAL_GB=auto: resident W8 in the room the context left, engine_load.h)
     if (xc_) {
@@ -3017,6 +3019,7 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 
 #include "gemm/strategies/w8_wide.h"  // (the W8 prompt tile on 8-lane XMX in wide tiles, ARC_GEMM_W8X)
 #include "gemm/strategies/expert_xm.h"  // (Qwen4's experts with one scale a row, ARC_MOE_XM)
+#include "gemm/strategies/expert_xs8.h"
 #include "gemm/strategies/mixer_xm.h"  // Qwen4's mixers in 16-bit floats, their rows turned (ARC_HC_XM)
 #include "gemm/strategies/expert_x.h"  // (the expert GEMMs on XMX from the raw rows, ARC_MOE_RG_XMX: the plan's X1)
 #include "gemm/strategies/gdn_xm.h"  // (the DeltaNet of a prompt chunk in blocks of 16 tokens, ARC_GDN_XM)

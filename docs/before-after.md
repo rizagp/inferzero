@@ -80,6 +80,12 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+### Qwen4 Fast on Arc 140T and 130T
+
+| Expert products | Default | `ARC_MOE_XM=1` |
+|---|---|---|
+| IQ4_XS gate and up, Q4_K down, all pass lengths | Shared tiles | Turned records, not run on a card yet |
+
 ### Alchemist prompt experts with one scale per row
 
 | Fast, UD-IQ2_XXS on A770 | Default | `ARC_MOE_XM=1` |

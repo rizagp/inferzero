@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On Arc 140T and 130T, `ARC_MOE_XM=1` enables Qwen4 Fast expert products for every pass length.
+  Layers with IQ4_XS gate and up and Q4_K down use one input scale per row. Rounding changes logits.
+  The engine path is off by default. Speed and KL are unmeasured.
+
 - On Alchemist, `ARC_MOE_XM=1` enables experimental one-scale expert products for Fast prompt chunks.
   They read the same records as generation. Row rounding changes the logits. A770 speed and KL are unmeasured.
 

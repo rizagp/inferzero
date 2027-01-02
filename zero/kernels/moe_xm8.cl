@@ -90,11 +90,23 @@ __kernel void xm8_mm(__global const ulong* records, int offset, __global const u
 #else
   const uint* aux = tabs;
 #endif
+#ifdef XM_TURNED
+  // ExpertStore::turn interleaves 16 rows a word at a time. The two groups read opposite halves.
+#if XM_N % 16 || (QT != IQ4_XS && QT != Q4_K)
+#error "Turned records need full strips of IQ4_XS or Q4_K"
+#endif
+  __global const uint* src = (__global const uint*)((__global const uchar*)records[e] + offset) +
+                             ((col & ~15) * XM_S + 16 * s) * (BBP / 4) + (col & 15);
+  uint raw[BBP / 4];
+#pragma unroll
+  for (int i = 0; i < BBP / 4; ++i) raw[i] = src[16 * i];
+#else
   __global const uint* src = (__global const uint*)((__global const uchar*)records[e] + offset) +
                              (col * XM_S + s) * (BBP / 4);
   uint raw[BBP / 4];
 #pragma unroll
   for (int i = 0; i < BBP / 8; ++i) vstore2(vload2(i, src), i, raw);
+#endif
   barrier(CLK_LOCAL_MEM_FENCE);
 
   uint words[8][8];

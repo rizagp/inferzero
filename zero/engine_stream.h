@@ -812,7 +812,7 @@
     lm_late_step(x);
     moe_xm_plan_by_room(x);
     plan_.before = gpu_bytes;
-    plan_.xm_layers = xm_plan_ ? moe_xm_layers(x.st) : 0;
+    plan_.xm_layers = !xm_plan_ ? 0 : xs8_requested() ? xs8_layers(x) : moe_xm_layers(x.st);
     const uint64_t want = std::max<uint64_t>(expert_cache_want(false, x), x.min_bytes());
     // (set_cache's pools and cache_bytes, without their memory: more than two record sizes take the plan's pools)
     plan_.pools = xpools::choose(x.lrec, x.nloc(), want);
