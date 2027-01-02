@@ -2453,7 +2453,7 @@ function Edit-ModelDirs {
       & $save; & $fill; $st.changed = $true
     })
   $okB = New-Object System.Windows.Forms.Button
-  $okB.Text = "Close"; $okB.SetBounds(504, 248, 90, 28); $okB.DialogResult = "OK"
+  $okB.Text = "Save"; $okB.SetBounds(504, 248, 90, 28); $okB.DialogResult = "OK"
   $dlg.Controls.AddRange(@($lbl, $box, $addB, $remB, $okB))
   $dlg.AcceptButton = $okB
   [void]$dlg.ShowDialog($form)
