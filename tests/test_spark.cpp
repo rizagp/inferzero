@@ -196,10 +196,151 @@ static void test_calls() {
   CHECK(!tcon::QwenCall(tools).special_ok("<parameter="), "Qwen's tags are no tokens");
 }
 
+static void test_json_tool_calls() {
+  const Json tools = Json::parse(R"([
+    {"type":"function","function":{"name":"write","parameters":{"type":"object","required":["path","text"],"properties":
+      {"path":{"type":"string"},"text":{"type":"string"},"n":{"type":"integer"},"opts":{"type":"array"},
+       "mode":{"type":"string","enum":["a","b"]}},"additionalProperties":false}}},
+    {"type":"function","function":{"name":"now","parameters":{"type":"object","properties":{}}}}])");
+  chat::OutputParser qwen(true, tools);
+  const std::string close = "</tool_call>";
+
+  // Valid JSON calls (object args, JSON-string args, parameters alias, and no-arg tool)
+  {
+    const std::string t1 = "ok</think>\n<tool_call>\n{\"name\":\"write\",\"arguments\":{\"path\":\"a.txt\","
+                           "\"text\":\"hi\",\"n\":3,\"opts\":[1,2],\"mode\":\"a\"}}\n" + close;
+    const auto c1 = qwen.tool_calls(t1);
+    const auto p1 = qwen.partial_tool_calls(t1, true);
+    CHECK(c1.size() == 1 && c1[0].name == "write" && c1[0].arguments["path"].str() == "a.txt" &&
+              c1[0].arguments["n"].as_int() == 3 && c1[0].arguments["opts"].size() == 2 && p1.size() == 1 &&
+              p1[0].done, "valid JSON tool call");
+
+    const std::string t2 = "ok</think>\n<tool_call>{\"name\":\"write\","
+                           "\"arguments\":\"{\\\"path\\\":\\\"s.txt\\\",\\\"text\\\":\\\"v\\\"}\"}" + close;
+    const auto c2 = qwen.tool_calls(t2);
+    CHECK(c2.size() == 1 && c2[0].arguments["path"].str() == "s.txt", "JSON-string arguments");
+
+    const std::string t3 = "ok</think>\n<tool_call>{\"name\":\"write\","
+                           "\"parameters\":{\"path\":\"p.txt\",\"text\":\"ok\"}}" + close;
+    const auto c3 = qwen.tool_calls(t3);
+    CHECK(c3.size() == 1 && c3[0].arguments["path"].str() == "p.txt", "parameters alias");
+
+    const std::string t4 = "ok</think>\n<tool_call>{\"name\":\"now\"}" + close;
+    const auto c4 = qwen.tool_calls(t4);
+    CHECK(c4.size() == 1 && c4[0].name == "now" && c4[0].arguments.dump() == "{}", "no-required tool omits args");
+
+    const std::string unclosed_now = "Need time.\n<tool_call>{\"name\":\"now\"}" + close;
+    CHECK(qwen.tool_calls(unclosed_now).size() == 1 && qwen.reasoning_text(unclosed_now) == "Need time.",
+          "unclosed reasoning no-required JSON call");
+  }
+
+  // Review point 1: missing required arguments or unknown top-level arg key rejected
+  for (const std::string& bad : {
+           std::string("<tool_call>{\"name\":\"write\",\"args\":{\"path\":\"a\",\"text\":\"b\"}}") + close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{}}") + close,
+           std::string("<tool_call>{\"name\":\"write\"}") + close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\"}}") + close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":null}") + close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"b\"},"
+                       "\"parameters\":{\"path\":\"a\",\"text\":\"b\"}}") + close,
+           std::string("<tool_call>{\"name\":\"nope\",\"arguments\":{}}") + close}) {
+    const std::string post = "ok</think>\n" + bad;
+    const std::string unclosed = "Thinking.\n" + bad;
+    CHECK(qwen.tool_calls(post).empty() && qwen.partial_tool_calls(post, true).empty(), bad.c_str());
+    CHECK(qwen.tool_calls(unclosed).empty() && qwen.partial_tool_calls(unclosed, true).empty(), bad.c_str());
+  }
+
+  // Review point 2: <function=...> inside a JSON string never turns into another tool call
+  {
+    const std::string nested1 = "<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\","
+                                "\"text\":\"<function=f>\"}}" + close;
+    const std::string nested2 = "<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\","
+                                "\"text\":\"<function=now></function>\"}}" + close;
+    const std::string bad_nested = "<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":7,"
+                                   "\"text\":\"<function=now></function>\"}}" + close;
+    for (const std::string& blk : {nested1, nested2}) {
+      for (const std::string& full : {std::string("ok</think>\n") + blk, std::string("Thinking.\n") + blk}) {
+        const auto tc = qwen.tool_calls(full);
+        const auto pc = qwen.partial_tool_calls(full, true);
+        CHECK(tc.size() == 1 && tc[0].name == "write" && pc.size() == 1 && pc[0].name == "write",
+              "JSON <function=...> kept as string");
+      }
+    }
+    CHECK(qwen.tool_calls(std::string("ok</think>\n") + bad_nested).empty(), "invalid JSON hides <function=>");
+    CHECK(qwen.partial_tool_calls(std::string("ok</think>\n") + bad_nested, true).empty(),
+          "invalid JSON hides <function=> (partial)");
+    CHECK(qwen.tool_calls(std::string("Thinking.\n") + bad_nested).empty(),
+          "invalid JSON in unclosed reasoning hides <function=>");
+    CHECK(qwen.tool_calls(std::string("ok</think>\n") + bad_nested +
+                          "<tool_call>{\"name\":\"now\"}" + close).size() == 1,
+          "skips invalid JSON block cleanly");
+  }
+
+  // Review point 3: </tool_call> inside a JSON string does not end the block early (whole and byte-streamed)
+  {
+    const std::string want = "before " + close + " after";
+    const std::string one = "<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"before " +
+                            close + " after\"}}" + close;
+    const std::string two = one + "\n<tool_call>{\"name\":\"now\"}" + close;
+    for (const std::string& full : {std::string("ok</think>\n") + two, std::string("Thinking.\n") + two}) {
+      const auto tc = qwen.tool_calls(full);
+      CHECK(tc.size() == 2 && tc[0].name == "write" && tc[0].arguments["text"].str() == want && tc[1].name == "now",
+            "JSON string containing </tool_call>");
+    }
+    const std::string bad_inner = "<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":7,\"text\":\"x " + close +
+                                  " <function=now></function>\"}}" + close + "<tool_call>{\"name\":\"now\"}" + close;
+    const auto skipped = qwen.tool_calls("ok</think>\n" + bad_inner);
+    CHECK(skipped.size() == 1 && skipped[0].name == "now", "invalid JSON with inner </tool_call> skipped whole");
+
+    // Byte-by-byte streaming on unclosed reasoning: no <tool_call> leak into reasoning_content
+    const std::string stream_src = "Thinking.\n" + two;
+    chat::OutputParser sp(true, tools);
+    std::string r_acc, c_acc, dr, dc;
+    for (size_t n = 1; n <= stream_src.size(); ++n) {
+      const std::string pref = stream_src.substr(0, n);
+      sp.update(pref, n == stream_src.size(), dr, dc);
+      r_acc += dr;
+      c_acc += dc;
+      const auto pc = sp.partial_tool_calls(pref, n == stream_src.size());
+      if (n < stream_src.size()) CHECK(pc.size() <= 2, "streamed count bounded");
+    }
+    CHECK(chat::trim(r_acc) == "Thinking." && c_acc.empty() && r_acc.find("<tool_call>") == std::string::npos,
+          "unclosed JSON with inner </tool_call> streamed cleanly");
+    const auto tail_reason = "Thinking.\n" + one + " still thinking";
+    CHECK(qwen.tool_calls(tail_reason).empty() && qwen.reasoning_text(tail_reason) == chat::trim(tail_reason),
+          "JSON block followed by reasoning stays reasoning");
+  }
+
+  // Review point 4: schema types, enum, and additionalProperties enforced
+  for (const std::string& bad : {
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":7,\"text\":\"x\"}}") + close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"x\",\"n\":\"3\"}}") +
+               close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"x\",\"n\":3.5}}") +
+               close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"x\",\"opts\":\"x\"}}") +
+               close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"x\",\"mode\":\"c\"}}") +
+               close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"x\",\"zz\":1}}") +
+               close,
+           std::string("<tool_call>{\"name\":\"write\",\"arguments\":{\"path\":\"a\",\"text\":\"x\"},\"extra\":1}") +
+               close,
+           std::string("<tool_call>{\"name\":\"now\",\"arguments\":{\"x\":1}}") + close}) {
+    CHECK(qwen.tool_calls("ok</think>\n" + bad).empty(), bad.c_str());
+    CHECK(qwen.tool_calls("Thinking.\n" + bad).empty(), bad.c_str());
+  }
+
+  // Spark-X (no g.func): JSON fallback stays disabled
+  CHECK(chat::parse_tool_calls("<tool_call>{\"name\":\"now\"}" + close, tools, kArgKeyTags).empty(),
+        "no JSON fallback without g.func");
+}
+
 int main() {
   test_split();
   test_template();
   test_calls();
+  test_json_tool_calls();
   if (g_fail) {
     zlog::eprintf("test_spark: %d failure(s)\n", g_fail);
     return 1;

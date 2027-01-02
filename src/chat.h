@@ -5,6 +5,8 @@
 #include "call_tags.h"
 #include "json.h"
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -522,6 +524,343 @@ inline size_t call_end(const std::string& s, size_t pos, bool final, const CallT
   }
 }
 
+// Schema pointer of an offered tool's parameters (empty object if omitted); nullptr if the tool is not offered.
+inline const Json* find_tool_params(const Json& tools, const std::string& fn) {
+  static const Json empty_params = Json::object();
+  if (!tools.is_array()) return nullptr;
+  for (const Json& t : tools.items()) {
+    const Json& f = t.has("function") ? t["function"] : t;
+    if (f["name"].str() != fn) continue;
+    return f["parameters"].is_object() ? &f["parameters"] : &empty_params;
+  }
+  return nullptr;
+}
+
+inline bool json_eq(const Json& a, const Json& b) {
+  if (a.type() != b.type()) return false;
+  switch (a.type()) {
+    case Json::Null: return true;
+    case Json::Bool: return a.as_bool() == b.as_bool();
+    case Json::Number:
+      return std::isfinite(a.as_number()) && std::isfinite(b.as_number()) && a.as_number() == b.as_number();
+    case Json::String: return a.as_string() == b.as_string();
+    case Json::Array:
+      if (a.size() != b.size()) return false;
+      for (size_t i = 0; i < a.size(); ++i)
+        if (!json_eq(a[i], b[i])) return false;
+      return true;
+    case Json::Object:
+      if (a.size() != b.size()) return false;
+      for (const auto& [k, v] : a.entries())
+        if (!b.has(k) || !json_eq(v, b[k])) return false;
+      return true;
+  }
+  return false;
+}
+
+inline const Json* resolve_json_ref(const Json& root, const std::string& ref) {
+  const std::string p1 = "#/$defs/", p2 = "#/definitions/";
+  size_t pos = 0;
+  const Json* cur = nullptr;
+  if (ref.compare(0, p1.size(), p1) == 0) cur = &root["$defs"], pos = p1.size();
+  else if (ref.compare(0, p2.size(), p2) == 0) cur = &root["definitions"], pos = p2.size();
+  else return nullptr;
+  while (pos <= ref.size()) {
+    const size_t sl = ref.find('/', pos);
+    const std::string raw = ref.substr(pos, sl == std::string::npos ? std::string::npos : sl - pos);
+    std::string key;
+    for (size_t i = 0; i < raw.size(); ++i) {
+      if (raw[i] == '~' && i + 1 < raw.size() && (raw[i + 1] == '0' || raw[i + 1] == '1')) {
+        key.push_back(raw[i + 1] == '0' ? '~' : '/');
+        ++i;
+      } else {
+        key.push_back(raw[i]);
+      }
+    }
+    if (!cur->is_object() || !cur->has(key)) return nullptr;
+    cur = &(*cur)[key];
+    if (sl == std::string::npos) return cur;
+    pos = sl + 1;
+  }
+  return nullptr;
+}
+
+inline bool json_type_matches(const Json& val, const std::string& ty) {
+  if (ty == "string") return val.is_string();
+  if (ty == "boolean") return val.is_bool();
+  if (ty == "null") return val.is_null();
+  if (ty == "number") return val.is_number() && std::isfinite(val.as_number());
+  if (ty == "integer")
+    return val.is_number() && std::isfinite(val.as_number()) && std::floor(val.as_number()) == val.as_number();
+  if (ty == "array") return val.is_array();
+  if (ty == "object") return val.is_object();
+  return true;
+}
+
+// Validates a parsed JSON tool-call value against the tool parameter schema (matching tcon::QwenCall's rules).
+inline bool json_schema_ok(const Json& val, const Json& sc, const Json& root, int depth = 0) {
+  if (depth > 32) return false;
+  if (sc.is_bool()) return sc.as_bool();
+  if (!sc.is_object()) return true;
+  const Json* cur = &sc;
+  for (int hop = 0; cur->has("$ref"); ++hop) {
+    if (hop >= 8 || !(*cur)["$ref"].is_string()) return false;
+    cur = resolve_json_ref(root, (*cur)["$ref"].as_string());
+    if (!cur) return false;
+    if (cur->is_bool()) return cur->as_bool();
+    if (!cur->is_object()) return true;
+  }
+  const Json& s = *cur;
+  if (s.has("const") && !json_eq(val, s["const"])) return false;
+  if (s["enum"].is_array()) {
+    bool found = false;
+    for (const Json& e : s["enum"].items())
+      if (json_eq(val, e)) { found = true; break; }
+    if (!found) return false;
+  }
+  if (s["allOf"].is_array()) {
+    for (const Json& sub : s["allOf"].items())
+      if (!json_schema_ok(val, sub, root, depth + 1)) return false;
+  }
+  for (const char* comb : {"anyOf", "oneOf"}) {
+    if (!s[comb].is_array()) continue;
+    bool any = false;
+    for (const Json& sub : s[comb].items())
+      if (json_schema_ok(val, sub, root, depth + 1)) { any = true; break; }
+    if (!any) return false;
+  }
+  const Json& ty = s["type"];
+  if (ty.is_string()) {
+    if (!json_type_matches(val, ty.as_string())) return false;
+  } else if (ty.is_array()) {
+    bool ok = false;
+    for (const Json& t : ty.items())
+      if (t.is_string() && json_type_matches(val, t.as_string())) { ok = true; break; }
+    if (!ok) return false;
+  }
+  if (val.is_number()) {
+    const double v = val.as_number();
+    if (s["minimum"].is_number() && v < s["minimum"].as_number()) return false;
+    if (s["maximum"].is_number() && v > s["maximum"].as_number()) return false;
+    if (s["exclusiveMinimum"].is_number() && v <= s["exclusiveMinimum"].as_number()) return false;
+    if (s["exclusiveMaximum"].is_number() && v >= s["exclusiveMaximum"].as_number()) return false;
+  }
+  if (val.is_array()) {
+    if (s["minItems"].is_number() && (double)val.size() < s["minItems"].as_number()) return false;
+    if (s["maxItems"].is_number() && (double)val.size() > s["maxItems"].as_number()) return false;
+    const Json& pre = s["prefixItems"];
+    const size_t npre = pre.is_array() ? pre.size() : 0;
+    for (size_t i = 0; i < val.size(); ++i) {
+      if (i < npre) {
+        if (!json_schema_ok(val[i], pre[i], root, depth + 1)) return false;
+      } else if (s.has("items")) {
+        if (!json_schema_ok(val[i], s["items"], root, depth + 1)) return false;
+      }
+    }
+  }
+  if (val.is_object()) {
+    if (s["required"].is_array()) {
+      for (const Json& req : s["required"].items())
+        if (req.is_string() && !val.has(req.as_string())) return false;
+    }
+    const Json& props = s["properties"];
+    const Json& addl = s["additionalProperties"];
+    const bool any_key = addl.is_object() || addl.as_bool(false) || (!props.is_object() && !addl.is_bool());
+    for (const auto& [k, v] : val.entries()) {
+      if (props.is_object() && props.has(k)) {
+        if (!json_schema_ok(v, props[k], root, depth + 1)) return false;
+      } else if (!any_key) {
+        return false;
+      } else if (addl.is_object()) {
+        if (!json_schema_ok(v, addl, root, depth + 1)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+enum class JScan { COMPLETE, PARTIAL, BAD };
+
+inline bool valid_json_num(const std::string& t) {
+  size_t k = 0;
+  if (k < t.size() && t[k] == '-') ++k;
+  if (k >= t.size()) return false;
+  if (t[k] == '0') {
+    ++k;
+  } else if (t[k] >= '1' && t[k] <= '9') {
+    while (k < t.size() && t[k] >= '0' && t[k] <= '9') ++k;
+  } else {
+    return false;
+  }
+  if (k < t.size() && t[k] == '.') {
+    ++k;
+    const size_t d0 = k;
+    while (k < t.size() && t[k] >= '0' && t[k] <= '9') ++k;
+    if (k == d0) return false;
+  }
+  if (k < t.size() && (t[k] == 'e' || t[k] == 'E')) {
+    ++k;
+    if (k < t.size() && (t[k] == '+' || t[k] == '-')) ++k;
+    const size_t d0 = k;
+    while (k < t.size() && t[k] >= '0' && t[k] <= '9') ++k;
+    if (k == d0) return false;
+  }
+  return k == t.size();
+}
+
+// Scans one balanced JSON object starting at s[b0] == '{' (strings keep tags like "</tool_call>" as plain text).
+inline JScan scan_json_object(const std::string& s, size_t b0, size_t& obj_end) {
+  obj_end = std::string::npos;
+  enum Exp : char { VAL_OR_END, VAL, COMMA_OR_END, KEY_OR_END, KEY, COLON };
+  struct Level { char kind; Exp exp; };
+  std::vector<Level> stack;
+  bool in_str = false;
+  size_t i = b0;
+  const size_t n = s.size();
+  auto is_num_ch = [](char ch) {
+    return (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.' || ch == 'e' || ch == 'E';
+  };
+  while (i < n) {
+    const char c = s[i];
+    if (in_str) {
+      if (c == '"') { in_str = false; ++i; continue; }
+      if ((unsigned char)c < 0x20 && c != '\t' && c != '\n' && c != '\r') return JScan::BAD;
+      if (c == '\\') {
+        if (i + 1 >= n) return JScan::PARTIAL;
+        if (s[i + 1] == 'u') {
+          for (size_t k = i + 2; k < std::min(n, i + 6); ++k)
+            if (!isxdigit((unsigned char)s[k])) return JScan::BAD;
+          if (i + 6 > n) return JScan::PARTIAL;
+          i += 6;
+        } else {
+          i += 2;
+        }
+        continue;
+      }
+      ++i;
+      continue;
+    }
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { ++i; continue; }
+    if (stack.empty()) {
+      if (c != '{') return JScan::BAD;
+      stack.push_back({'{', KEY_OR_END});
+      ++i;
+      continue;
+    }
+    Level& top = stack.back();
+    const bool expect_val = top.exp == VAL || top.exp == VAL_OR_END;
+    if (c == '"') {
+      if (top.kind == '{' && (top.exp == KEY_OR_END || top.exp == KEY)) top.exp = COLON;
+      else if (expect_val) top.exp = COMMA_OR_END;
+      else return JScan::BAD;
+      in_str = true;
+      ++i;
+    } else if (c == ':') {
+      if (top.kind != '{' || top.exp != COLON) return JScan::BAD;
+      top.exp = VAL;
+      ++i;
+    } else if (c == ',') {
+      if (top.exp != COMMA_OR_END) return JScan::BAD;
+      top.exp = top.kind == '{' ? KEY : VAL;
+      ++i;
+    } else if (c == ']' || c == '}') {
+      const char want = c == ']' ? '[' : '{';
+      if (top.kind != want || top.exp == VAL || top.exp == KEY || top.exp == COLON) return JScan::BAD;
+      stack.pop_back();
+      if (stack.empty()) {
+        obj_end = i + 1;
+        return JScan::COMPLETE;
+      }
+      ++i;
+    } else if (c == '[' || c == '{') {
+      if (!expect_val || stack.size() >= 256) return JScan::BAD;
+      top.exp = COMMA_OR_END;
+      stack.push_back({c, c == '[' ? VAL_OR_END : KEY_OR_END});
+      ++i;
+    } else if (c == '-' || (c >= '0' && c <= '9')) {
+      if (!expect_val) return JScan::BAD;
+      size_t j = i;
+      while (j < n && is_num_ch(s[j])) ++j;
+      const std::string tok = s.substr(i, j - i);
+      if (j == n) return (valid_json_num(tok) || valid_json_num(tok + "0")) ? JScan::PARTIAL : JScan::BAD;
+      if (!valid_json_num(tok)) return JScan::BAD;
+      top.exp = COMMA_OR_END;
+      i = j;
+    } else if (c == 't' || c == 'f' || c == 'n') {
+      if (!expect_val) return JScan::BAD;
+      const char* lit = c == 't' ? "true" : c == 'f' ? "false" : "null";
+      const size_t len = strlen(lit);
+      const size_t avail = std::min(len, n - i);
+      if (s.compare(i, avail, lit, avail) != 0) return JScan::BAD;
+      if (i + len > n) return JScan::PARTIAL;
+      top.exp = COMMA_OR_END;
+      i += len;
+    } else {
+      return JScan::BAD;
+    }
+  }
+  return JScan::PARTIAL;
+}
+
+// Single shared scanner & schema validator for JSON `<tool_call>{...}</tool_call>` fallbacks.
+enum class JsonCallRes { NOT_JSON, PARTIAL, INVALID, VALID };
+
+inline JsonCallRes scan_json_tool_call(const std::string& text, size_t pos, const Json& tools,
+                                       bool final, const CallTags& g, size_t& close_pos, ToolCall* out = nullptr) {
+  close_pos = std::string::npos;
+  if (!*g.func || pos + 11 > text.size() || text.compare(pos, 11, "<tool_call>") != 0) return JsonCallRes::NOT_JSON;
+  auto skip_ws = [&](size_t p) {
+    while (p < text.size() && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n')) ++p;
+    return p;
+  };
+  const size_t b0 = skip_ws(pos + 11);
+  if (b0 >= text.size() || text[b0] != '{') return JsonCallRes::NOT_JSON;
+  size_t obj_end = std::string::npos;
+  const JScan js = scan_json_object(text, b0, obj_end);
+  if (js == JScan::BAD) return JsonCallRes::INVALID;
+  if (js == JScan::PARTIAL) return final ? JsonCallRes::INVALID : JsonCallRes::PARTIAL;
+  static const std::string close = "</tool_call>";
+  const size_t c0 = skip_ws(obj_end);
+  bool has_full_close = false;
+  if (c0 + close.size() <= text.size()) {
+    if (text.compare(c0, close.size(), close) != 0) return JsonCallRes::INVALID;
+    close_pos = c0;
+    has_full_close = true;
+  } else {
+    if (close.compare(0, text.size() - c0, text, c0) != 0) return JsonCallRes::INVALID;
+    if (final) return JsonCallRes::INVALID;
+  }
+  Json j;
+  if (!Json::try_parse(text.substr(b0, obj_end - b0), j) || !j.is_object() || !j["name"].is_string())
+    return JsonCallRes::INVALID;
+  const Json* params = find_tool_params(tools, j["name"].as_string());
+  if (!params) return JsonCallRes::INVALID;
+  if (j.has("arguments") && j.has("parameters")) return JsonCallRes::INVALID;
+  for (const auto& [k, v] : j.entries()) {
+    (void)v;
+    if (k != "name" && k != "arguments" && k != "parameters") return JsonCallRes::INVALID;
+  }
+  Json args = Json::object();
+  if (j.has("arguments")) {
+    if (j["arguments"].is_object()) args = j["arguments"];
+    else if (j["arguments"].is_string()) {
+      if (!Json::try_parse(j["arguments"].as_string(), args) || !args.is_object()) return JsonCallRes::INVALID;
+    } else {
+      return JsonCallRes::INVALID;
+    }
+  } else if (j.has("parameters")) {
+    if (!j["parameters"].is_object()) return JsonCallRes::INVALID;
+    args = j["parameters"];
+  }
+  if (!json_schema_ok(args, *params, *params)) return JsonCallRes::INVALID;
+  if (!has_full_close) return JsonCallRes::PARTIAL;
+  if (out) {
+    out->name = j["name"].as_string();
+    out->arguments = std::move(args);
+  }
+  return JsonCallRes::VALID;
+}
+
 // Parses "<tool_call>\n<function=NAME>\n<parameter=K>\nV\n</parameter>...</function>\n</tool_call>" blocks (or the
 // same with a model's other tags, g).
 inline std::vector<ToolCall> parse_tool_calls(const std::string& text, const Json& tools,
@@ -529,6 +868,17 @@ inline std::vector<ToolCall> parse_tool_calls(const std::string& text, const Jso
   std::vector<ToolCall> calls;
   size_t pos = 0;
   while ((pos = text.find("<tool_call>", pos)) != std::string::npos) {
+    size_t jclose = std::string::npos;
+    ToolCall jtc;
+    // (try JSON first when the body starts with '{', so "<function=" inside a JSON string never turns into an XML call)
+    const JsonCallRes jr = scan_json_tool_call(text, pos, tools, true, g, jclose, &jtc);
+    if (jr != JsonCallRes::NOT_JSON) {
+      if (jr == JsonCallRes::VALID) calls.push_back(std::move(jtc));
+      const size_t fallback_end = text.find("</tool_call>", pos + 11);
+      pos = jclose != std::string::npos ? jclose + 12
+          : fallback_end != std::string::npos ? fallback_end + 12 : text.size();
+      continue;
+    }
     const size_t end = call_end(text, pos, true, g);
     const std::string block = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
     pos = end == std::string::npos ? text.size() : end + 12;
@@ -738,6 +1088,17 @@ inline std::vector<PartialToolCall> partial_tool_calls(const std::string& text, 
   std::vector<PartialToolCall> calls;
   size_t pos = 0;
   while ((pos = text.find("<tool_call>", pos)) != std::string::npos) {
+    size_t jclose = std::string::npos;
+    ToolCall jtc;
+    const JsonCallRes jr = scan_json_tool_call(text, pos, tools, final, g, jclose, &jtc);
+    if (jr != JsonCallRes::NOT_JSON) {
+      if (jr == JsonCallRes::PARTIAL) break;
+      if (jr == JsonCallRes::VALID) calls.push_back(PartialToolCall{std::move(jtc.name), jtc.arguments.dump(), true});
+      const size_t fallback_end = text.find("</tool_call>", pos + 11);
+      pos = jclose != std::string::npos ? jclose + 12
+          : fallback_end != std::string::npos ? fallback_end + 12 : text.size();
+      continue;
+    }
     const size_t end = call_end(text, pos, final, g);
     const bool done = final || end != std::string::npos;
     std::string block = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
@@ -824,6 +1185,16 @@ inline size_t calls_at_end(const std::string& text, const Json& tools, bool fina
   };
   const auto run = [&](size_t p) {
     for (;;) {
+      size_t jclose = std::string::npos;
+      const JsonCallRes jr = scan_json_tool_call(text, p, tools, final, g, jclose, nullptr);
+      if (jr != JsonCallRes::NOT_JSON) {
+        if (jr == JsonCallRes::PARTIAL) return true;
+        if (jr == JsonCallRes::INVALID) return false;
+        p = blanks(jclose + close.size());
+        if (p == text.size() || may_become(p, open) || may_become(p, think)) return true;
+        if (text.compare(p, open.size(), open) != 0) return false;
+        continue;
+      }
       p = blanks(p + open.size());
       if (may_become(p, func)) return true;
       if (text.compare(p, func.size(), func) != 0) return false;

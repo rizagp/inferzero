@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Qwen tool calls written as JSON inside `<tool_call>` tags are parsed when the constraint is not active (#368).**
+  Models occasionally emit `{"name": "...", "arguments": {...}}` instead of `<function=...>` tags, mainly before
+  closing `</think>` or with `ARC_TOOL_CONSTRAINT=0`. A shared scanner and schema check now validate the tool name,
+  required parameters, argument types, `enum` values, and disallowed extra keys before accepting the call, keep JSON
+  blocks ahead of XML tag matching so `<function=` inside a string cannot start another tool call, and look for
+  `</tool_call>` only after the closed JSON object so closing tags inside a string do not cut the call short.
+  Standard `<function=...>` calls and formats without a function-opening tag are unchanged.
+
 - **The dense Qwen3.5, 3.6 and 3.8, and Qwen4 in Balanced: prompts 7 to 13 % faster on Arc B-series cards.** The
   DeltaNet layers take a prompt in blocks of 16 tokens on the matrix units. On a B580 a 4,096-token prompt goes from
   3,110 to 3,315 tok/s on Qwen4 UD-IQ4_XS in Balanced, its default mode, and from 2,144 to 2,422 on Qwen3.8 27B
