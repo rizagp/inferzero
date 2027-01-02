@@ -1393,6 +1393,7 @@
       if (hp.ple_voc[h] <= 0 || hp.ple_off[h] < 0 || (uint64_t)hp.ple_off[h] + (uint64_t)hp.ple_voc[h] > rows)
         throw std::runtime_error("PLE hash columns past the table");
     plat::mapped_rows_at_random(ple_table_->data, ple_table_->nbytes);
+    ple_reader_init();  // (Windows: the rows read through the OS cache, not page faults on the mapping)
   }
 
   void load_head() {

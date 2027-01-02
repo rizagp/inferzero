@@ -820,6 +820,8 @@ __kernel void probe(__global const float* x, int iters, __global float* out) {
 
   // Frees everything on the GPU (the server switches models in one process).
   ~Engine() {
+    ple_embed_finish();  // (a prompt's PLE worker: its rows uploaded before the handles close)
+    ple_reader_close();  // (its Windows handles and buffers: before the mapping and model go)
     ple_warm_join();  // (ARC_PLE_WARM's thread reads the model's mapping: stopped within one 64 MB range)
     if (ple_ahead_.valid()) ple_ahead_.wait();  // (it reads the model's mapping)
     plan_summary();  // (ARC_GEMM_PLAN=1: the model's routes and fused forms, zero/gemm_plan.h)

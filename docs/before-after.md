@@ -80,6 +80,18 @@ That property is what every speed change is held to:
 
 ## Changes, newest first
 
+- **2027-01-02, Qwen4's PLE rows read through the OS file cache instead of page faults on the mapping (Windows)**
+  (`zero/engine_flashnext.h` `PleReader`, `zero/engine_load.h` `ple_reader_init`; the same rows and `dequant_row`, so
+  the logits are unchanged). A microbenchmark of 16 random rows of the 20.3 GiB `*-ngram-Q8_0.gguf` table: mapped
+  reads avg 3.30 ms a token (p50 3.23), `ReadFile` 0.03 ms (p50 0.02), `PrefetchVirtualMemory` 0.30-0.40. Eight buffered
+  handles with 64 overlapped reads each read 65,536 cold rows in ~0.6 s against ~1.3-1.5 s on one handle; a prompt
+  chunk's worker starts in `ple_embed` and is waited at the PLE block in layer 1, hiding its read behind layer 0.
+  Runs, the 155H, Qwen4-35B-A3B GSQ-RCO IQ3_XXS, `--prof-gen`: before (mapped, under memory pressure) PLE rows
+  4,499 ms over 64 tokens, one token 1,093 ms max, GPU idle 68.03 ms of a 121.46 ms step (44 % busy), tg64 8.23 tok/s;
+  after 166 ms over a 512-token prompt and 128 generated tokens, one token 2 ms max, GPU idle 1.13 ms of a 52.65 ms
+  step (98 % busy), tg64 18.99 tok/s (with the MoE defaults). A 4,096-token prompt's host PLE time fell from ~2 s
+  (single mapped path) to a 25 ms wait in `ple_embed` plus the worker's overlapped read (bit for bit).
+
 ### Qwen4's experts with one scale a row are Fast's default on 16-lane XMX (2027-01-02, `ARC_MOE_XM`)
 
 An expert's products take each input row with one scale, where every token had one for each 32 columns. Fast mode only,
