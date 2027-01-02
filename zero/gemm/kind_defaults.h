@@ -525,7 +525,7 @@ struct GpuDefaults {
   // expert_xm.h; KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake
   // since 2027-01-02, a card only where its cache and the RAM tier hold every expert (moe_turn_by_room)
   bool moe_xm = false;
-  // Qwen4's mixers in fast mode in 16-bit floats, their rows laid side by side at load (ARC_HC_XM, mixer_xm.h;
+  // Qwen4's mixers in Fast and Balanced in 16-bit floats, their rows laid side by side at load (ARC_HC_XM, mixer_xm.h;
   // KL-checked, not bit for bit): the B-series (a B580) and, by architecture, Lunar and Panther Lake since 2027-01-01
   bool hc_xm = false;
   // Qwen4's precise mode: the same experts with their two residuals, and the larger dense products in H8 with the

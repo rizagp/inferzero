@@ -243,7 +243,7 @@ ARC_HC_UPMIX_X8	a model's own path: Flash Next	yes	kind	the default on Alchemist
 ARC_HC_UPN	a model's own path: Flash Next	yes	kind	the default since 2026-12-07 with HC_RINV (bit for bit, single tokens; Xe-LPG, a B580 and a B390 faster); =0 off
 ARC_HC_W8	a model's own path: Flash Next	yes	kind	the default on the B-series, Xe3-LPG, Xe-LPG and the 140T since 2026-12-08, Lunar Lake since 2026-12-09, Alchemist since 2026-12-10 (DP4a, KL-checked; a 140V +5.6 % precise pp4096; an A770 +4.7 %, +18.7 % with MOE_Q2_GEMM, #125; a B580's mixers 4x faster, two 125Hs +9-10 % precise pp4096, a 140T +10.9 % with MOE_Q2_GEMM and vb), =0 off; opt-in elsewhere
 ARC_HC_W8_ONE	a model's own path: Flash Next	yes	user,kind	on for Alchemist since 2026-12-25 (every Alchemist card with DPAS and the Arc 140T / 130T since 2026-12-26, Xe-LPG without XMX since 2026-12-27) (KL-checked, not bit for bit: an A770's 4K prompt -4.7 % GPU time, a 245K's iGPU +2 to +4 %, the KL level, #125, #307; docs/before-after.md), off elsewhere
-ARC_HC_XM	a model's own path: Flash Next	yes	kind	opt-in (KL-checked): Qwen4's fast mode, the mixers in 16-bit floats on 16-lane XMX; a B580 to measure, then the B-series and the Arc 140V / 130V
+ARC_HC_XM	a model's own path: Flash Next	yes	kind	on for Qwen4 in Fast and Balanced on every kind with XMX since 2027-01-02 (KL-checked): the mixers in 16-bit floats, on 8 lanes prompt chunks only
 ARC_HCF_NB	a model's own path: Flash Next	yes	kind	catalog + tuner
 ARC_HCF_ROWS	a model's own path: Flash Next	yes	docs	catalog + tuner
 ARC_HEAD_Q	the generation GEMVs and the head	yes	docs	registry row

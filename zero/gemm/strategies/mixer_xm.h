@@ -25,7 +25,9 @@
   bool hx_small_ = false;              // ... passes of 1 - 8 rows too: the rows are turned, for no other kernel
   bool hx_upq8_ = false;               // ... and up's are Q8_0 (-DHX_UPQ8), not Q6_K
   bool hx8_ = false;                   // ... on 8 lanes
-  int hx8_th_ = 32;                    // (the threads a work-group there has at most)
+  // (the threads a work-group there has at most. Not 64, a core's: no faster with Qwen4, and Flash Next's first two
+  //  layers did not end within 20 minutes on an A770, 2027-01-02, the cause not known)
+  static constexpr int hx8_th_ = 32;
   cl_mem hx_w_[2][2] = {};             // a chunk's staged rows: [attention / FFN mixer][down / up]
   const void* hx_own_[2] = {};         // (whose they are: a layer's chunks after the first find them made)
   std::set<cl_mem> hx_live_;           // the streams that are in halves now
@@ -312,8 +314,7 @@
     return (form(d.type) || d.type == kHcQ8F) && d.raw && !d.host && d.N == hx_n() && d.K == hp.hce() &&
            form(u.type) && u.raw && !u.host && u.N == hp.hce() && u.K == hc_lr_pad();
   }
-  // (ARC_HC_XM on 8 lanes: 1, or 2 for a chunk's work-groups of up to 64 threads, a core each, not 32; 4 added: the
-  //  small passes too)
+  // (ARC_HC_XM on 8 lanes: 1 prompt chunks, 5 the small passes too)
   void hx_turn() {
     const char* e = getenv("ARC_HC_XM");
     const bool x8 = cl_.sg8, asked = e && *e;
@@ -352,7 +353,7 @@
     hx_upq8_ = turn && q8;
     const size_t nd = (size_t)hx_n() * (hp.hce() / 256) * 272, nu = (size_t)hp.hce() * hx_up_row(), W = hp.hce();
     const size_t KS = W / 256, P = 8 * KS * hx_n() * 4, S = (8 * KS * 4 + 63) / 64 * 64;
-    hx8_ = x8, hx_small_ = turn, hx8_th_ = xm > 0 && (xm & 2) ? 64 : 32;
+    hx8_ = x8, hx_small_ = turn;
     const bool was = zrt::oom_throws;
     zrt::oom_throws = true;    // (no room: the int8 mixers, not the end of the load)
     std::vector<cl_mem> made;  // (the staged rows' four, the small passes', each layer's two up projections)
